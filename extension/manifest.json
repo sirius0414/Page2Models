@@ -31,7 +31,7 @@
   },
   "options_page": "index.html",
   "content_security_policy": {
-    "extension_pages": "script-src 'self'; object-src 'none'; connect-src 'self' https://auth.openai.com https://api.openai.com"
+    "extension_pages": "script-src 'self'; object-src 'none'; connect-src 'self' https: http://127.0.0.1:* http://localhost:* http://[::1]:*"
   },
   "optional_host_permissions": [
     "http://*/*",

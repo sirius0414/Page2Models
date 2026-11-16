@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import { OAuthClient } from "./auth/oauth";
 import { TokenSession, TokenSessionError, type TokenStatus } from "./auth/token-session";
 import { RefreshScheduler } from "./auth/refresh-scheduler";
-import { executeResponse, listModels, ProtocolError, verifyRefreshedIdToken, revokeUnclaimedSession, type OidcMetadata } from "./auth/protocol";
+import { listModels, ProtocolError, verifyRefreshedIdToken, revokeUnclaimedSession, type OidcMetadata } from "./auth/protocol";
 import { ExecutionOwner } from "./execution/owner";
 import { TurnRepository } from "./execution/repository";
 import { TaskRunner } from "./execution/runner";
@@ -12,11 +12,21 @@ import { ExecutionError, type SessionRecord, type TurnRecord, type TurnStatus } 
 import { Diagnostics } from "./diagnostics";
 import { MarkdownAnswer, CopyButton } from "./ui/markdown";
 import { MaterialCard, TurnMaterials } from "./ui/materials";
+import { ConnectionsSettings, SearchSettings, connectionStore, SEARCH_CREDENTIAL_ID } from "./ui/connections";
+import { credentials, connectionEndpoint, type ConnectionRevision } from "./providers/connections";
+import { createProviderAdapter } from "./providers/adapter";
+import { executeMode, assertThinkAvailable } from "./execution/agent";
+import { ToolRunner } from "./tools/runner";
+import { ToolError } from "./tools/types";
+import { ToolEvidence, sourceReferences } from "./ui/tool-evidence";
+import type { AgentState } from "./execution/agent-state";
 import { MaterialError, sameDocument, snapshotDocumentIdentity, snapshotMaterials, type MaterialSnapshot, type DraftState } from "./materials/types";
 import { getCurrentPage, capturePage, grantCurrentDocument, rememberSite, listSites, revokeSite, revokeDocument,
   peekSelections, acknowledgeSelections, discardPendingSelection, subscribePageChanges, type PageInfo } from "./pages/bridge";
 import "./ui/markdown.css";
 import "./app.css";
+import "./ui/connections.css";
+import { settingsPages, settingsForError, type SettingsPage } from "./ui/settings-navigation";
 
 const diagnostics = new Diagnostics();
 let metadata: OidcMetadata | undefined;
@@ -41,16 +51,39 @@ const refreshScheduler = new RefreshScheduler(tokens, {
   },
 });
 const statusText: Record<TokenStatus["state"], string> = {
-  signed_out: "需重新登录", ready: "订阅已连接", refreshing: "正在续期", cooldown: "续期暂不可用，等待重试", expired: "访问令牌已到期", revoking: "正在撤销会话", blocked: "连接需要修复",
+  signed_out: "未连接", ready: "订阅已连接", refreshing: "正在续期", cooldown: "续期暂不可用，等待重试", expired: "登录已过期", revoking: "正在撤销会话", blocked: "连接需要修复",
 };
 const turnText: Record<TurnStatus, string> = {
   queued: "已保存，等待执行", running: "正在回答", completed: "已完成", cancelled: "已停止", failed: "请求失败", interrupted: "执行已中断，未自动重发",
 };
 function safeError(error: unknown): string {
-  return error instanceof ProtocolError || error instanceof TokenSessionError || error instanceof ExecutionError || error instanceof MaterialError ? error.code : "unexpected_error_redacted";
+  return error instanceof ProtocolError || error instanceof TokenSessionError || error instanceof ExecutionError || error instanceof MaterialError || error instanceof ToolError ? error.code : "unexpected_error_redacted";
 }
 function message(code: string): string {
   const messages: Record<string, string> = {
+    think_tools_unavailable: "此连接未启用工具能力。请配置支持工具的连接，或手动选择 Fast；草稿已保留。",
+    think_search_unconfigured: "Think 需要配置独立的搜索 key。请前往设置，或手动选择 Fast；草稿已保留。",
+    think_read_permission_required: "Think 需要启用公开资料读取并授予 HTTPS 访问权限。请前往设置；草稿已保留。",
+    api_key_required: "原连接的 API Key 尚未恢复。请在设置中填写，历史和绑定模型保持不变。",
+    connection_unavailable: "会话绑定的原连接不可用。请恢复该连接；不会自动改用其他服务。",
+    api_permission_required: "原模型地址的访问权限缺失。请在浏览器扩展设置中恢复该地址的权限。",
+    fast_tool_call_received: "Fast 收到意外工具调用，已停止且未执行工具。请检查服务协议，或在下一轮主动选择 Think。",
+    tool_protocol_error: "工具调用不符合所选协议，已停止；不会降级为 Fast。",
+    tool_round_budget_exceeded: "已达到 Think 的工具往返预算，保留已有内容与真实来源。",
+    tool_call_budget_exceeded: "已达到 Think 的工具调用预算，保留已有内容与真实来源。",
+    agent_round_budget_exceeded: "已达到 Think 的 6 轮工具往返预算，保留已有内容与真实来源。",
+    agent_tool_budget_exceeded: "已达到 Think 的 12 次工具调用预算，保留已有内容与真实来源。",
+    agent_input_budget_exceeded: "继续推理所需的材料与工具记录超过输入预算，本轮已停止。",
+    tool_output_budget_exceeded: "工具结果超过本轮文本预算，已停止继续推理；保存的读取范围仍可查看。",
+    api_key_missing: "原 API 连接缺少可用密钥，请在设置中恢复。",
+    response_empty_output: "服务返回完成事件，但没有回答或工具调用，本轮未标为成功。",
+    chat_stream_incomplete: "Chat Completions 流缺少完整的结束确认，本轮未完成。",
+    invalid_tool_call: "服务返回的工具调用不完整或不一致，本轮已停止。",
+    invalid_tool_arguments: "工具参数无法解析或不符合约束，未执行该工具。",
+    unsupported_tool_call: "模型请求了未开放的工具，已阻止执行。",
+    unpaired_tool_calls: "工具调用与结果无法完整配对，本轮已停止。",
+    invalid_provider_transcript: "服务的工具续传记录不兼容，本轮已停止。",
+    unsupported_provider_output: "服务返回不支持的响应类型，本轮已停止。",
     page_permission_required: "请先允许读取当前文档，再手动发送。问题和引用已保留。",
     page_permission_denied: "未授予读取权限，未发送问题；草稿已保留。",
     page_permission_revoked: "网页读取权限已被撤销，请重新授权；本轮未发送，草稿已保留。",
@@ -140,7 +173,11 @@ function claim(): Promise<boolean> {
 }
 
 function App() {
-  const [view, setView] = useState<"chat" | "settings">("chat");
+  const [view, setView] = useState<"chat" | "settings" | "history" | "materials">("chat");
+  const [settingsPage, setSettingsPage] = useState<SettingsPage>("home");
+  const [focusConnection, setFocusConnection] = useState<{ id: string; request: number }>();
+  const settingsScroll = useRef<HTMLDivElement>(null);
+  const auxiliaryTitle = useRef<HTMLHeadingElement>(null);
   const [showLatest, setShowLatest] = useState(false);
   const messageScroll = useRef<HTMLDivElement>(null);
   const promptInput = useRef<HTMLTextAreaElement>(null);
@@ -154,6 +191,9 @@ function App() {
   const [status, setStatus] = useState(tokens.status());
   const [models, setModels] = useState<{ id: string; label: string }[]>([]);
   const [model, setModel] = useState("");
+  const [connections, setConnections] = useState<ConnectionRevision[]>([]);
+  const [connectionId, setConnectionId] = useState("siwc");
+  const [externalEnabled, setExternalEnabled] = useState(false);
   const [sessions, setSessions] = useState<SessionRecord[]>([]);
   const [sessionId, setSessionId] = useState<string>(crypto.randomUUID());
   const activeSession = useRef(sessionId);
@@ -161,8 +201,10 @@ function App() {
   const [turns, setTurns] = useState<TurnRecord[]>([]);
   const [historySession, setHistorySession] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
+  const [mode, setMode] = useState<"fast" | "think">("fast");
   const [draftMaterials, setDraftMaterials] = useState<MaterialSnapshot[]>([]);
   const [savedMaterials, setSavedMaterials] = useState<MaterialSnapshot[]>([]);
+  const [agentStates, setAgentStates] = useState<AgentState[]>([]);
   const draftValue = useRef<DraftState & { sessionId: string }>({ sessionId, text: "", materials: [] });
   const draftWrites = useRef<Promise<void>>(Promise.resolve());
   const [currentPage, setCurrentPage] = useState<PageInfo | null>(null);
@@ -173,7 +215,10 @@ function App() {
   const pageRevision = useRef(0);
   const inboxBusy = useRef(false);
   const [draftSession, setDraftSession] = useState<string | null>(null);
-  const [notice, setNotice] = useState("");
+  const [notice, setNoticeText] = useState("");
+  const [noticeTarget, setNoticeTarget] = useState<Exclude<SettingsPage, "home"> | null>(null);
+  function setNotice(text: string) { setNoticeText(text); setNoticeTarget(null); }
+  function reportError(code: string) { setNoticeText(message(code)); setNoticeTarget(settingsForError(code)); }
   const [records, setRecords] = useState(diagnostics.records());
   const [running, setRunning] = useState(false);
   const [revision, setRevision] = useState(0);
@@ -181,15 +226,20 @@ function App() {
   const hasTokens = !["signed_out", "revoking", "blocked"].includes(status.state);
   const hasCredentials = !!status.clientId;
   const refreshStatus = refreshScheduler.status();
-  const selectedModel = session?.binding.modelId ?? model;
-  const modelAvailable = models.some(item => item.id === selectedModel);
-  const accountMatches = !session || session.binding.accountRegistrationId === `${status.clientId}:${status.subject}`;
-  const canSend = ready && active && !pending && !running && hasTokens && modelAvailable && accountMatches &&
+  const selectedConnectionId = session ? (session.binding.connectionRevisionId.startsWith("siwc:") ? "siwc" : session.binding.connectionRevisionId) : connectionId;
+  const apiConnection = connections.find(item => item.id === selectedConnectionId && !item.deleted);
+  const usesSubscription = selectedConnectionId === "siwc";
+  const selectedModel = session?.binding.modelId ?? (usesSubscription ? model : apiConnection?.modelId ?? "");
+  const modelAvailable = usesSubscription ? models.some(item => item.id === selectedModel) : !!apiConnection && apiConnection.modelId === selectedModel;
+  const accountMatches = !session || (usesSubscription ? session.binding.accountRegistrationId === `${status.clientId}:${status.subject}` : session.binding.accountRegistrationId === apiConnection?.accountRegistrationId);
+  const connectionReady = usesSubscription ? hasTokens : !!apiConnection && credentials.has(apiConnection.id);
+  const canSend = ready && active && !pending && !running && connectionReady && modelAvailable && accountMatches &&
     !pageBusy && draftSession === sessionId && historySession === sessionId;
   const connectionHint = !inExtension ? "当前为界面预览，请在扩展中使用。"
     : !ready ? (notice ? "初始化未完成，请查看设置。" : "正在恢复会话…")
     : !active ? "另一页面正在使用连接，此页可查看历史。"
-    : !hasCredentials ? "登录后即可开始对话。"
+    : !usesSubscription ? (!apiConnection ? "原 API 连接不可用，请前往设置。" : !connectionReady ? "请在设置中恢复原 API Key。" : "")
+    : !hasCredentials ? "登录或配置 API 后即可开始对话。"
     : !hasTokens || status.state === "expired" ? "连接需要恢复，请前往设置。"
     : !accountMatches ? "当前账号与此会话不一致，请前往设置。"
     : !modelAvailable ? "当前模型不可用，请前往设置。"
@@ -205,9 +255,10 @@ function App() {
 
   useEffect(() => {
     if (view === "settings") settingsTitle.current?.focus();
+    else if (view !== "chat") auxiliaryTitle.current?.focus();
     else if (!promptInput.current?.disabled) promptInput.current?.focus();
     else (stopButton.current ?? settingsButton.current)?.focus();
-  }, [view, draftSession]);
+  }, [view, settingsPage, draftSession]);
 
   useEffect(() => {
     if (view === "chat" && followLatest.current) scrollToLatest();
@@ -231,8 +282,13 @@ function App() {
         const acquired = await claim();
         setActive(acquired);
         if (inExtension) {
-          const saved = await chrome.storage.local.get("activeSessionId");
+          const saved = await chrome.storage.local.get(["activeSessionId", "externalReadingEnabled", "defaultConnectionId", "defaultSubscriptionModel"]);
           if (typeof saved.activeSessionId === "string") setSessionId(saved.activeSessionId);
+          setExternalEnabled(saved.externalReadingEnabled === true);
+          const storedConnections = await connectionStore.list();
+          setConnections(storedConnections);
+          if (typeof saved.defaultConnectionId === "string" && (saved.defaultConnectionId === "siwc" || storedConnections.some(item => item.id === saved.defaultConnectionId && !item.deleted))) setConnectionId(saved.defaultConnectionId);
+          if (typeof saved.defaultSubscriptionModel === "string") setModel(saved.defaultSubscriptionModel);
         }
         if (inExtension) oauth = new OAuthClient({ onStage: stage => {
           diagnostics.record("authorization", "info", stage);
@@ -240,7 +296,7 @@ function App() {
           notify();
         } });
         setReady(true); notify();
-      } catch (error) { setNotice(message(safeError(error))); }
+      } catch (error) { reportError(safeError(error)); }
     })();
     const interval = setInterval(() => {
       if (owner?.held && !closing) refreshScheduler.tick();
@@ -253,8 +309,8 @@ function App() {
   useEffect(() => {
     if (!ready) return;
     let cancelled = false;
-    void Promise.all([repository.listSessions(), repository.listTurns(sessionId), repository.listMaterials(sessionId)]).then(([history, messages, materials]) => {
-      if (!cancelled) { setSessions(history); setTurns(messages); setSavedMaterials(materials); setHistorySession(sessionId); }
+    void Promise.all([repository.listSessions(), repository.listTurns(sessionId), repository.listMaterials(sessionId), repository.listAgentStates(sessionId)]).then(([history, messages, materials, agents]) => {
+      if (!cancelled) { setSessions(history); setTurns(messages); setSavedMaterials(materials); setAgentStates(agents); setHistorySession(sessionId); }
     }).catch(() => setNotice("无法读取历史，请检查扩展存储空间。"));
     setStatus(tokens.status()); setRunning(runner?.busy ?? false); setRecords(diagnostics.records());
     return () => { cancelled = true; };
@@ -266,24 +322,24 @@ function App() {
     setDraftSession(null);
     const writesBeforeRestore = draftWrites.current;
     void repository.getDraftState(sessionId, writesBeforeRestore).then(value => {
-      if (!cancelled) { draftValue.current = { ...value, sessionId }; setDraft(value.text); setDraftMaterials(value.materials); setDraftSession(sessionId); }
+      if (!cancelled) { draftValue.current = { ...value, sessionId }; setDraft(value.text); setDraftMaterials(value.materials); setMode(value.mode ?? "fast"); setDraftSession(sessionId); }
     }).catch(() => setNotice("无法恢复草稿，请检查扩展存储。"));
     if (active && inExtension) void chrome.storage.local.set({ activeSessionId: sessionId }).catch(() => setNotice("最近会话尚未保存，扩展存储写入失败。"));
     return () => { cancelled = true; };
   }, [ready, sessionId, active]);
 
   function persistDraft(value: DraftState, id = sessionId): Promise<void> {
-    const frozen = { text: value.text, materials: snapshotMaterials(value.materials) };
+    const frozen = { text: value.text, materials: snapshotMaterials(value.materials), mode: value.mode ?? "fast" as const };
     const write = draftWrites.current.catch(() => {}).then(() => repository.saveDraftState(id, frozen));
     draftWrites.current = write;
     return write;
   }
 
-  function updateDraft(text: string, materials = draftValue.current.materials) {
+  function updateDraft(text: string, materials = draftValue.current.materials, selectedMode = draftValue.current.mode ?? "fast") {
     if (!active || !ready || draftSession !== sessionId) return;
-    draftValue.current = { sessionId, text, materials };
-    setDraft(text); setDraftMaterials(materials);
-    void persistDraft({ text, materials }).catch(() => setNotice("草稿尚未保存，扩展存储写入失败。"));
+    draftValue.current = { sessionId, text, materials, mode: selectedMode };
+    setDraft(text); setDraftMaterials(materials); setMode(selectedMode);
+    void persistDraft({ text, materials, mode: selectedMode }).catch(() => setNotice("草稿尚未保存，扩展存储写入失败。"));
   }
 
   async function refreshPage() {
@@ -312,12 +368,12 @@ function App() {
       const materials = snapshotMaterials([...new Map([...value.materials, ...inbox.items.map(item => item.material)].map(item => [item.id, item])).values()]);
       // Update the in-memory draft before awaiting the serial write queue, so
       // typing during storage work always includes the newly appended citations.
-      draftValue.current = { sessionId: receivingSession, text: value.text, materials };
+      draftValue.current = { sessionId: receivingSession, text: value.text, materials, mode: value.mode ?? "fast" };
       setDraftMaterials(materials);
-      await persistDraft({ text: value.text, materials }, receivingSession);
+      await persistDraft({ text: value.text, materials, mode: value.mode ?? "fast" }, receivingSession);
       await acknowledgeSelections(inbox.items.map(item => item.deliveryId));
       setNotice("选区已加入草稿，尚未发送。");
-    } catch (error) { setNotice(message(safeError(error))); }
+    } catch (error) { reportError(safeError(error)); }
     finally { inboxBusy.current = false; }
   }
 
@@ -333,8 +389,8 @@ function App() {
   }, [ready, active, sessionId, draftSession, pending, running]);
 
   useEffect(() => {
-    if (hasPageBridge && view === "settings") void listSites().then(setSites).catch(error => setNotice(message(safeError(error))));
-  }, [view]);
+    if (hasPageBridge && view === "settings") void listSites().then(setSites).catch(error => reportError(safeError(error)));
+  }, [view, settingsPage]);
 
   function authorizePage(page: PageInfo, remember = false) {
     if (pageBusy || pending || running || !active) return;
@@ -347,13 +403,14 @@ function App() {
       if (remember) setSites(await listSites());
       await receiveSelections();
       setNotice("已允许读取。授权本身不会发送问题。");
-    }).catch(error => setNotice(message(safeError(error)))).finally(() => setPageBusy(false));
+    }).catch(error => reportError(safeError(error))).finally(() => setPageBusy(false));
   }
 
   function openSession(id: string) {
-    if (pending || running || actionInFlight || runner?.busy) return;
+    if (!ready || pending || running || pageBusy || actionInFlight || runner?.busy || (id !== sessionId && !session && (!!draft.trim() || !!draftMaterials.length))) return;
+    if (!active && !sessions.some(item => item.id === id)) return;
     if (id !== sessionId) {
-      setDraftSession(null); setHistorySession(null); setTurns([]); setSavedMaterials([]); setDraft(""); setDraftMaterials([]); setSessionId(id);
+      setDraftSession(null); setHistorySession(null); setTurns([]); setSavedMaterials([]); setAgentStates([]); setDraft(""); setDraftMaterials([]); setSessionId(id);
       followLatest.current = true; setShowLatest(false);
     }
     setNotice(""); setView("chat");
@@ -364,13 +421,14 @@ function App() {
     actionInFlight = true;
     setPending(true); setNotice("");
     try { await fn(); }
-    catch (error) { const code = safeError(error); diagnostics.record(stage, "fail", code); setNotice(message(code)); }
+    catch (error) { const code = safeError(error); diagnostics.record(stage, "fail", code); reportError(code); }
     finally { actionInFlight = false; setPending(false); notify(); }
   }
 
   async function loadModels() {
     const catalog = await listModels(await tokens.accessToken());
-    setModels(catalog); setModel(current => catalog.some(item => item.id === current) ? current : catalog[0]?.id ?? "");
+    setModels(catalog);
+    selectDefaultModel(catalog.some(item => item.id === model) ? model : catalog[0]?.id ?? "");
     diagnostics.record("models", "pass", "account_catalog_loaded");
   }
 
@@ -401,15 +459,29 @@ function App() {
     if (!runner || !prompt.trim() || !canSend || runner.busy) return;
     followLatest.current = true; setShowLatest(false);
     const frozenSessionId = sessionId;
-    const frozenModelId = session?.binding.modelId ?? model;
+    const frozenModelId = selectedModel;
+    const frozenMode = consumeDraft ? draftValue.current.mode ?? "fast" : "fast";
+    const frozenConnection = apiConnection ? structuredClone(apiConnection) : undefined;
+    const frozenSubscription = usesSubscription;
     const frozenMaterials = consumeDraft ? snapshotMaterials(draftValue.current.materials) : [];
     const frozenPageIdentity = currentPage ? snapshotDocumentIdentity(currentPage.identity) : undefined;
     await action("inference", async () => {
-      const auth = tokens.status();
-      if (!auth.clientId || !auth.subject) throw new TokenSessionError("sign_in_required");
       const chosen = frozenModelId;
-      if (!models.some(item => item.id === chosen)) throw new ExecutionError("model_unavailable");
-      const registration = `${auth.clientId}:${auth.subject}`;
+      const auth = tokens.status();
+      if (frozenSubscription && (!auth.clientId || !auth.subject)) throw new TokenSessionError("sign_in_required");
+      if (!frozenSubscription && !frozenConnection) throw new ExecutionError("connection_unavailable");
+      if (frozenSubscription && !models.some(item => item.id === chosen)) throw new ExecutionError("model_unavailable");
+      if (frozenConnection) {
+        if (!credentials.has(frozenConnection.id)) throw new ExecutionError("api_key_required");
+        const endpoint = new URL(connectionEndpoint(frozenConnection));
+        if (!await chrome.permissions.contains({ origins: [`${endpoint.protocol}//${endpoint.hostname}/*`] })) throw new ExecutionError("api_permission_required");
+      }
+      const registration = frozenSubscription ? `${auth.clientId}:${auth.subject}` : frozenConnection!.accountRegistrationId;
+      if (frozenMode === "think") assertThinkAvailable({
+        toolCapability: frozenSubscription || frozenConnection!.toolsEnabled,
+        searchConfigured: credentials.has(SEARCH_CREDENTIAL_ID),
+        readPermission: externalEnabled && await chrome.permissions.contains({ origins: ["https://*/*"] }),
+      });
       // Every request includes the current document, including diagnostics that
       // preserve the user's draft. Navigation alone still never captures text.
       if (!hasPageBridge) throw new ExecutionError("page_bridge_unavailable");
@@ -422,29 +494,52 @@ function App() {
       const materials = [...new Map(frozenMaterials.map(item => [item.id, item])).values()];
       const pageIdentity = frozenPageIdentity;
       await draftWrites.current;
-      const { binding, messages: input, materials: preparedMaterials } = await prepareContext(repository, {
-        sessionId: frozenSessionId, registrationId: registration, modelId: chosen, prompt: prompt.trim(), materials, pageIdentity,
+      const { binding, messages: input, materials: preparedMaterials, manifest } = await prepareContext(repository, {
+        sessionId: frozenSessionId, registrationId: registration, modelId: chosen, prompt: prompt.trim(), materials, pageIdentity, mode: frozenMode,
+        binding: { connectionRevisionId: frozenSubscription ? `siwc:${registration}` : frozenConnection!.id, accountRegistrationId: registration, modelId: chosen },
       });
       let usedRefreshCount = 0;
-      const result = await runner!.run({ requestId: crypto.randomUUID(), sessionId: frozenSessionId, binding, prompt: prompt.trim(), materials: preparedMaterials, pageIdentity }, async ({ signal, onDelta }) => {
+      const result = await runner!.run({ requestId: crypto.randomUUID(), sessionId: frozenSessionId, binding, mode: frozenMode, prompt: prompt.trim(), materials: preparedMaterials, pageIdentity }, async context => {
+        const { signal } = context;
         signal.throwIfAborted();
         if (consumeDraft) {
-          await persistDraft({ text: "", materials: [] }, frozenSessionId);
+          await persistDraft({ text: "", materials: [], mode: frozenMode }, frozenSessionId);
           signal.throwIfAborted();
           setDraft(current => !signal.aborted && activeSession.current === frozenSessionId ? "" : current);
           if (activeSession.current === frozenSessionId) {
-            draftValue.current = { sessionId: frozenSessionId, text: "", materials: [] };
+            draftValue.current = { sessionId: frozenSessionId, text: "", materials: [], mode: frozenMode };
             setDraftMaterials([]);
           }
         }
-        const grant = await tokens.accessGrant();
-        usedRefreshCount = grant.refreshCount;
+        const adapter = createProviderAdapter({
+          protocol: frozenSubscription ? "siwc" : frozenConnection!.protocol,
+          ...(frozenConnection ? { baseUrl: frozenConnection.baseUrl } : {}),
+          getCredential: async () => {
+            if (frozenSubscription) {
+              const grant = await tokens.accessGrant(); usedRefreshCount = grant.refreshCount; return grant.accessToken;
+            }
+            const key = credentials.get(frozenConnection!.id);
+            if (!key) throw new ExecutionError("api_key_required");
+            const endpoint = new URL(connectionEndpoint(frozenConnection!));
+            if (!await chrome.permissions.contains({ origins: [`${endpoint.protocol}//${endpoint.hostname}/*`] })) throw new ExecutionError("api_permission_required");
+            return key;
+          },
+        });
+        let toolRunner: ToolRunner | undefined;
+        if (frozenMode === "think") {
+          const completed = (await repository.listTurns(frozenSessionId)).filter(turn => turn.status === "completed");
+          const ids = [...new Set([...completed.flatMap(turn => turn.materialIds), ...preparedMaterials.map(material => material.id)])];
+          toolRunner = new ToolRunner({
+            turnId: context.turn.id, searchKey: credentials.get(SEARCH_CREDENTIAL_ID)!, materials: await repository.getMaterials(frozenSessionId, ids),
+            hasPermission: async () => externalEnabled && await chrome.permissions.contains({ origins: ["https://*/*"] }),
+          });
+        }
         signal.throwIfAborted();
-        await executeResponse({ accessToken: grant.accessToken, model: chosen, input, signal, onDelta });
+        await executeMode({ repository, context, adapter, messages: input, toolRunner, manifest });
       });
       diagnostics.record("inference", result.status === "completed" ? "pass" : "fail", result.status);
       if (result.status === "completed" && usedRefreshCount > 0) diagnostics.record("refresh", "pass", "inference_after_real_refresh_completed");
-      if (result.errorCode) setNotice(message(result.errorCode));
+      if (result.errorCode) reportError(result.errorCode);
     });
   }
 
@@ -454,19 +549,54 @@ function App() {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
+  const canOpenConversation = ready && active && !pending && !running && !pageBusy && !(!session && (!!draft.trim() || !!draftMaterials.length));
+  const defaultConnection = connections.find(item => item.id === connectionId && !item.deleted);
+  const defaultConnectionName = connectionId === "siwc" ? "ChatGPT 订阅" : defaultConnection?.label ?? "连接待恢复";
+  const currentConnectionName = usesSubscription ? "ChatGPT 订阅" : apiConnection?.label ?? "原 API 连接";
+  const searchConfigured = externalEnabled && credentials.has(SEARCH_CREDENTIAL_ID);
+
+  function openSettings(page: SettingsPage = "home", resetConnection = true) {
+    if (page === "connections" && resetConnection) setFocusConnection(current => ({ id: "", request: (current?.request ?? 0) + 1 }));
+    setSettingsPage(page); setView("settings");
+    settingsScroll.current?.scrollTo?.({ top: 0 });
+  }
+  function openConnection(id = selectedConnectionId) {
+    setFocusConnection(current => ({ id, request: (current?.request ?? 0) + 1 }));
+    openSettings("connections", false);
+  }
+  function openRecovery(page: Exclude<SettingsPage, "home">) {
+    if (page === "connections") openConnection(); else openSettings(page);
+  }
+  function selectDefaultConnection(id: string) {
+    setConnectionId(id);
+    if (inExtension) void chrome.storage.local.set({ defaultConnectionId: id }).catch(() => setNotice("本次默认连接已更新，但未能保存到浏览器。"));
+  }
+  function selectDefaultModel(id: string) {
+    setModel(id);
+    if (inExtension) void chrome.storage.local.set({ defaultSubscriptionModel: id }).catch(() => setNotice("本次默认模型已更新，但未能保存到浏览器。"));
+  }
+
   return <main className="app-shell" onKeyDown={event => {
-    if (event.key === "Escape" && view === "settings") { event.preventDefault(); setView("chat"); }
+    if (event.key === "Escape" && view !== "chat") { event.preventDefault(); if (view === "settings" && settingsPage !== "home") openSettings(); else setView("chat"); }
   }}>
     <section className="chat-view" hidden={view !== "chat"} aria-label="对话">
       <header className="app-header">
         <div className="wordmark"><span className="brand-mark" aria-hidden="true">p<span>2</span></span><h1>Page2Models</h1></div>
-        <button ref={settingsButton} className="icon-button" aria-label="打开设置" title="设置" onClick={() => setView("settings")}>
+        <div className="chat-header-actions">
+        <button className="icon-button" aria-label="新建对话" title="新建对话" disabled={!canOpenConversation} onClick={() => openSession(crypto.randomUUID())}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg></button>
+        <button className="icon-button" aria-label="历史对话" title="历史对话" onClick={() => setView("history")}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6M12 7v5l3 2" /></svg></button>
+        <button ref={settingsButton} className="icon-button" aria-label="打开设置" title="设置" onClick={() => openSettings()}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="m9.5 4 .6-2h3.8l.6 2 2 .9 1.8-.5 1.9 3.2-1.3 1.5.2 2.2 1.4 1.4-1.8 3.3-2-.4-1.8 1.2-.5 2.2h-3.8l-.7-2-2-.9-1.9.5-1.9-3.3 1.4-1.6-.1-2.1-1.5-1.4L6.3 5l2 .4Z" transform="translate(0 1)"/><circle cx="12" cy="12" r="3.2"/></svg>
         </button>
+        </div>
       </header>
+      <div className="conversation-context">
+        <button className="model-context-button" onClick={() => openConnection()} title={session ? "查看当前对话绑定的连接；更换模型请新建对话" : "选择新对话连接"}><span>{currentConnectionName}</span><strong>{selectedModel || "选择模型"}</strong><small>{session ? "已绑定" : "新对话"}</small></button>
+        <button className="text-button" onClick={() => setView("materials")}>材料 {savedMaterials.length}</button>
+      </div>
       {(connectionHint || notice) && <div className="connection-notice" role="status">
         <span className="status-dot" aria-hidden="true" /><span>{notice || connectionHint}</span>
-        <button className="text-button" onClick={() => setView("settings")}>设置</button>
+        {noticeTarget ? <button className="text-button" onClick={() => openRecovery(noticeTarget)}>去配置</button> : connectionHint ? <button className="text-button" onClick={() => openConnection()}>管理连接</button> : <button className="text-button" onClick={() => setNotice("")}>关闭</button>}
       </div>}
       <div className="message-stage">
         <div className="messages-scroll" ref={messageScroll} tabIndex={0} aria-label="对话消息" onScroll={event => {
@@ -484,19 +614,20 @@ function App() {
               <div className="user-message"><span className="sr-only">你：</span><div className="prompt">{turn.prompt}</div></div>
               <TurnMaterials ids={turn.materialIds} materials={savedMaterials} />
               <div className="assistant-message">
-                <div className="assistant-label"><span className="assistant-symbol" aria-hidden="true">✳</span>Page2Models</div>
-                {turn.output ? <MarkdownAnswer text={turn.output} /> : <p className="answer-placeholder">{
+                <div className="assistant-label"><span className="assistant-symbol" aria-hidden="true">✳</span>Page2Models <span className="mode-badge">{turn.mode === "think" ? "Think" : "Fast"}</span></div>
+                <ToolEvidence state={agentStates.find(state => state.turnId === turn.id)} states={agentStates} />
+                {turn.output ? <MarkdownAnswer text={turn.output} sourceReferences={sourceReferences(agentStates.find(state => state.turnId === turn.id), agentStates, savedMaterials, turn.materialIds)} /> : <p className="answer-placeholder">{
                   turn.status === "running" ? "正在等待回复…" : turn.status === "queued" ? "问题已保存，等待回答…" : "本轮没有回答内容。"
                 }</p>}
                 <div className="answer-actions">
                   <span className={`turn-status ${turn.status}`} role="status">{turnText[turn.status]}</span>
                   {!!turn.output && <CopyButton text={turn.output} label="复制回答" />}
                 </div>
-                {turn.errorCode && <p className="turn-error">{message(turn.errorCode)}</p>}
+                {turn.errorCode && <p className="turn-error">{message(turn.errorCode)} {settingsForError(turn.errorCode) && <button className="text-button" onClick={() => openRecovery(settingsForError(turn.errorCode!)!)}>去配置</button>}</p>}
                 {["failed", "interrupted", "cancelled"].includes(turn.status) && <button className="text-button restore-prompt"
                   disabled={!active || pending || running || draftSession !== sessionId || !!draft.trim() || !!draftMaterials.length}
                   title={draft.trim() ? "请先处理当前草稿，以免覆盖。" : "将问题放回输入框，由你决定是否再次发送"}
-                  onClick={() => { updateDraft(turn.prompt, savedMaterials.filter(item => turn.materialIds.includes(item.id) && item.kind === "selection")); promptInput.current?.focus(); }}>将问题放回输入框</button>}
+                  onClick={() => { updateDraft(turn.prompt, savedMaterials.filter(item => turn.materialIds.includes(item.id) && item.kind === "selection"), turn.mode ?? "fast"); promptInput.current?.focus(); }}>将问题放回输入框</button>}
               </div>
             </article>)}
           </div>
@@ -515,7 +646,7 @@ function App() {
             {pendingSelection && <div className="selection-consent" role="status">
               <span>引用来自 {pendingSelection.title || pendingSelection.origin}，需允许读取该文档。</span>
               <div className="row"><button type="button" className="text-button" disabled={pageBusy || pending || running || !active} onClick={() => authorizePage(pendingSelection)}>允许加入选区</button>
-                <button type="button" className="text-button" disabled={pageBusy} onClick={() => void discardPendingSelection().then(() => setPendingSelection(null)).catch(error => setNotice(message(safeError(error))))}>拒绝</button></div>
+                <button type="button" className="text-button" disabled={pageBusy} onClick={() => void discardPendingSelection().then(() => setPendingSelection(null)).catch(error => reportError(safeError(error)))}>拒绝</button></div>
             </div>}
           </div>}
           {!!draftMaterials.length && <div className="draft-materials" aria-label="草稿引用">
@@ -531,7 +662,15 @@ function App() {
               }
             }} />
           <div className="composer-toolbar">
-            <span id="composer-hint">{running ? "正在回答…" : pending ? "正在处理…" : "Enter 发送 · Shift + Enter 换行"}</span>
+            <div className="composer-options">
+              <div className="mode-selector" role="group" aria-label="本轮回答模式">
+                {(["fast", "think"] as const).map(value => <button key={value} type="button" aria-pressed={mode === value}
+                  disabled={!active || pending || running || draftSession !== sessionId}
+                  title={value === "fast" ? "结合问题、Quote、当前页和已保存资料直接回答" : "由模型按需搜索、读取资料并继续回答"}
+                  onClick={() => updateDraft(draftValue.current.text, draftValue.current.materials, value)}>{value === "fast" ? "Fast" : "Think"}</button>)}
+              </div>
+              <span id="composer-hint">{running ? "本轮模式已锁定" : pending ? "正在处理…" : "Enter 发送 · Shift + Enter 换行"}</span>
+            </div>
             {running ? <button ref={stopButton} className="send-button stop-button" type="button" aria-label="停止生成" title="停止生成" onClick={() => { runner?.cancel(); notify(); }}>
               <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="5" y="5" width="10" height="10" rx="2" fill="currentColor" /></svg>
             </button> : <button className="send-button" type="submit" aria-label="发送消息" title="发送消息" disabled={!canSend || !draft.trim()}>
@@ -544,81 +683,96 @@ function App() {
 
     <section className="settings-view" hidden={view !== "settings"} aria-label="设置">
       <header className="app-header settings-header">
-        <button className="back-button" onClick={() => setView("chat")}><span aria-hidden="true">←</span> 返回对话</button>
-        <span className="settings-caption">Page2Models</span>
+        <button className="back-button" onClick={() => settingsPage === "home" ? setView("chat") : openSettings()}><span aria-hidden="true">←</span> {settingsPage === "home" ? "返回对话" : "全部设置"}</button>
+        {settingsPage !== "home" && <button className="text-button" onClick={() => setView("chat")}>返回对话</button>}
       </header>
-      <div className="settings-scroll">
+      <div className="settings-scroll" ref={settingsScroll}>
         <div className="settings-content">
-          <h1 ref={settingsTitle} tabIndex={-1}>设置</h1>
-          <p className="settings-intro">管理连接、模型与本机对话。</p>
-          {running && <div className="notice running-notice" role="status"><span>回答仍在继续，随时可以返回查看。</span>
-            <button className="text-button" onClick={() => { runner?.cancel(); notify(); }}>停止生成</button></div>}
-          {notice && <div className="notice error" role="status"><span>{notice}</span><button className="text-button" aria-label="关闭操作提示" onClick={() => setNotice("")}>关闭</button></div>}
-          {!inExtension && <p className="notice">此页面仅作界面预览，请加载扩展后连接 ChatGPT。</p>}
-          {ready && !active && <div className="notice"><p>另一页面正在使用连接。此页可查看历史；关闭原执行页后可以重新检查。</p>
-            <button onClick={() => void claim().then(value => { setActive(value); notify(); }).catch(error => setNotice(message(safeError(error))))}>重新检查连接</button></div>}
-          <section className="settings-card" aria-labelledby="account-title">
-            <div className="section-heading"><h2 id="account-title">账号与连接</h2><span className={`connection-badge ${status.state === "ready" ? "connected" : ""}`}>{statusText[status.state]}</span></div>
-            <div className="provider-name"><span className="provider-icon" aria-hidden="true">◎</span><div><strong>ChatGPT 套餐</strong><p className="hint">使用已授权账号的订阅额度</p></div></div>
+          <p className="section-eyebrow">PAGE2MODELS / {settingsPage === "home" ? "PREFERENCES" : "SETTINGS"}</p>
+          <h1 ref={settingsTitle} tabIndex={-1}>{settingsPages[settingsPage].title}</h1>
+          <p className="settings-intro">{settingsPages[settingsPage].description}</p>
+          {running && <div className="notice running-notice" role="status"><span>回答仍在继续，随时可以返回查看。</span><button className="text-button" onClick={() => { runner?.cancel(); notify(); }}>停止生成</button></div>}
+          {notice && <div className="notice" role="status"><span>{notice}</span><button className="text-button" aria-label="关闭操作提示" onClick={() => setNotice("")}>关闭</button></div>}
+          {!inExtension && <p className="notice">此页面仅作界面预览，请加载扩展后使用。</p>}
+          {ready && !active && <div className="notice"><p>另一页面正在使用连接。此页可查看历史；关闭原执行页后可以重新检查。</p><button onClick={() => void claim().then(value => { setActive(value); notify(); }).catch(error => reportError(safeError(error)))}>重新检查连接</button></div>}
+          <div hidden={settingsPage !== "home"}>
+            <div className="settings-overview"><span className="overview-icon" aria-hidden="true">✳</span><div><small>新对话默认连接</small><strong>{defaultConnectionName}</strong><span>{connectionId === "siwc" ? model || "登录后选择模型" : defaultConnection?.modelId || "添加或恢复连接"}</span></div><button className="text-button" onClick={() => openConnection(connectionId)}>管理</button></div>
+            <nav className="settings-categories" aria-label="设置分类">
+              <button className="settings-category" onClick={() => openSettings("connections")}><span className="category-icon" aria-hidden="true">◇</span><span><strong>连接与模型</strong><small>订阅登录、自定义 API 与默认模型</small></span><span aria-hidden="true">›</span></button>
+              <button className="settings-category" onClick={() => openSettings("tools")}><span className="category-icon" aria-hidden="true">⌕</span><span><strong>搜索与工具</strong><small>{searchConfigured ? "搜索已配置 · 发送前检查权限" : "Think 搜索尚未配置完成"}</small></span><span aria-hidden="true">›</span></button>
+              <button className="settings-category" onClick={() => openSettings("permissions")}><span className="category-icon" aria-hidden="true">▧</span><span><strong>网页权限</strong><small>{sites.length ? `已记住 ${sites.length} 个站点` : "按需授权，管理已记住的站点"}</small></span><span aria-hidden="true">›</span></button>
+              <button className="settings-category" onClick={() => openSettings("help")}><span className="category-icon" aria-hidden="true">?</span><span><strong>帮助与高级</strong><small>使用说明、快捷键与故障排查</small></span><span aria-hidden="true">›</span></button>
+            </nav>
+            <p className="settings-footnote">对话与草稿保存在本机。连接变更用于新对话。</p>
+          </div>
+          <div hidden={settingsPage !== "connections"}>
+            <ConnectionsSettings connections={connections} selected={connectionId} currentConnectionId={session ? selectedConnectionId : undefined} focusConnection={focusConnection}
+              busy={pending || running || !active || !ready} onSelect={selectDefaultConnection} onNotice={setNotice}
+              onSaved={async () => { setConnections(await connectionStore.list()); notify(); }}
+              subscription={{ status: statusText[status.state], ready: status.state === "ready", modelLabel: model, content: <>
+          <section className="subscription-account" aria-labelledby="account-title">
+            <h2 id="account-title">账号授权</h2>
             <div className="row">
-              {!hasCredentials && <button className="primary" disabled={!ready || !active || pending || !inExtension} onClick={() => void signIn()}>{pending ? "正在等待授权…" : "Continue with ChatGPT"}</button>}
+              {!hasCredentials && <button className="primary" disabled={!ready || !active || pending || !inExtension} onClick={() => void signIn()}>{pending ? "正在等待授权…" : "使用 ChatGPT 登录"}</button>}
               {pending && !running && !hasCredentials && <button onClick={() => oauth?.cancel()}>取消授权</button>}
               {hasCredentials && <button disabled={pending || running || !active} onClick={() => void action("revocation", async () => {
                 if (!metadata) return;
                 refreshScheduler.clear();
                 const result = await tokens.revoke(metadata.revocation_endpoint);
-                setModels([]); setModel("");
+                setModels([]);
                 diagnostics.record("revocation", result.remoteRevoked ? "pass" : "fail", result.remoteRevoked ? "remote_session_revoked" : "remote_revocation_unconfirmed");
                 setNotice(result.remoteRevoked ? "已退出，历史和草稿仍保留在本机。" : "本地凭据已清除，但无法确认远端撤销。请到 ChatGPT 设置中断开此应用。");
               })}>退出并撤销会话</button>}
               {hasTokens && !models.length && <button disabled={pending || !active} onClick={() => void action("models", loadModels)}>重新加载模型</button>}
             </div>
-            <p className="hint">关闭或重新加载后可能需要登录，历史和草稿保存在本机。登录后请返回这里查看结果，再手动关闭授权标签页。</p>
-            {refreshStatus.state === "paused" && <p className="inline-warning">自动续期已暂停，可在高级设置中查看原因并验证续期，或退出后重新登录。</p>}
+            <p className="hint">关闭或刷新后可能需要重新登录，对话与草稿保存在本机。授权完成后可关闭登录标签页。</p>
+            {refreshStatus.state === "paused" && <p className="inline-warning">自动续期已暂停，可在帮助与高级中排查，或退出后重新登录。</p>}
           </section>
-          <section className="settings-card" aria-labelledby="model-title">
-            <h2 id="model-title">对话模型</h2>
-            <label htmlFor="model">{session ? "当前会话已绑定" : "用于新会话"}</label>
-            <select id="model" disabled={!!session || pending || !hasTokens || !active} value={selectedModel} onChange={event => setModel(event.target.value)}>
-              {!models.length && <option value={session?.binding.modelId ?? ""}>{session?.binding.modelId ?? "登录后加载可用模型"}</option>}
-              {session && models.length > 0 && !modelAvailable && <option value={session.binding.modelId}>{session.binding.modelId}（当前不可用）</option>}
+
+          <section className="subscription-model" aria-labelledby="model-title">
+            <h2 id="model-title">新对话默认模型</h2>
+            <label htmlFor="model">选择模型</label>
+            <select id="model" disabled={pending || running || !hasTokens || !active} value={model} onChange={event => selectDefaultModel(event.target.value)}>
+              {!models.length && <option value={model}>{model || "登录后加载可用模型"}</option>}
               {models.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
             </select>
-            <p className="hint">{session ? "此对话始终使用原模型。需要更换模型时，请新建对话。" : "首次发送后固定模型，新建对话时可以更换。"}</p>
-            {hasCredentials && !accountMatches && <p className="inline-warning">当前账号与此对话的绑定不同。请登录原账号，或新建对话。</p>}
+            <p className="hint">用于之后的新对话；已有对话继续使用原模型。</p>
+            {session && usesSubscription && hasCredentials && !accountMatches && <p className="inline-warning">当前账号与此对话的绑定不同。请登录原账号，或新建对话。</p>}
           </section>
-          <section className="settings-card" aria-labelledby="history-title">
-            <div className="section-heading"><h2 id="history-title">本机对话</h2><button className="compact-button" disabled={!ready || !active || pending || running || pageBusy || (!!draft.trim() || !!draftMaterials.length) && !session} title={!session && (draft.trim() || draftMaterials.length) ? "请先发送或清空当前新会话的草稿" : "开始一个新的上下文"} onClick={() => openSession(crypto.randomUUID())}>＋ 新建对话</button></div>
-            {!sessions.length && <p className="hint">发送第一个问题后，对话会保存在这里。</p>}
-            <div className="history-list" aria-label="历史会话">
-              {sessions.map(item => <button className={`history-item ${item.id === sessionId ? "selected" : ""}`} key={item.id}
-                disabled={!ready || pending || running || pageBusy || !session && (!!draft.trim() || !!draftMaterials.length) && item.id !== sessionId}
-                aria-current={item.id === sessionId ? "true" : undefined} onClick={() => openSession(item.id)}>
-                <span className="history-title">{item.title}</span><span className="history-meta">{item.binding.modelId}<span>{new Date(item.updatedAt).toLocaleDateString("zh-CN", { month: "short", day: "numeric" })}</span></span>
-              </button>)}
-            </div>
-            {!session && (!!draft.trim() || !!draftMaterials.length) && <p className="hint">当前新对话还有草稿或引用，请先发送或清空，再切换会话。</p>}
-            {(pending || running) && <p className="hint">当前操作结束后可以新建或切换对话。</p>}
-          </section>
+
+              </> }} />
+          </div>
+          <div hidden={settingsPage !== "tools"}>
+            <SearchSettings busy={pending || running || !active || !ready} onNotice={setNotice} externalEnabled={externalEnabled} toolsAvailable={usesSubscription || !!apiConnection?.toolsEnabled}
+              onExternalChange={async enabled => { await chrome.storage.local.set({ externalReadingEnabled: enabled }); setExternalEnabled(enabled); notify(); }} />
+            {!(usesSubscription || apiConnection?.toolsEnabled) && <button className="text-button" onClick={() => openConnection()}>查看当前连接的工具能力 →</button>}
+          </div>
+          <div hidden={settingsPage !== "permissions"}>
           {hasPageBridge && <section className="settings-card" aria-labelledby="page-permissions-title">
             <h2 id="page-permissions-title">网页读取与授权</h2>
             <p className="hint">默认仅允许当前文档。刷新、关闭或导航离开后失效；切换标签不会把授权转给另一页。仅浏览与授权均不会发送内容。</p>
             {currentPage && <div className="site-permission">
               <p>{currentPage.title || currentPage.origin}<br /><small>{currentPage.origin}</small></p>
-              <div className="row"><button disabled={pending || running || pageBusy || !active} onClick={() => authorizePage(currentPage, true)}>记住此站点</button>
-                {currentPage.permission === "document" && <button disabled={pending || running || pageBusy || !active} onClick={() => void revokeDocument(currentPage.identity).then(refreshPage).catch(error => setNotice(message(safeError(error))))}>撤销当前文档</button>}</div>
+              <div className="row">
+                {(currentPage.permission === "required" || !currentPage.browserPermission) && <button className="primary" disabled={pending || running || pageBusy || !active} onClick={() => authorizePage(currentPage)}>允许当前文档</button>}
+                <button disabled={pending || running || pageBusy || !active} onClick={() => authorizePage(currentPage, true)}>记住此站点</button>
+                {currentPage.permission === "document" && <button disabled={pending || running || pageBusy || !active} onClick={() => void revokeDocument(currentPage.identity).then(refreshPage).catch(error => reportError(safeError(error)))}>撤销当前文档</button>}</div>
             </div>}
+            <h2 className="permissions-list-title">已记住的站点</h2>
+            {!sites.length && <p className="hint">还没有记住任何站点。</p>}
             {sites.length > 0 && <ul className="site-list">{sites.map(origin => <li key={origin}><span>{origin}</span><button className="text-button" disabled={pageBusy || !active} onClick={() => {
-              setPageBusy(true); void revokeSite(origin).then(async () => { setSites(await listSites()); await refreshPage(); }).catch(error => setNotice(message(safeError(error)))).finally(() => setPageBusy(false));
+              setPageBusy(true); void revokeSite(origin).then(async () => { setSites(await listSites()); await refreshPage(); }).catch(error => reportError(safeError(error))).finally(() => setPageBusy(false));
             }}>撤销</button></li>)}</ul>}
             <p className="hint">记住站点仅适用于上列具体来源，持续到撤销；不会后台读取。撤销影响后续读取，已保存摘录仍保留。</p>
-            <p className="hint">选中文字或代码后使用右键“引用到 Page2Models”，或 Alt + Shift + Q（Mac：Option + Shift + Q）。可在浏览器扩展快捷键设置中调整。添加引用后请自行输入问题并发送。</p>
           </section>}
-          {!!savedMaterials.length && <details className="settings-card session-materials"><summary>本会话材料 · {savedMaterials.length} 个版本</summary>
-            {savedMaterials.map(material => <MaterialCard key={material.id} material={material} />)}
-          </details>}
+
+            {!hasPageBridge && <p className="hint">请在浏览器扩展中管理网页授权。</p>}
+          </div>
+          <div hidden={settingsPage !== "help"}>
+            <section className="settings-card help-card"><h2>围绕网页提问</h2><p>发送问题时自动结合当前网页。选中文字或代码，可以把它作为提问重点。</p><div className="shortcut-row"><span>引用选中内容</span><kbd>Alt / ⌥ + Shift + Q</kbd></div><p className="hint">也可以使用右键“引用到 Page2Models”。添加引用后，补充问题并手动发送。快捷键可在浏览器扩展快捷键设置中调整。</p><div className="shortcut-row"><span>发送问题</span><kbd>Enter</kbd></div><div className="shortcut-row"><span>输入换行</span><kbd>Shift + Enter</kbd></div></section>
+            <section className="settings-card help-card"><h2>Fast 与 Think</h2><p><strong>Fast</strong> 结合当前页、引用和已保存的历史直接回答。</p><p><strong>Think</strong> 按需搜索和读取公开资料，需要单独配置搜索服务与权限。</p><button className="text-button" onClick={() => openSettings("tools")}>配置搜索与工具 →</button></section>
           <details className="settings-card advanced-settings">
-            <summary>高级设置与诊断</summary>
+            <summary>高级诊断</summary>
             <div className="advanced-content">
               <h2>令牌与续期</h2>
               <p className="hint">令牌仅保留在此执行页内存。切换设置不会重新加载页面；关闭或重载会丢失令牌。</p>
@@ -634,17 +788,44 @@ function App() {
               <pre className="log" tabIndex={0}>{records.map(record => `${record.at} ${record.stage} ${record.result} ${record.code ?? ""}`).join("\n") || "尚无记录"}</pre>
               <button onClick={exportDiagnostics}>导出脱敏阶段记录</button>
               <p className="hint">日志不包含对话、账号值或令牌。关闭中的任务会在重新打开后标为中断，不会自动重发。</p>
-              <p className="build-info">开发版 0.2 · 纯扩展<br />网页读取仅使用已授权、实际采集的文本范围。PDF、自定义 API 与自动搜索尚未接入。真实续期、完整生命周期及四环境兼容性按验收记录分别追踪。</p>
+              <p className="build-info">Page2Models · 开发版 0.2</p>
             </div>
           </details>
+          </div>
         </div>
       </div>
+    </section>
+    <section className="library-view" hidden={view !== "history" && view !== "materials"} aria-label={view === "materials" ? "本会话材料" : "历史对话"}>
+      <header className="app-header settings-header"><button className="back-button" onClick={() => setView("chat")}><span aria-hidden="true">←</span> 返回对话</button><span className="settings-caption">Page2Models</span></header>
+      <div className="settings-scroll"><div className="settings-content">
+        <h1 ref={auxiliaryTitle} tabIndex={-1}>{view === "materials" ? "本会话材料" : "历史对话"}</h1>
+        <p className="settings-intro">{view === "materials" ? "查看本轮及历史回答引用的页面与选区快照。" : "从之前的阅读和问题继续。"}</p>
+        <div hidden={view !== "history"}>
+          <section className="conversation-library" aria-labelledby="history-title">
+            <div className="section-heading"><h2 id="history-title">保存在此浏览器</h2><button className="compact-button" disabled={!ready || !active || pending || running || pageBusy || (!!draft.trim() || !!draftMaterials.length) && !session} title={!session && (draft.trim() || draftMaterials.length) ? "请先发送或清空当前新会话的草稿" : "开始一个新的上下文"} onClick={() => openSession(crypto.randomUUID())}>＋ 新建对话</button></div>
+            {!sessions.length && <p className="hint">发送第一个问题后，对话会保存在这里。</p>}
+            <div className="history-list" aria-label="历史会话">
+              {sessions.map(item => <button className={`history-item ${item.id === sessionId ? "selected" : ""}`} key={item.id}
+                disabled={!ready || pending || running || pageBusy || !session && (!!draft.trim() || !!draftMaterials.length) && item.id !== sessionId}
+                aria-current={item.id === sessionId ? "true" : undefined} onClick={() => openSession(item.id)}>
+                <span className="history-title">{item.title}</span><span className="history-meta">{item.binding.modelId}<span>{new Date(item.updatedAt).toLocaleDateString("zh-CN", { month: "short", day: "numeric" })}</span></span>
+              </button>)}
+            </div>
+            {!session && (!!draft.trim() || !!draftMaterials.length) && <p className="hint">当前新对话还有草稿或引用，请先发送或清空，再切换会话。</p>}
+            {(pending || running) && <p className="hint">当前操作结束后可以新建或切换对话。</p>}
+          </section>
+
+        </div>
+        <div hidden={view !== "materials"}>
+          {savedMaterials.length ? <div className="materials-library">{savedMaterials.map(material => <MaterialCard key={material.id} material={material} />)}</div> : <div className="library-empty"><span aria-hidden="true">▧</span><h2>还没有保存的材料</h2><p>发送问题后，本次使用的网页与引用会出现在这里。</p></div>}
+        </div>
+      </div></div>
     </section>
   </main>;
 }
 
 window.addEventListener("pagehide", () => {
-  closing = true; refreshScheduler.dispose(); oauth?.dispose(); tokens.clear();
+  closing = true; refreshScheduler.dispose(); oauth?.dispose(); tokens.clear(); credentials.clear();
   // Best effort: the next owner recovers any transaction that could not commit.
   void (runner?.dispose() ?? Promise.resolve()).finally(() => owner?.release());
 });

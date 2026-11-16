@@ -6,6 +6,17 @@ import { MarkdownAnswer, CopyButton, safeMarkdownUrl } from "../src/ui/markdown"
 
 const render = (text: string) => renderToStaticMarkup(React.createElement(MarkdownAnswer, { text }));
 
+test("source-shaped links require the actual turn-scoped label and URL, ordinary links stay navigable", () => {
+  const html = renderToStaticMarkup(React.createElement(MarkdownAnswer, {
+    text: "[E1](https://docs.example.com/wrong) [E999](https://docs.example.com/unknown) [**E999**](https://docs.example.com/unknown) [`E999`](https://docs.example.com/unknown) [prior:E2](https://docs.example.com/read) [文档主页](https://docs.example.com/)",
+    sourceReferences: [{ label: "E1", url: "https://docs.example.com/right" }, { label: "prior:E2", url: "https://docs.example.com/read" }],
+  }));
+  assert.doesNotMatch(html, /href="https:\/\/docs.example.com\/(?:wrong|unknown)"/);
+  assert.match(html, /href="https:\/\/docs.example.com\/read"/);
+  assert.match(html, /href="https:\/\/docs.example.com\/"/);
+  assert.equal((html.match(/来源未核对/g) ?? []).length, 4);
+});
+
 test("Markdown renders headings, emphasis, lists, links and GFM tables", () => {
   const html = render("## 解释\n\n这是 **重点** 与 `inline`。\n\n- 第一项\n- 第二项\n\n[文档](https://example.org/docs)\n\n| 参数 | 值 |\n| --- | --- |\n| name | value |");
   for (const content of ["<h2>解释</h2>", "<strong>重点</strong>", "<code>inline</code>", "<ul>", "<li>第一项</li>", "<table>", "<th>参数</th>", "<td>value</td>"]) assert.ok(html.includes(content), content);

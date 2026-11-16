@@ -1,5 +1,7 @@
-import { ExecutionError, isTerminal, sameBinding, snapshotInput, type SessionRecord, type TurnEvent, type TurnInput, type TurnRecord } from "./types";
+import { ExecutionError, isTerminal, sameBinding, snapshotInput, turnMode, type SessionRecord, type TurnEvent, type TurnInput, type TurnRecord } from "./types";
 import { hashText, sameDocument, sameMaterialVersion, snapshotMaterial, snapshotMaterials, type CitationRecord, type DraftState, type MaterialSnapshot, type SourceRecord, type StoredMaterial } from "../materials/types";
+import { closePendingTools, snapshotAgentState, type AgentState } from "./agent-state";
+import { EXECUTION_FAILURE_CODES } from "./failure-codes";
 
 function result<T>(request: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -16,7 +18,7 @@ export class TurnRepository {
   static async open(options: { name?: string; indexedDB?: IDBFactory } = {}): Promise<TurnRepository> {
     const factory = options.indexedDB ?? globalThis.indexedDB;
     if (!factory) throw new ExecutionError("history_unavailable");
-    const request = factory.open(options.name ?? "page2models-history", 2);
+    const request = factory.open(options.name ?? "page2models-history", 3);
     request.onupgradeneeded = () => {
       const db = request.result;
       if (!db.objectStoreNames.contains("sessions")) {
@@ -35,6 +37,7 @@ export class TurnRepository {
         citations.createIndex("turnId", "turnId");
         citations.createIndex("sessionId", "sessionId");
       }
+      if (!db.objectStoreNames.contains("agentStates")) db.createObjectStore("agentStates", { keyPath: "turnId" }).createIndex("sessionId", "sessionId");
     };
     return new TurnRepository(await result(request));
   }
@@ -89,10 +92,10 @@ export class TurnRepository {
       }
       const duplicate = await result<TurnRecord | undefined>(turns.index("requestId").get(input.requestId));
       if (duplicate) {
-        if (duplicate.sessionId !== input.sessionId || !sameBinding(duplicate.binding, input.binding) || duplicate.prompt !== input.prompt || JSON.stringify(duplicate.materialIds) !== JSON.stringify(input.materialIds) || JSON.stringify(duplicate.pageIdentity) !== JSON.stringify(input.pageIdentity)) {
+        if (duplicate.sessionId !== input.sessionId || !sameBinding(duplicate.binding, input.binding) || duplicate.prompt !== input.prompt || turnMode(duplicate.mode) !== turnMode(input.mode) || JSON.stringify(duplicate.materialIds) !== JSON.stringify(input.materialIds) || JSON.stringify(duplicate.pageIdentity) !== JSON.stringify(input.pageIdentity)) {
           throw new ExecutionError("request_id_conflict");
         }
-        return { turn: duplicate, created: false };
+        return { turn: { ...duplicate, mode: turnMode(duplicate.mode) }, created: false };
       }
       const sessions = tx.objectStore("sessions");
       const session = await result<SessionRecord | undefined>(sessions.get(input.sessionId));
@@ -138,10 +141,10 @@ export class TurnRepository {
       "request_timeout", "auth_required", "usage_limited", "provider_unavailable", "provider_rejected", "stream_incomplete",
       "responses_unexpected_content_type", "invalid_sse_json", "invalid_sse_encoding", "missing_response_stream",
       "response_failed", "response_error", "response_incomplete", "stream_ended_without_response_completed", "responses_stream_interrupted",
-      "response_event_budget_exceeded", "response_output_budget_exceeded",
+      "response_event_budget_exceeded", "response_output_budget_exceeded", ...EXECUTION_FAILURE_CODES,
     ];
     if (event.errorCode && !allowedErrors.includes(event.errorCode)) throw new ExecutionError("invalid_turn_error");
-    return this.transaction(["turns", "events", "sessions"], "readwrite", async tx => {
+    return this.transaction(["turns", "events", "sessions", "agentStates"], "readwrite", async tx => {
       const turns = tx.objectStore("turns");
       const turn = await result<TurnRecord | undefined>(turns.get(event.turnId));
       if (!turn || turn.requestId !== event.requestId || turn.sessionId !== event.sessionId) throw new ExecutionError("turn_event_identity_mismatch");
@@ -169,6 +172,15 @@ export class TurnRepository {
       if (event.type === "delta") saved.delta = event.delta;
       if (event.errorCode) saved.errorCode = event.errorCode;
       turns.put(next);
+      if (isTerminal(next.status)) {
+        const state = await result<AgentState | undefined>(tx.objectStore("agentStates").get(turn.id));
+        if (state) {
+          // Terminal turn and in-flight tool status commit together. A late
+          // fetch cannot leave a spinner running or revive a cancelled turn.
+          tx.objectStore("agentStates").put(closePendingTools(state,
+            next.status === "cancelled" ? "cancelled" : next.status === "interrupted" ? "interrupted" : "failed", event.at));
+        }
+      }
       tx.objectStore("events").add(saved);
       const session = await result<SessionRecord>(tx.objectStore("sessions").get(turn.sessionId));
       tx.objectStore("sessions").put({ ...session, updatedAt: event.at });
@@ -177,7 +189,7 @@ export class TurnRepository {
   }
 
   async interruptPending(now = Date.now()): Promise<TurnRecord[]> {
-    return this.transaction(["turns", "events"], "readwrite", async tx => {
+    return this.transaction(["turns", "events", "agentStates"], "readwrite", async tx => {
       const store = tx.objectStore("turns");
       const turns = await result<TurnRecord[]>(store.getAll());
       const recovered = turns.filter(turn => !isTerminal(turn.status)).map(turn => ({
@@ -185,6 +197,8 @@ export class TurnRepository {
       }));
       for (const turn of recovered) {
         store.put(turn);
+        const state = await result<AgentState | undefined>(tx.objectStore("agentStates").get(turn.id));
+        if (state) tx.objectStore("agentStates").put(closePendingTools(state, "interrupted", now));
         tx.objectStore("events").add({
           protocolVersion: 1, requestId: turn.requestId, sessionId: turn.sessionId, turnId: turn.id,
           eventSeq: turn.eventSeq, type: "interrupted", at: now, errorCode: "execution_context_lost",
@@ -201,11 +215,15 @@ export class TurnRepository {
   async listTurns(sessionId?: string): Promise<TurnRecord[]> {
     return this.transaction(["turns"], "readonly", async tx => {
       const store = tx.objectStore("turns");
-      return (await result<TurnRecord[]>(sessionId ? store.index("sessionId").getAll(sessionId) : store.getAll())).sort((a, b) => a.createdAt - b.createdAt);
+      return (await result<TurnRecord[]>(sessionId ? store.index("sessionId").getAll(sessionId) : store.getAll()))
+        .map(turn => ({ ...turn, mode: turnMode(turn.mode) })).sort((a, b) => a.createdAt - b.createdAt);
     });
   }
   async getTurn(id: string): Promise<TurnRecord | undefined> {
-    return this.transaction(["turns"], "readonly", tx => result(tx.objectStore("turns").get(id)));
+    return this.transaction(["turns"], "readonly", async tx => {
+      const turn = await result<TurnRecord | undefined>(tx.objectStore("turns").get(id));
+      return turn ? { ...turn, mode: turnMode(turn.mode) } : undefined;
+    });
   }
   async listEvents(turnId: string): Promise<TurnEvent[]> {
     return this.transaction(["events"], "readonly", tx => result(tx.objectStore("events").index("turnId").getAll(turnId)));
@@ -215,7 +233,7 @@ export class TurnRepository {
     await this.transaction(["drafts"], "readwrite", async tx => {
       const store = tx.objectStore("drafts");
       const previous = await result<(DraftState & { sessionId: string }) | undefined>(store.get(sessionId));
-      await result(store.put({ sessionId, text, materials: previous?.materials ?? [] }));
+      await result(store.put({ sessionId, text, materials: previous?.materials ?? [], mode: turnMode(previous?.mode) }));
     });
   }
   async getDraft(sessionId: string): Promise<string> {
@@ -225,7 +243,8 @@ export class TurnRepository {
   async saveDraftState(sessionId: string, state: DraftState): Promise<void> {
     if (typeof sessionId !== "string" || !sessionId || sessionId.length > 200 || !state || typeof state.text !== "string" || state.text.length > 100_000) throw new ExecutionError("invalid_draft");
     const materials = snapshotMaterials(state.materials);
-    await this.transaction(["drafts"], "readwrite", async tx => { await result(tx.objectStore("drafts").put({ sessionId, text: state.text, materials })); });
+    const mode = turnMode(state.mode);
+    await this.transaction(["drafts"], "readwrite", async tx => { await result(tx.objectStore("drafts").put({ sessionId, text: state.text, materials, mode })); });
   }
 
   async getDraftState(sessionId: string, afterWrites?: Promise<void>): Promise<DraftState> {
@@ -234,7 +253,7 @@ export class TurnRepository {
     if (afterWrites) await afterWrites;
     return this.transaction(["drafts"], "readonly", async tx => {
       const draft = await result<Partial<DraftState> | undefined>(tx.objectStore("drafts").get(sessionId));
-      return { text: draft?.text ?? "", materials: snapshotMaterials(draft?.materials) };
+      return { text: draft?.text ?? "", materials: snapshotMaterials(draft?.materials), mode: turnMode(draft?.mode) };
     });
   }
 
@@ -273,5 +292,28 @@ export class TurnRepository {
 
   async listSources(sessionId: string): Promise<SourceRecord[]> {
     return this.transaction(["sources"], "readonly", tx => result(tx.objectStore("sources").index("sessionId").getAll(sessionId)));
+  }
+
+  async saveAgentState(raw: AgentState, signal?: AbortSignal): Promise<void> {
+    const state = snapshotAgentState(raw);
+    for (const source of state.sources) {
+      if (await hashText(source.text) !== source.contentHash) throw new ExecutionError("material_hash_mismatch");
+    }
+    await this.transaction(["turns", "agentStates"], "readwrite", async tx => {
+      const turn = await result<TurnRecord | undefined>(tx.objectStore("turns").get(state.turnId));
+      if (!turn || turn.sessionId !== state.sessionId) throw new ExecutionError("turn_event_identity_mismatch");
+      if (turn.status !== "running") throw new ExecutionError("turn_already_terminal");
+      const previous = await result<AgentState | undefined>(tx.objectStore("agentStates").get(state.turnId));
+      if (previous && (state.requests.length < previous.requests.length || state.tools.length < previous.tools.length)) throw new ExecutionError("agent_state_conflict");
+      await result(tx.objectStore("agentStates").put(state));
+    }, signal);
+  }
+
+  async getAgentState(turnId: string): Promise<AgentState | undefined> {
+    return this.transaction(["agentStates"], "readonly", tx => result(tx.objectStore("agentStates").get(turnId)));
+  }
+
+  async listAgentStates(sessionId: string): Promise<AgentState[]> {
+    return this.transaction(["agentStates"], "readonly", tx => result(tx.objectStore("agentStates").index("sessionId").getAll(sessionId)));
   }
 }

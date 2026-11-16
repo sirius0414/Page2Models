@@ -260,6 +260,13 @@ export async function consumeResponseStream(stream: ReadableStream<Uint8Array> |
     if (!data || data === "[DONE]") return false;
     let value: Record<string, unknown>;
     try { value = object(JSON.parse(data)); } catch { throw new ProtocolError("invalid_sse_json"); }
+    // This legacy entry point is the Fast text path. Never silently accept a
+    // model's tool request as a completed answer, even on the terminal event.
+    const output = object(value.response).output;
+    if (String(value.type).startsWith("response.function_call") || /_call$/.test(String(object(value.item).type)) ||
+        Array.isArray(output) && output.some(item => /_call$/.test(String(object(item).type)))) {
+      throw new ProtocolError("fast_tool_call_received");
+    }
     if (["response.failed", "response.incomplete", "error"].includes(String(value.type))) {
       const error = providerErrorCode(value.type === "response.failed" ? value.response : value);
       throw new ProtocolError(error || String(value.type).replaceAll(".", "_"));

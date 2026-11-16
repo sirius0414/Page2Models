@@ -1,0 +1,12 @@
+/** Fixed, user-actionable categories; never raw provider or tool exception text. */
+export const EXECUTION_FAILURE_CODES = [
+  "fast_tool_call_received", "think_tools_unavailable", "think_search_unconfigured", "think_read_permission_required",
+  "agent_round_budget_exceeded", "agent_tool_budget_exceeded", "agent_input_budget_exceeded", "tool_output_budget_exceeded",
+  "tool_call_id_conflict", "invalid_tool_call", "invalid_tool_arguments", "tool_execution_failed", "history_write_failed",
+  "provider_invalid_tool_call", "provider_tool_call_mismatch", "provider_invalid_transcript", "provider_stream_incomplete",
+  "chat_stream_incomplete", "chat_finish_reason_invalid", "chat_unexpected_content_type", "provider_unexpected_content_type",
+  "provider_protocol_error", "provider_output_budget_exceeded", "provider_event_budget_exceeded",
+  "unsupported_tool_call", "unpaired_tool_calls", "invalid_provider_transcript", "unsupported_provider_output", "api_key_missing", "input_budget_exceeded", "invalid_provider_request",
+  "api_key_required", "api_permission_required", "connection_unavailable",
+  "response_empty_output",
+] as const;

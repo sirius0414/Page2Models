@@ -1,0 +1,53 @@
+{
+  "date": "2026-11-16",
+  "timezone": "Asia/Shanghai",
+  "evidence": "offline_browser_fixture_and_component_regressions_not_real_service_validation",
+  "branch": "codex/settings-connections-ui",
+  "mainAtStart": "72bd502",
+  "mainWorkingTree": "clean",
+  "prerequisite": "Existing API/Think commit 82e6aca cherry-picked as 9a0cb25 onto a new branch from main",
+  "checks": {
+    "extensionTests": 229,
+    "pocTests": 7,
+    "newComponentRegressions": 7,
+    "typecheck": "pass",
+    "productionBuild": "pass"
+  },
+  "browser": {
+    "environment": "Ego Lite/macOS; localhost:4176 offline synthetic fixture",
+    "viewportCssWidths": [
+      320,
+      380
+    ],
+    "themes": [
+      "light",
+      "dark"
+    ],
+    "observed": [
+      "settings categories and connection type filtering",
+      "draft and form preservation on navigation",
+      "stream completed during settings navigation; cancelledStreams=0",
+      "default API changed; existing subscription session stayed fixture-beta",
+      "new Chat Completions session used fixture-chat",
+      "copy created a new Responses configuration; old API binding and draft unchanged",
+      "history and materials available from chat",
+      "missing Think configuration retained draft and navigated to search settings without a request",
+      "reload retained preferences/history/draft and cleared in-memory credentials; no replay",
+      "API key restored without changing connection revision",
+      "document authorization denied then retried; document-only grant, no remembered site, no content capture or request",
+      "long unbroken connection label did not overflow 320 CSS pixels; material button right edge below 308",
+      "API form fields remained inside 320 CSS pixels"
+    ],
+    "screenshots": [
+      "screenshots/settings-home-light-380-2026-11-16.png",
+      "screenshots/connections-dark-320-2026-11-16.png",
+      "screenshots/api-form-light-380-2026-11-16.png"
+    ]
+  },
+  "notCovered": [
+    "real subscription or API/search service calls",
+    "native extension permission prompts",
+    "installed Chrome/Edge extension reload",
+    "Windows compatibility"
+  ]
+}

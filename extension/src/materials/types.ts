@@ -28,7 +28,7 @@ export interface MaterialSnapshot {
   anchor?: TextAnchor;
 }
 
-export interface DraftState { text: string; materials: MaterialSnapshot[] }
+export interface DraftState { text: string; materials: MaterialSnapshot[]; mode?: "fast" | "think" }
 export interface StoredMaterial extends MaterialSnapshot { sessionId: string }
 export interface SourceRecord {
   id: string;
