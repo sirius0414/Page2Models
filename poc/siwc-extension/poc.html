@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Page2Models · 纯扩展授权 PoC</title>
+  <link rel="stylesheet" href="poc.css">
+</head>
+<body>
+<main>
+  <p class="eyebrow">PAGE2MODELS / EXPERIMENT</p>
+  <h1>纯扩展订阅授权验证</h1>
+  <p>验证浏览器回调、令牌交换与订阅请求。无需安装本地 Runtime、Node 或 Codex CLI。</p>
+  <aside>实验路径，尚未确认受官方支持。令牌仅驻留此页面内存；请保持页面打开，测试后撤销会话。登录和请求会使用你授权的 ChatGPT 套餐额度。</aside>
+  <section>
+    <h2>1 · 无登录检查</h2>
+    <button id="callback-test">验证回调捕获（模拟参数）</button>
+    <button id="preflight">检查官方端点连通性</button>
+    <p class="hint">模拟回调只验证真实浏览器事件，不交换令牌，不代表登录成功。</p>
+  </section>
+  <section>
+    <h2>2 · 正式授权</h2>
+    <button id="login" class="primary">Continue with ChatGPT</button>
+    <button id="cancel" disabled>取消等待授权</button>
+    <p id="account" class="hint">尚未验证账户</p>
+  </section>
+  <section>
+    <h2>3 · 单次订阅请求</h2>
+    <label for="model">授权账户可用模型</label>
+    <select id="model" disabled><option>登录后加载</option></select>
+    <button id="infer" disabled>请求回复 POC_OK</button>
+    <p><label><input id="auto-revoke" type="checkbox" checked> 请求结束后自动撤销会话</label></p>
+    <button id="revoke" disabled>撤销会话并清除内存</button>
+    <pre id="output" aria-live="polite"></pre>
+  </section>
+  <section>
+    <h2>分阶段记录</h2>
+    <p class="hint">仅记录阶段、状态和错误类别；不显示令牌、授权码或完整回调 URL。</p>
+    <pre id="log" aria-live="polite"></pre>
+    <button id="export">下载脱敏测试记录</button>
+  </section>
+</main>
+<script type="module" src="poc.mjs"></script>
+</body>
+</html>

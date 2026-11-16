@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "Page2Models SIWC PoC",
+  "version": "0.1.0",
+  "description": "Experimental browser-only SIWC callback, token exchange and subscription request probe.",
+  "permissions": ["webRequest", "storage"],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "https://auth.openai.com/*",
+    "https://api.openai.com/*"
+  ],
+  "background": {"service_worker": "worker.js"},
+  "action": {"default_title": "Open SIWC PoC"},
+  "options_page": "poc.html",
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; connect-src https://auth.openai.com https://api.openai.com"
+  }
+}
