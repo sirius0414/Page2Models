@@ -173,10 +173,10 @@ test("draft quotes survive edits, reopening, and session isolation without becom
   await repo.saveDraft("session", "edited without losing reference");
   assert.deepEqual(await repo.listMaterials("session"), []);
   repo.close(); repo = await TurnRepository.open({ indexedDB: factory, name });
-  assert.deepEqual(await repo.getDraftState("session"), { text: "edited without losing reference", materials: [quote] });
-  assert.deepEqual(await repo.getDraftState("other"), { text: "", materials: [] });
+  assert.deepEqual(await repo.getDraftState("session"), { text: "edited without losing reference", materials: [quote], mode: "fast" });
+  assert.deepEqual(await repo.getDraftState("other"), { text: "", materials: [], mode: "fast" });
   await repo.saveDraftState("session", { text: "", materials: [] });
-  assert.deepEqual(await repo.getDraftState("session"), { text: "", materials: [] });
+  assert.deepEqual(await repo.getDraftState("session"), { text: "", materials: [], mode: "fast" });
   repo.close();
 });
 
@@ -193,8 +193,8 @@ test("draft restoration waits for queued writes that have not opened their IDB t
   // Capture the pending queue when switching back to A. A read issued directly
   // now can overtake the second queued write even though IDB itself is ordered.
   const restored = await repo.getDraftState("A", writes);
-  assert.deepEqual(restored, { text: "latest unsent question", materials: [quote] });
-  assert.deepEqual(await repo.getDraftState("B", writes), { text: "", materials: [] });
+  assert.deepEqual(restored, { text: "latest unsent question", materials: [quote], mode: "fast" });
+  assert.deepEqual(await repo.getDraftState("B", writes), { text: "", materials: [], mode: "fast" });
   await assert.rejects(repo.getDraftState("A", Promise.reject(new Error("draft_write_failed"))), /draft_write_failed/);
   repo.close();
 });
@@ -245,15 +245,19 @@ test("schema v1 upgrades preserve original history and legacy text drafts", asyn
     request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error);
   });
   await new Promise<void>((resolve, reject) => {
-    const tx = old.transaction(["sessions", "drafts"], "readwrite");
+    const tx = old.transaction(["sessions", "drafts", "turns"], "readwrite");
     tx.objectStore("sessions").put({ id: "legacy", binding, title: "Old chat", createdAt: 1, updatedAt: 2 });
     tx.objectStore("drafts").put({ sessionId: "legacy", text: "Original unsent draft" });
+    tx.objectStore("turns").put({ id: "old-turn", requestId: "old-request", sessionId: "legacy", binding,
+      prompt: "Old question", materialIds: [], output: "Old answer", status: "completed", eventSeq: 2, createdAt: 1, updatedAt: 2 });
     tx.oncomplete = () => resolve(); tx.onerror = () => reject(tx.error);
   });
   old.close();
   const repo = await TurnRepository.open({ indexedDB: factory, name });
   assert.equal((await repo.listSessions())[0].title, "Old chat");
-  assert.deepEqual(await repo.getDraftState("legacy"), { text: "Original unsent draft", materials: [] });
+  assert.deepEqual(await repo.getDraftState("legacy"), { text: "Original unsent draft", materials: [], mode: "fast" });
+  assert.equal((await repo.getTurn("old-turn"))!.mode, "fast");
+  assert.equal((await repo.listTurns("legacy"))[0].mode, "fast");
   await repo.startTurn(input([await material()], "legacy"));
   assert.equal((await repo.listMaterials("legacy")).length, 1);
   repo.close();

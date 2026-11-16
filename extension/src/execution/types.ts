@@ -1,4 +1,10 @@
 export type TurnStatus = "queued" | "running" | "completed" | "cancelled" | "failed" | "interrupted";
+export type TurnMode = "fast" | "think";
+export function turnMode(value?: TurnMode): TurnMode {
+  if (value === undefined) return "fast";
+  if (value !== "fast" && value !== "think") throw new ExecutionError("invalid_turn_mode");
+  return value;
+}
 
 export interface SessionBinding {
   connectionRevisionId: string;
@@ -11,6 +17,7 @@ export interface TurnInput {
   sessionId: string;
   binding: SessionBinding;
   prompt: string;
+  mode?: TurnMode;
   materialIds?: string[];
   materials?: MaterialSnapshot[];
   pageIdentity?: DocumentIdentity;
@@ -30,6 +37,7 @@ export interface TurnRecord {
   sessionId: string;
   binding: SessionBinding;
   prompt: string;
+  mode?: TurnMode;
   materialIds: string[];
   pageIdentity?: DocumentIdentity;
   citationIds?: string[];
@@ -79,7 +87,7 @@ export function snapshotInput(input: TurnInput): TurnInput & { materialIds: stri
   const materialIds = input.materialIds ? [...input.materialIds] : materials.map(material => material.id);
   if (new Set(materialIds).size !== materialIds.length || materials.some(material => !materialIds.includes(material.id))) throw new ExecutionError("invalid_turn_input");
   return {
-    requestId: input.requestId, sessionId: input.sessionId, prompt: input.prompt,
+    requestId: input.requestId, sessionId: input.sessionId, prompt: input.prompt, mode: turnMode(input.mode),
     binding: {
       connectionRevisionId: input.binding.connectionRevisionId,
       modelId: input.binding.modelId,

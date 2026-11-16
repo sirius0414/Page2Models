@@ -3,6 +3,7 @@ import { TurnRepository } from "./repository";
 import { ExecutionError, isTerminal, snapshotInput, type TurnEvent, type TurnInput, type TurnRecord } from "./types";
 import { ProtocolError } from "../auth/protocol";
 import { TokenSessionError } from "../auth/token-session";
+import { EXECUTION_FAILURE_CODES } from "./failure-codes";
 
 const RESPONSE_FAILURE_CODES = new Set([
   "responses_unexpected_content_type", "invalid_sse_json", "invalid_sse_encoding", "missing_response_stream",
@@ -12,6 +13,7 @@ const RESPONSE_FAILURE_CODES = new Set([
 
 /** Only typed, fixed categories cross into history; raw server text never does. */
 function failureCategory(error: unknown): string {
+  if (error instanceof ExecutionError && EXECUTION_FAILURE_CODES.includes(error.code as typeof EXECUTION_FAILURE_CODES[number])) return error.code;
   if (!(error instanceof ProtocolError) && !(error instanceof TokenSessionError)) return "execution_failed";
   const code = error.code;
   if (["sign_in_required", "invalid_grant", "invalid_refresh_token", "token_expired", "refresh_token_expired", "refresh_token_invalidated", "refresh_token_reused", "id_token_invalid", "invalid_token_response", "session_changed", "subscription_sharing_invalid_user"].includes(code) || (error instanceof ProtocolError && error.status === 401)) return "auth_required";
@@ -20,6 +22,7 @@ function failureCategory(error: unknown): string {
   // Preserve the parser/transport's fixed failure reason: rejecting a response
   // format before reading it is different from losing an established stream.
   if (error instanceof ProtocolError && RESPONSE_FAILURE_CODES.has(code)) return code;
+  if (error instanceof ProtocolError && EXECUTION_FAILURE_CODES.includes(code as typeof EXECUTION_FAILURE_CODES[number])) return code;
   if (error instanceof ProtocolError && code === "error") return "response_error";
   if (["subscription_scope_missing", "invalid_client", "refresh_rejected", "subscription_sharing_user_not_eligible", "subscription_sharing_unsupported_capability", "subscription_sharing_route_not_supported", "chatpass_v2_scope_not_authorized", "chatpass_v2_invalid_authorization_context"].includes(code) || (error instanceof ProtocolError && error.status === 403)) return "provider_rejected";
   return "execution_failed";
@@ -29,6 +32,7 @@ export interface ExecuteContext {
   signal: AbortSignal;
   onDelta: (text: string) => void;
   turn: TurnRecord;
+  onActivity?: () => void;
 }
 export type ExecuteTurn = (context: ExecuteContext) => Promise<void>;
 
@@ -187,6 +191,9 @@ export class TaskRunner {
       const work = execute({
         signal: active.controller.signal,
         turn: structuredClone(active.turn),
+        onActivity: () => {
+          if (this.#active === active && !active.controller.signal.aborted && owner.held && !isTerminal(active.turn!.status)) this.notify(active.turn!);
+        },
         onDelta: text => {
           if (!active.acceptingDeltas || this.#active !== active || active.controller.signal.aborted || active.stop || !owner.held || isTerminal(active.turn!.status)) return;
           if (typeof text !== "string") { active.controller.abort(); return; }
