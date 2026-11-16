@@ -62,16 +62,16 @@ function message(code: string): string {
     selection_unsupported: "该选区无法可靠采集，请在普通正文或代码块中重新选择。",
     page_selection_changed: "原选区已变化，请回到原文重新选择。",
     page_selection_queue_full: "待处理引用过多，请先处理草稿后再添加。",
-    page_budget_exceeded: "内容超过读取预算，未截断发送。请引用所需片段并关闭“结合当前页面”。",
-    page_node_budget_exceeded: "页面结构超过安全读取预算，未发送。请引用较小片段。",
+    page_budget_exceeded: "内容超过读取预算，未截断发送。请切换到篇幅较小的文档后重试。",
+    page_node_budget_exceeded: "页面结构超过安全读取预算，未发送。请切换到结构较简单的文档后重试。",
     material_scope_incomplete: "材料读取范围不完整，本轮未发送。请明确选择较小范围后重试。",
     material_document_mismatch: "材料与本轮文档身份不匹配，已阻止发送；草稿已保留。",
     material_not_found: "本轮所需的历史材料不可用，已停止请求，未冒用其他来源。",
     page_changed: "页面已切换，本轮未发送。请核对当前文档后重试，草稿已保留。",
     document_changed: "文档身份已变化，本轮未发送。请重新确认当前文档，草稿已保留。",
     page_unsupported: "当前页面不支持正文读取。请打开普通 HTML 技术文档；草稿已保留。",
-    page_incomplete: "页面包含尚未读取的区域，本轮已停止。可以选择所需文字后引用，并关闭“结合当前页面”。",
-    page_too_large: "页面超过本轮读取预算，未截断发送。请引用所需片段并关闭“结合当前页面”。",
+    page_incomplete: "页面包含尚未读取的区域，本轮已停止。请展开或加载完整内容后重试，或打开内容完整的 HTML 文档。",
+    page_too_large: "页面超过本轮读取预算，未截断发送。请切换到篇幅较小的文档后重试。",
     page_empty: "没有取得可用正文，本轮未发送，草稿已保留。",
     page_read_failed: "无法读取当前页面，请检查页面和浏览器访问权限；草稿已保留。",
     page_bridge_unavailable: "网页读取服务暂不可用，请重新打开扩展；草稿已保留。",
@@ -104,7 +104,7 @@ function message(code: string): string {
     response_event_budget_exceeded: "单个回复事件超过本地处理上限，已停止解析。",
     response_output_budget_exceeded: "回复文本超过本地接收上限，已停止接收。",
     output_budget_exceeded: "回复文本超过本地历史保存上限，已停止接收。",
-    input_budget_exceeded: "问题、材料与历史合计超过 100,000 字符输入预算，本轮未发送且未截断。请减少引用、关闭“结合当前页面”，或新建会话；历史仍保留。",
+    input_budget_exceeded: "问题、材料与历史合计超过 100,000 字符输入预算，本轮未发送且未截断。请精简问题、减少引用、切换到较短文档或新建会话；历史仍保留。",
     model_unavailable: "绑定模型不在当前账号的可用目录中，请修复原连接或新建会话。",
     authorization_cleanup_unconfirmed: "未能接管授权会话，远端撤销也未确认。请在 ChatGPT 设置中断开此应用。",
     token_exchange_timeout: "授权码交换超过 25 秒。请检查网络后重新登录；不会自动重用本次授权码。",
@@ -167,7 +167,6 @@ function App() {
   const draftWrites = useRef<Promise<void>>(Promise.resolve());
   const [currentPage, setCurrentPage] = useState<PageInfo | null>(null);
   const [pendingSelection, setPendingSelection] = useState<PageInfo | null>(null);
-  const [includePage, setIncludePage] = useState(true);
   const [sites, setSites] = useState<string[]>([]);
   const [pageBusy, setPageBusy] = useState(false);
   const [pageError, setPageError] = useState("");
@@ -404,22 +403,22 @@ function App() {
     const frozenSessionId = sessionId;
     const frozenModelId = session?.binding.modelId ?? model;
     const frozenMaterials = consumeDraft ? snapshotMaterials(draftValue.current.materials) : [];
-    const readCurrentPage = consumeDraft && includePage && hasPageBridge;
-    const frozenPageIdentity = readCurrentPage && currentPage ? snapshotDocumentIdentity(currentPage.identity) : undefined;
+    const frozenPageIdentity = currentPage ? snapshotDocumentIdentity(currentPage.identity) : undefined;
     await action("inference", async () => {
       const auth = tokens.status();
       if (!auth.clientId || !auth.subject) throw new TokenSessionError("sign_in_required");
       const chosen = frozenModelId;
       if (!models.some(item => item.id === chosen)) throw new ExecutionError("model_unavailable");
       const registration = `${auth.clientId}:${auth.subject}`;
-      const page = readCurrentPage ? await getCurrentPage() : null;
-      if (readCurrentPage && !page) throw new ExecutionError("page_unsupported");
-      if (page) {
-        setCurrentPage(page);
-        if (!frozenPageIdentity || !sameDocument(frozenPageIdentity, page.identity)) throw new ExecutionError("page_document_changed");
-        if (page.permission === "required" || !page.browserPermission) throw new ExecutionError("page_permission_required");
-        frozenMaterials.push(await capturePage(frozenPageIdentity));
-      }
+      // Every request includes the current document, including diagnostics that
+      // preserve the user's draft. Navigation alone still never captures text.
+      if (!hasPageBridge) throw new ExecutionError("page_bridge_unavailable");
+      const page = await getCurrentPage();
+      if (!page) throw new ExecutionError("page_unsupported");
+      setCurrentPage(page);
+      if (!frozenPageIdentity || !sameDocument(frozenPageIdentity, page.identity)) throw new ExecutionError("page_document_changed");
+      if (page.permission === "required" || !page.browserPermission) throw new ExecutionError("page_permission_required");
+      frozenMaterials.push(await capturePage(frozenPageIdentity));
       const materials = [...new Map(frozenMaterials.map(item => [item.id, item])).values()];
       const pageIdentity = frozenPageIdentity;
       await draftWrites.current;
@@ -507,14 +506,12 @@ function App() {
       <footer className="composer-dock">
         <form className="composer" onSubmit={event => { event.preventDefault(); if (canSend) void send(); }}>
           {hasPageBridge && <div className="page-context">
-            <label className="page-toggle"><input type="checkbox" checked={includePage} disabled={pending || running || pageBusy}
-              onChange={event => setIncludePage(event.target.checked)} />结合当前页面</label>
-            {includePage && <div className="page-current" title={currentPage?.identity.url}>
+            <div className="page-current" title={currentPage?.identity.url}>
               {currentPage ? <><span>{currentPage.title || currentPage.origin}</span>
                 {(currentPage.permission === "required" || !currentPage.browserPermission) ? <button type="button" className="text-button" disabled={pageBusy || pending || running || !active}
                   onClick={() => authorizePage(currentPage)}>允许读取当前文档</button> : <small>发送时读取 · {currentPage.permission === "site" ? "已记住站点" : currentPage.permission === "public" ? "公开文档" : "仅当前文档"}</small>}</>
-                : <small>{pageError || "请打开文档，或取消勾选后仅发送问题与引用。"}</small>}
-            </div>}
+                : <small>{pageError || "请打开可读取的 HTML 文档，发送时将自动结合页面内容。"}</small>}
+            </div>
             {pendingSelection && <div className="selection-consent" role="status">
               <span>引用来自 {pendingSelection.title || pendingSelection.origin}，需允许读取该文档。</span>
               <div className="row"><button type="button" className="text-button" disabled={pageBusy || pending || running || !active} onClick={() => authorizePage(pendingSelection)}>允许加入选区</button>
@@ -628,6 +625,7 @@ function App() {
               <dl className="token-times"><div><dt>访问令牌到期</dt><dd>{time(status.expiresAt)}</dd></div><div><dt>下次允许续期</dt><dd>{time(status.nextRefreshAt)}</dd></div><div><dt>已完成续期</dt><dd>{status.refreshCount} 次</dd></div></dl>
               {refreshStatus.state === "paused" && <p className="inline-warning">自动续期暂停：{refreshStatus.pauseReason === "retry_budget_exhausted" ? "本轮重试次数已用完" : refreshStatus.pauseReason === "refresh_timing_invalid" ? "令牌刷新时间异常" : "连接需要修复"}。</p>}
               <p className="hint">到允许时点后自动续期。续期成功后再完成一次推理，才能记录完整验证结果；重新登录不能替代续期。</p>
+              <p className="hint">验证请求同样会读取当前文档，请先在对话中确认页面与读取权限；现有草稿和引用会保留。</p>
               <div className="row"><button disabled={!hasTokens || !active || pending || running || !status.nextRefreshAt || status.nextRefreshAt > Date.now()} onClick={() => void action("refresh", async () => {
                 await tokens.refresh(); diagnostics.record("refresh", "pass", "replacement_tokens_installed");
                 refreshScheduler.manualReset(); refreshScheduler.start();

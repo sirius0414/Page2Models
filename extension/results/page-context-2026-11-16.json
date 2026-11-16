@@ -1,0 +1,46 @@
+{
+  "date": "2026-11-16",
+  "timezone": "Asia/Shanghai",
+  "evidence": "offline_tests_and_app_fixture_not_real_extension_or_model_validation",
+  "behavior": {
+    "pageContextCheckbox": "removed",
+    "captureTiming": "explicit_send_only",
+    "currentPage": "required_for_normal_and_diagnostic_requests",
+    "quotes": "user_highlighted_question_focus_with_original_text_and_source",
+    "diagnostics": "read_current_page_and_preserve_unsent_draft_and_quotes"
+  },
+  "automatedValidation": {
+    "command": "npm run validate",
+    "typecheck": "pass",
+    "extensionTests": 162,
+    "pocTests": 7,
+    "failedTests": 0,
+    "productionBuild": "pass"
+  },
+  "browserFixture": {
+    "browser": "Ego Lite 0.6.2.9 on macOS",
+    "checksBeforeQuoteInstructionAddition": [
+      "composer_has_no_page_context_checkbox",
+      "first_send_captures_current_page_A",
+      "browsing_B_does_not_capture_or_send",
+      "next_send_contains_completed_A_history_A_quote_and_current_C_but_no_B",
+      "diagnostic_request_contains_current_C_and_preserves_draft_text_and_quote",
+      "permission_required_and_permission_denied_prevent_requests_and_preserve_draft",
+      "missing_current_page_prevents_request_even_with_quote_and_history",
+      "injected_page_document_changed_page_incomplete_and_page_too_large_prevent_requests_and_preserve_draft"
+    ],
+    "finalReloadedBuildChecks": [
+      "draft_text_and_quote_restore_after_reload",
+      "request_contains_current_page_body_original_quote_and_question",
+      "prompt_identifies_page_as_background_and_quotes_as_question_focus",
+      "composer_has_no_page_context_checkbox"
+    ],
+    "result": "pass",
+    "realProviderRequests": 0
+  },
+  "productionBuildSha256": {
+    "app.js": "e35262477628c717a7c897dc8e9847fcef6f530ec885bb68dce7cf565a50ad56",
+    "app.css": "b9a08002e5718589a516fb1b61e58d68d0cb777a4134a31b73d3dd6fbe9f302b",
+    "worker.js": "2352ca213dd52b585771d71e466c955ff30d6938c347c1559078a24c0c7f591d"
+  }
+}
