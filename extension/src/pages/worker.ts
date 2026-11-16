@@ -1,0 +1,373 @@
+import { createMaterialSnapshot, snapshotDocumentIdentity, snapshotMaterial, type DocumentIdentity, type MaterialSnapshot } from "../materials/types";
+import { pageDocumentAction } from "./extract";
+import { documentKey, isKnownPublicDocument, isSiwcCallbackUrl, isTrustedPageSender, pageUrl, permissionPattern, permissionPatternCovers, sameDocument, type PageInfo } from "./policy";
+import type { SelectionInbox, SourceLocationResult } from "./bridge";
+
+const SESSION_KEY = "pageAccessSessionV1";
+const SITE_KEY = "pageRememberedOriginsV1";
+const TEMP_HOST_KEY = "pageTemporaryHostOriginsV1";
+const MENU = "page2models-add-selection";
+interface Navigation { url: string; documentId: string; epoch: number }
+interface PageState {
+  navigation: Record<string, Navigation>;
+  grants: Record<string, DocumentIdentity>;
+  gestures: Record<string, DocumentIdentity>;
+  temporaryOrigins: string[];
+  selections: SelectionInbox["items"];
+}
+const emptyState = (): PageState => ({ navigation: {}, grants: {}, gestures: {}, temporaryOrigins: [], selections: [] });
+let state = emptyState();
+let sites: string[] = [];
+let pendingSelection: { identity: DocumentIdentity; text?: string } | undefined;
+let selectionError: string | undefined;
+const selectionEntryNavigations = new Map<number, { readers: number; revision: number }>();
+let writes = Promise.resolve();
+let initialized = false;
+const permissionRevisions = new Map<string, number>();
+const bumpPermission = (origin: string) => permissionRevisions.set(origin, (permissionRevisions.get(origin) ?? 0) + 1);
+const ready = (async () => {
+  await chrome.storage.session.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
+  const [session, local, temporary] = await Promise.all([chrome.storage.session.get(SESSION_KEY), chrome.storage.local.get(SITE_KEY), chrome.storage.local.get(TEMP_HOST_KEY)]);
+  const saved = session[SESSION_KEY] as PageState | undefined;
+  if (saved?.navigation && saved.grants && saved.gestures && Array.isArray(saved.temporaryOrigins) && Array.isArray(saved.selections)) state = saved;
+  // Older development builds treated the OAuth redirect as a document. Remove
+  // that route's metadata before exposing or rewriting restored page state.
+  let scrubbedCallback = false;
+  for (const [key, navigation] of Object.entries(state.navigation)) if (isSiwcCallbackUrl(navigation.url)) {
+    state.navigation[key] = { url: "", documentId: "", epoch: Math.max(Date.now(), navigation.epoch + 1) };
+    scrubbedCallback = true;
+  }
+  for (const bucket of [state.grants, state.gestures]) for (const [key, identity] of Object.entries(bucket)) if (isSiwcCallbackUrl(identity.url)) {
+    delete bucket[key]; scrubbedCallback = true;
+  }
+  const retainedSelections = state.selections.filter(item => !isSiwcCallbackUrl(item.material?.source?.url));
+  if (retainedSelections.length !== state.selections.length) { state.selections = retainedSelections; scrubbedCallback = true; }
+  if (scrubbedCallback) await chrome.storage.session.set({ [SESSION_KEY]: structuredClone(state) });
+  sites = Array.isArray(local[SITE_KEY]) ? local[SITE_KEY].filter((value: unknown) => typeof value === "string" && pageUrl(value)?.origin === value) : [];
+  // storage.session is cleared by a browser restart. Remove host permissions
+  // this temporary flow added; the durable cleanup list contains origins only.
+  if (!saved && Array.isArray(temporary[TEMP_HOST_KEY])) {
+    for (const origin of temporary[TEMP_HOST_KEY]) {
+      if (typeof origin === "string" && pageUrl(origin)?.origin === origin && !sites.some(site => permissionPattern(site) === permissionPattern(origin))) {
+        await chrome.permissions.remove({ origins: [permissionPattern(origin)] }).catch(() => false);
+      }
+    }
+    await chrome.storage.local.set({ [TEMP_HOST_KEY]: [] });
+  }
+  initialized = true;
+})();
+function save(): Promise<void> {
+  const snapshot = structuredClone(state);
+  writes = writes.catch(() => {}).then(async () => {
+    await chrome.storage.local.set({ [TEMP_HOST_KEY]: snapshot.temporaryOrigins });
+    await chrome.storage.session.set({ [SESSION_KEY]: snapshot });
+  });
+  return writes;
+}
+function changed(): void {
+  void chrome.runtime.sendMessage({ channel: "page2models.pages.changed" }).catch(() => {});
+}
+function fail(code: string): never { throw new Error(code); }
+const safeCodes = new Set([
+  "page_unavailable", "page_loading", "page_unsupported", "page_document_changed", "page_permission_required", "page_permission_denied",
+  "page_permission_revoked", "page_read_failed", "page_selection_empty", "page_selection_changed", "page_selection_queue_full",
+  "page_content_too_large", "page_content_empty", "page_read_incomplete", "page_bridge_unavailable", "page_invalid_message",
+  "document_changed", "unsupported_page", "empty_content", "input_budget_exceeded", "selection_empty", "selection_unavailable",
+  "content_budget_exceeded", "unsupported_document", "invalid_material", "invalid_document_identity",
+  "selection_lost", "selection_unsupported", "selection_changed", "page_budget_exceeded", "page_node_budget_exceeded",
+  "page_incomplete", "page_empty", "page_changed",
+]);
+function errorCode(error: unknown): string { return error instanceof Error && safeCodes.has(error.message) ? error.message : "page_read_failed"; }
+
+async function releaseUnusedOrigin(origin: string): Promise<void> {
+  if (!state.temporaryOrigins.some(item => permissionPattern(item) === permissionPattern(origin)) || sites.some(site => permissionPattern(site) === permissionPattern(origin))) return;
+  if (Object.values(state.grants).some(item => permissionPattern(pageUrl(item.url)!.origin) === permissionPattern(origin))) return;
+  state.temporaryOrigins = state.temporaryOrigins.filter(item => permissionPattern(item) !== permissionPattern(origin));
+  // Only remove a permission this document flow added, never pre-existing host grants.
+  await chrome.permissions.remove({ origins: [permissionPattern(origin)] }).catch(() => false);
+}
+function invalidate(tabId: number, url?: string, documentId?: string): void {
+  const key = String(tabId);
+  const previous = state.navigation[key];
+  const nextUrl = url ?? previous?.url ?? "";
+  const callback = isSiwcCallbackUrl(nextUrl);
+  // Keep a content-free epoch tombstone so A→callback→A cannot reuse an old
+  // identity, but never persist the callback URL/query or its document metadata.
+  state.navigation[key] = { url: callback ? "" : nextUrl, documentId: callback ? "" : documentId ?? previous?.documentId ?? "", epoch: Math.max(Date.now(), (previous?.epoch ?? 0) + 1) };
+  const origin = pageUrl(state.grants[key]?.url)?.origin;
+  delete state.grants[key]; delete state.gestures[key];
+  if (pendingSelection?.identity.tabId === tabId) { pendingSelection = undefined; selectionError = "page_document_changed"; }
+  void save().then(async () => { if (origin) await releaseUnusedOrigin(origin); }).then(() => save()).catch(() => {});
+  changed();
+}
+
+async function identityFor(tabId: number): Promise<DocumentIdentity> {
+  await ready;
+  const frame = await chrome.webNavigation.getFrame({ tabId, frameId: 0 }).catch(() => undefined);
+  if (!frame?.documentId || !pageUrl(frame.url) || frame.documentLifecycle !== "active") fail("page_unsupported");
+  const prior = state.navigation[String(tabId)];
+  if (!prior || prior.documentId !== frame.documentId || prior.url !== frame.url) {
+    invalidate(tabId, frame.url, frame.documentId);
+  }
+  const current = state.navigation[String(tabId)];
+  return { url: frame.url, tabId, frameId: 0, documentId: frame.documentId, navigationEpoch: current.epoch, documentKey: documentKey(frame.url) };
+}
+async function assertIdentity(expected: DocumentIdentity): Promise<DocumentIdentity> {
+  const current = await identityFor(expected.tabId);
+  if (!sameDocument(expected, current)) fail("page_document_changed");
+  return current;
+}
+async function info(identity: DocumentIdentity): Promise<PageInfo> {
+  await assertIdentity(identity);
+  const tab = await chrome.tabs.get(identity.tabId).catch(() => undefined);
+  if (!tab) fail("page_unavailable");
+  const origin = pageUrl(identity.url)!.origin;
+  const durable = await chrome.permissions.contains({ origins: [permissionPattern(origin)] });
+  const gesture = state.gestures[String(identity.tabId)];
+  const browserPermission = durable || !!gesture && sameDocument(gesture, identity);
+  const grant = state.grants[String(identity.tabId)];
+  const permission = sites.includes(origin) && durable ? "site" : grant && sameDocument(grant, identity) ? "document" : isKnownPublicDocument(identity.url) ? "public" : "required";
+  return { identity, title: (tab.title ?? origin).slice(0, 2000), origin, permission, browserPermission };
+}
+async function currentPage(): Promise<PageInfo | null> {
+  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  if (tab?.id === undefined || !pageUrl(tab.url)) return null;
+  return info(await identityFor(tab.id));
+}
+async function readable(expected: DocumentIdentity): Promise<PageInfo> {
+  const page = await info(expected);
+  if (page.permission === "required") fail("page_permission_required");
+  if (!page.browserPermission) fail("page_permission_revoked");
+  const tab = await chrome.tabs.get(expected.tabId);
+  if (tab.status === "loading") fail("page_loading");
+  return page;
+}
+async function capture(expected: DocumentIdentity, kind: "page" | "selection", expectedText?: string): Promise<MaterialSnapshot> {
+  const origin = pageUrl(expected.url)!.origin;
+  const permissionRevision = permissionRevisions.get(origin) ?? 0;
+  const assertPermissionRevision = () => { if ((permissionRevisions.get(origin) ?? 0) !== permissionRevision) fail("page_permission_revoked"); };
+  await readable(expected); assertPermissionRevision();
+  let results;
+  try {
+    results = await chrome.scripting.executeScript({
+      target: { tabId: expected.tabId, documentIds: [expected.documentId] }, world: "ISOLATED",
+      func: pageDocumentAction, args: [{ action: "capture", mode: kind, expectedUrl: expected.url, maxChars: 100_000, ...(expectedText !== undefined ? { expectedSelection: expectedText } : {}) }],
+    });
+  } catch { fail("page_read_failed"); }
+  await readable(expected); assertPermissionRevision();
+  const result = results[0];
+  if (results.length !== 1 || result.frameId !== 0 || result.documentId !== expected.documentId) fail("page_document_changed");
+  const data = result.result;
+  if (!data || !data.ok) fail(data && "error" in data ? data.error : "page_read_failed");
+  if (!("text" in data) || data.url !== expected.url) fail("page_document_changed");
+  // Browser menu text is only a whitespace-normalized consistency hint; the
+  // injected Range supplies the original excerpt and its exact source anchor.
+  if (kind === "selection" && expectedText !== undefined && data.text.replace(/\s+/gu, " ").trim() !== expectedText.replace(/\s+/gu, " ").trim()) fail("page_selection_changed");
+  const material = await createMaterialSnapshot({
+    kind, source: { ...expected, title: data.title }, capturedAt: Date.now(), text: data.text,
+    scope: data.scope, ...(data.anchor ? { anchor: data.anchor } : {}),
+  });
+  await readable(expected); assertPermissionRevision();
+  return material;
+}
+async function enqueueSelection(expected: DocumentIdentity, text?: string): Promise<void> {
+  const material = await capture(expected, "selection", text);
+  if (state.selections.length >= 20 || state.selections.reduce((size, item) => size + item.material.text.length, 0) + material.text.length > 200_000) fail("page_selection_queue_full");
+  state.selections.push({ deliveryId: crypto.randomUUID(), material });
+  selectionError = undefined;
+  await save(); changed();
+}
+async function finishPending(expected: DocumentIdentity): Promise<void> {
+  const pending = pendingSelection;
+  if (!pending || !sameDocument(pending.identity, expected)) return;
+  pendingSelection = undefined;
+  try { await enqueueSelection(expected, pending.text); }
+  catch (error) { selectionError = errorCode(error); changed(); }
+}
+async function selectionEntry(tab: chrome.tabs.Tab | undefined, text?: string, frameId = 0, eventPageUrl?: string): Promise<void> {
+  // Freeze browser-event provenance before the first await. The tab may navigate
+  // while getFrame is pending; a later document must never inherit this gesture.
+  const tabUrl = pageUrl(tab?.url);
+  const eventUrl = eventPageUrl === undefined ? tabUrl : pageUrl(eventPageUrl);
+  if (tab?.id === undefined || frameId !== 0 || !tabUrl || !eventUrl) { selectionError = "page_unsupported"; changed(); return; }
+  if (tabUrl.href !== eventUrl.href) { selectionError = "page_document_changed"; changed(); return; }
+  const expectedUrl = eventUrl.href;
+  const observation = selectionEntryNavigations.get(tab.id) ?? { readers: 0, revision: 0 };
+  observation.readers += 1; selectionEntryNavigations.set(tab.id, observation);
+  const entryRevision = observation.revision;
+  try {
+    const identity = await identityFor(tab.id);
+    if (identity.url !== expectedUrl || observation.revision !== entryRevision) fail("page_document_changed");
+    state.gestures[String(tab.id)] = identity; await save();
+    const page = await info(identity);
+    if (page.permission === "required") { pendingSelection = { identity, text }; selectionError = undefined; changed(); return; }
+    await enqueueSelection(identity, text);
+  } catch (error) { selectionError = errorCode(error); changed(); }
+  finally { if (--observation.readers === 0) selectionEntryNavigations.delete(tab.id); }
+}
+
+async function locate(raw: MaterialSnapshot): Promise<SourceLocationResult> {
+  const material = snapshotMaterial(raw);
+  const fallback = (status: SourceLocationResult["status"], message: string): SourceLocationResult => ({ status, message });
+  let tab = await chrome.tabs.get(material.source.tabId).catch(() => undefined);
+  if (tab?.url !== material.source.url) tab = (await chrome.tabs.query({})).find(item => item.url === material.source.url);
+  if (tab?.id === undefined) {
+    await chrome.tabs.create({ url: material.source.url });
+    return fallback("opened", "已打开保存的来源链接。原标签已关闭；请核对网页，保存摘录仍可查看，尚未定位。");
+  }
+  await chrome.tabs.update(tab.id, { active: true });
+  if (tab.windowId !== undefined) await chrome.windows.update(tab.windowId, { focused: true });
+  const current = await identityFor(tab.id);
+  if (!sameDocument(material.source, current)) return fallback("changed", "来源文档已重新加载或导航，已打开链接；未在新的文档上猜测高亮。请查看保存摘录。");
+  try { await readable(current); }
+  catch { return fallback("permission_required", "来源读取授权已失效。请在来源页重新授权；保存摘录仍可查看。"); }
+  const results = await chrome.scripting.executeScript({ target: { tabId: tab.id, documentIds: [current.documentId] }, world: "ISOLATED", func: pageDocumentAction,
+    args: [{ action: "locate", expectedUrl: current.url, text: material.text, scope: material.scope, ...(material.anchor ? { anchor: material.anchor } : {}) }],
+  });
+  await readable(current);
+  const value = results[0];
+  if (results.length !== 1 || value.documentId !== current.documentId || !value.result?.ok || !("status" in value.result)) return fallback("not_found", "无法可靠定位，未高亮猜测位置。请查看保存摘录。");
+  const status = value.result.status;
+  const messages = { located: "已回到来源并高亮原文。", changed: "原文已变化，未高亮。请查看保存摘录。", ambiguous: "原文有多个匹配位置，未猜测高亮。请查看保存摘录。", not_found: "未找到原文，未猜测高亮。请查看保存摘录。", unsupported: "该页面不支持定位。请查看保存摘录。" };
+  return fallback(status, messages[status]);
+}
+
+async function handle(message: Record<string, unknown>): Promise<unknown> {
+  await ready;
+  const expected = () => snapshotDocumentIdentity(message.identity as DocumentIdentity);
+  switch (message.type) {
+    case "current": return currentPage();
+    case "page": return info(expected());
+    case "capture": return capture(expected(), "page");
+    case "grant": {
+      const identity = expected();
+      try {
+        await assertIdentity(identity);
+        const page = await info(identity);
+        if (!page.browserPermission) fail("page_permission_denied");
+        state.grants[String(identity.tabId)] = identity;
+        if (message.addedBrowserPermission === true && !sites.includes(page.origin) && !state.temporaryOrigins.includes(page.origin)) state.temporaryOrigins.push(page.origin);
+        await save(); await finishPending(identity); changed(); return info(identity);
+      } catch (error) {
+        if (message.addedBrowserPermission === true) {
+          const origin = pageUrl(identity.url)!.origin;
+          if (!sites.includes(origin) && !Object.values(state.grants).some(item => permissionPattern(pageUrl(item.url)!.origin) === permissionPattern(origin))) await chrome.permissions.remove({ origins: [permissionPattern(origin)] }).catch(() => false);
+        }
+        throw error;
+      }
+    }
+    case "remember": {
+      const identity = expected(); await assertIdentity(identity);
+      const origin = pageUrl(identity.url)!.origin;
+      if (!await chrome.permissions.contains({ origins: [permissionPattern(origin)] })) fail("page_permission_denied");
+      if (!sites.includes(origin)) { sites.push(origin); await chrome.storage.local.set({ [SITE_KEY]: sites }); }
+      state.temporaryOrigins = state.temporaryOrigins.filter(item => item !== origin);
+      await save(); await finishPending(identity); changed(); return info(identity);
+    }
+    case "sites": return [...sites];
+    case "revoke": {
+      const origin = message.origin;
+      if (typeof origin !== "string" || pageUrl(origin)?.origin !== origin) fail("page_invalid_message");
+      sites = sites.filter(item => item !== origin);
+      bumpPermission(origin);
+      for (const [key, grant] of Object.entries(state.grants)) if (pageUrl(grant.url)?.origin === origin) delete state.grants[key];
+      for (const [key, gesture] of Object.entries(state.gestures)) if (pageUrl(gesture.url)?.origin === origin) delete state.gestures[key];
+      if (pendingSelection && pageUrl(pendingSelection.identity.url)?.origin === origin) pendingSelection = undefined;
+      state.temporaryOrigins = state.temporaryOrigins.filter(item => item !== origin);
+      await chrome.storage.local.set({ [SITE_KEY]: sites }); await save();
+      if (!sites.some(item => permissionPattern(item) === permissionPattern(origin)) && !Object.values(state.grants).some(item => permissionPattern(pageUrl(item.url)!.origin) === permissionPattern(origin))) await chrome.permissions.remove({ origins: [permissionPattern(origin)] });
+      changed(); return;
+    }
+    case "revoke_document": {
+      const identity = expected(); await assertIdentity(identity);
+      bumpPermission(pageUrl(identity.url)!.origin);
+      delete state.grants[String(identity.tabId)]; delete state.gestures[String(identity.tabId)];
+      if (pendingSelection && sameDocument(pendingSelection.identity, identity)) pendingSelection = undefined;
+      await save(); await releaseUnusedOrigin(pageUrl(identity.url)!.origin); changed(); return;
+    }
+    case "selections": {
+      let pending: PageInfo | undefined;
+      if (pendingSelection) {
+        try { pending = await info(pendingSelection.identity); }
+        catch { pendingSelection = undefined; selectionError = "page_document_changed"; }
+      }
+      return { items: structuredClone(state.selections), ...(pending ? { pending } : {}), ...(selectionError ? { error: selectionError } : {}) } satisfies SelectionInbox;
+    }
+    case "ack_selections": {
+      if (!Array.isArray(message.ids) || message.ids.length > 20 || message.ids.some(id => typeof id !== "string")) fail("page_invalid_message");
+      state.selections = state.selections.filter(item => !(message.ids as string[]).includes(item.deliveryId)); await save(); return;
+    }
+    case "discard_selection": pendingSelection = undefined; selectionError = undefined; changed(); return;
+    case "locate": return locate(message.material as MaterialSnapshot);
+    default: fail("page_invalid_message");
+  }
+}
+
+export function installPageWorker(): void {
+  chrome.runtime.onMessage.addListener((message: unknown, sender, respond) => {
+    if (!message || typeof message !== "object" || (message as { channel?: unknown }).channel !== "page2models.pages") return;
+    if (!isTrustedPageSender(sender, chrome.runtime.id, chrome.runtime.getURL("index.html")) || (message as { version?: unknown }).version !== 1) {
+      respond({ ok: false, error: "page_invalid_message" }); return;
+    }
+    void handle(message as Record<string, unknown>).then(value => respond({ ok: true, value }), error => respond({ ok: false, error: errorCode(error) }));
+    return true;
+  });
+  const navigation = (event: { tabId: number; frameId: number; url: string; documentId?: string }) => {
+    if (event.frameId !== 0) return;
+    // Catch A→B→A while the entry's first getFrame call is pending, even on a
+    // newly awakened Worker. Only in-flight entry counters are tracked here.
+    const entry = selectionEntryNavigations.get(event.tabId);
+    if (entry) entry.revision += 1;
+    void ready.then(() => {
+      if (state.navigation[String(event.tabId)] || state.grants[String(event.tabId)] || state.gestures[String(event.tabId)] || pendingSelection?.identity.tabId === event.tabId) invalidate(event.tabId, event.url, event.documentId);
+    });
+  };
+  chrome.webNavigation.onBeforeNavigate.addListener(navigation);
+  chrome.webNavigation.onCommitted.addListener(navigation);
+  chrome.webNavigation.onHistoryStateUpdated.addListener(navigation);
+  chrome.webNavigation.onReferenceFragmentUpdated.addListener(navigation);
+  chrome.tabs.onRemoved.addListener(tabId => { void ready.then(() => { if (state.navigation[String(tabId)]) { invalidate(tabId); delete state.navigation[String(tabId)]; void save(); } }); });
+  chrome.tabs.onActivated.addListener(() => changed());
+  chrome.windows.onFocusChanged.addListener(() => changed());
+  chrome.tabs.onUpdated.addListener((_id, change) => { if (change.status === "complete" || change.title) changed(); });
+  chrome.action.onClicked.addListener(tab => {
+    if (tab.id !== undefined && pageUrl(tab.url)) void ready.then(async () => { const identity = await identityFor(tab.id!); state.gestures[String(tab.id!)] = identity; await save(); changed(); }).catch(() => {});
+  });
+  chrome.contextMenus.onClicked.addListener((event, tab) => {
+    if (event.menuItemId !== MENU) return;
+    if (tab?.id !== undefined) void chrome.sidePanel.open({ tabId: tab.id }).catch(() => {});
+    void selectionEntry(tab, event.selectionText, event.frameId ?? 0, event.pageUrl);
+  });
+  chrome.commands.onCommand.addListener((command, tab) => {
+    if (command !== "add-selection") return;
+    if (tab?.id !== undefined) void chrome.sidePanel.open({ tabId: tab.id }).catch(() => {});
+    void selectionEntry(tab);
+  });
+  chrome.permissions.onRemoved.addListener(removed => {
+    const revoke = () => {
+      const affected = (origin: string) => (removed.origins ?? []).some(pattern => permissionPatternCovers(pattern, origin));
+      const candidates = new Set([...sites, ...state.temporaryOrigins, ...Object.values(state.navigation).map(item => pageUrl(item.url)?.origin).filter((value): value is string => !!value), ...Object.values(state.grants).map(item => pageUrl(item.url)!.origin), ...Object.values(state.gestures).map(item => pageUrl(item.url)!.origin)]);
+      // Invalidate synchronously before any storage/permissions awaits. A read
+      // already in flight must fail even if a later click grants access again.
+      for (const origin of candidates) if (affected(origin)) bumpPermission(origin);
+      for (const [key, identity] of Object.entries(state.grants)) if (affected(pageUrl(identity.url)!.origin)) delete state.grants[key];
+      for (const [key, identity] of Object.entries(state.gestures)) if (affected(pageUrl(identity.url)!.origin)) delete state.gestures[key];
+      if (pendingSelection && affected(pageUrl(pendingSelection.identity.url)!.origin)) pendingSelection = undefined;
+      sites = sites.filter(origin => !affected(origin));
+      state.temporaryOrigins = state.temporaryOrigins.filter(origin => !affected(origin));
+      void chrome.storage.local.set({ [SITE_KEY]: sites }).then(() => save()).catch(() => {}); changed();
+    };
+    if (initialized) revoke(); else void ready.then(revoke).catch(() => {});
+  });
+  const createMenu = () => chrome.contextMenus.removeAll(() => {
+    void chrome.runtime.lastError;
+    chrome.contextMenus.create({ id: MENU, title: "引用到 Page2Models", contexts: ["selection"], documentUrlPatterns: ["https://*/*", "http://*/*"] }, () => { void chrome.runtime.lastError; });
+  });
+  chrome.runtime.onInstalled.addListener(createMenu);
+  chrome.runtime.onStartup.addListener(() => { void ready.then(async () => {
+    const temporary = [...state.temporaryOrigins];
+    state = emptyState(); pendingSelection = undefined;
+    for (const origin of temporary) if (!sites.some(site => permissionPattern(site) === permissionPattern(origin))) await chrome.permissions.remove({ origins: [permissionPattern(origin)] }).catch(() => false);
+    await save(); createMenu();
+  }).catch(() => {}); });
+}

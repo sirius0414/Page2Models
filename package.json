@@ -1,0 +1,29 @@
+{
+  "name": "page2models",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "check": "tsc --noEmit",
+    "test": "node --import tsx --test extension/tests/*.test.ts && node --test poc/siwc-extension/tests/core.test.mjs",
+    "validate": "npm run check && npm test && npm run build"
+  },
+  "dependencies": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.1.0",
+    "@types/node": "^25.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "esbuild": "0.28.2",
+    "fake-indexeddb": "6.2.8",
+    "linkedom": "^0.18.15",
+    "tsx": "4.23.15",
+    "typescript": "7.0.2"
+  }
+}

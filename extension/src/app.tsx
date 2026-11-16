@@ -1,0 +1,657 @@
+import React, { useEffect, useRef, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { OAuthClient } from "./auth/oauth";
+import { TokenSession, TokenSessionError, type TokenStatus } from "./auth/token-session";
+import { RefreshScheduler } from "./auth/refresh-scheduler";
+import { executeResponse, listModels, ProtocolError, verifyRefreshedIdToken, revokeUnclaimedSession, type OidcMetadata } from "./auth/protocol";
+import { ExecutionOwner } from "./execution/owner";
+import { TurnRepository } from "./execution/repository";
+import { TaskRunner } from "./execution/runner";
+import { prepareContext } from "./execution/context";
+import { ExecutionError, type SessionRecord, type TurnRecord, type TurnStatus } from "./execution/types";
+import { Diagnostics } from "./diagnostics";
+import { MarkdownAnswer, CopyButton } from "./ui/markdown";
+import { MaterialCard, TurnMaterials } from "./ui/materials";
+import { MaterialError, sameDocument, snapshotDocumentIdentity, snapshotMaterials, type MaterialSnapshot, type DraftState } from "./materials/types";
+import { getCurrentPage, capturePage, grantCurrentDocument, rememberSite, listSites, revokeSite, revokeDocument,
+  peekSelections, acknowledgeSelections, discardPendingSelection, subscribePageChanges, type PageInfo } from "./pages/bridge";
+import "./ui/markdown.css";
+import "./app.css";
+
+const diagnostics = new Diagnostics();
+let metadata: OidcMetadata | undefined;
+const tokens = new TokenSession({ verifyRefreshedIdToken: async (jwt, identity) => {
+  if (!metadata) throw new Error("metadata_unavailable");
+  await verifyRefreshedIdToken(jwt, identity, metadata);
+} });
+let owner: ExecutionOwner | null = null;
+let repository: TurnRepository;
+let runner: TaskRunner | undefined;
+let oauth: OAuthClient | undefined;
+let notify = () => {};
+let closing = false;
+let actionInFlight = false;
+const inExtension = typeof chrome !== "undefined" && !!chrome.runtime?.id;
+const hasPageBridge = inExtension && typeof chrome.runtime?.sendMessage === "function";
+const refreshScheduler = new RefreshScheduler(tokens, {
+  onChange: () => notify(),
+  onEvent: event => {
+    if (event.type === "refreshed") diagnostics.record("refresh", "pass", "replacement_tokens_installed");
+    else if (event.type === "failed") diagnostics.record("refresh", "fail", event.code);
+  },
+});
+const statusText: Record<TokenStatus["state"], string> = {
+  signed_out: "需重新登录", ready: "订阅已连接", refreshing: "正在续期", cooldown: "续期暂不可用，等待重试", expired: "访问令牌已到期", revoking: "正在撤销会话", blocked: "连接需要修复",
+};
+const turnText: Record<TurnStatus, string> = {
+  queued: "已保存，等待执行", running: "正在回答", completed: "已完成", cancelled: "已停止", failed: "请求失败", interrupted: "执行已中断，未自动重发",
+};
+function safeError(error: unknown): string {
+  return error instanceof ProtocolError || error instanceof TokenSessionError || error instanceof ExecutionError || error instanceof MaterialError ? error.code : "unexpected_error_redacted";
+}
+function message(code: string): string {
+  const messages: Record<string, string> = {
+    page_permission_required: "请先允许读取当前文档，再手动发送。问题和引用已保留。",
+    page_permission_denied: "未授予读取权限，未发送问题；草稿已保留。",
+    page_permission_revoked: "网页读取权限已被撤销，请重新授权；本轮未发送，草稿已保留。",
+    page_document_changed: "文档已导航或重新加载，本轮未发送。请核对当前文档并重新授权，草稿已保留。",
+    page_loading: "页面仍在加载，请完成加载后再试；草稿已保留。",
+    page_unavailable: "来源标签已关闭或不可访问；草稿和保存摘录仍保留。",
+    selection_lost: "选区已消失，请回到原文重新选择。已有草稿未变。",
+    selection_changed: "选区已变化，未加入可能错误的引用。请重新选择。",
+    selection_unsupported: "该选区无法可靠采集，请在普通正文或代码块中重新选择。",
+    page_selection_changed: "原选区已变化，请回到原文重新选择。",
+    page_selection_queue_full: "待处理引用过多，请先处理草稿后再添加。",
+    page_budget_exceeded: "内容超过读取预算，未截断发送。请引用所需片段并关闭“结合当前页面”。",
+    page_node_budget_exceeded: "页面结构超过安全读取预算，未发送。请引用较小片段。",
+    material_scope_incomplete: "材料读取范围不完整，本轮未发送。请明确选择较小范围后重试。",
+    material_document_mismatch: "材料与本轮文档身份不匹配，已阻止发送；草稿已保留。",
+    material_not_found: "本轮所需的历史材料不可用，已停止请求，未冒用其他来源。",
+    page_changed: "页面已切换，本轮未发送。请核对当前文档后重试，草稿已保留。",
+    document_changed: "文档身份已变化，本轮未发送。请重新确认当前文档，草稿已保留。",
+    page_unsupported: "当前页面不支持正文读取。请打开普通 HTML 技术文档；草稿已保留。",
+    page_incomplete: "页面包含尚未读取的区域，本轮已停止。可以选择所需文字后引用，并关闭“结合当前页面”。",
+    page_too_large: "页面超过本轮读取预算，未截断发送。请引用所需片段并关闭“结合当前页面”。",
+    page_empty: "没有取得可用正文，本轮未发送，草稿已保留。",
+    page_read_failed: "无法读取当前页面，请检查页面和浏览器访问权限；草稿已保留。",
+    page_bridge_unavailable: "网页读取服务暂不可用，请重新打开扩展；草稿已保留。",
+    material_incomplete: "材料读取范围不完整，本轮未发送。请明确选择较小范围后重试。",
+    material_storage_budget_exceeded: "引用材料超过本机单次保存预算，请移除部分引用；问题已保留。",
+    sign_in_required: "请重新登录。历史和会话绑定已保留。",
+    refresh_not_due: "尚未到允许续期的时点，请等待页面显示的续期时间。",
+    invalid_grant: "刷新会话已失效，请使用原注册重新登录。",
+    subscription_scope_missing: "该账号未授予套餐使用权限。",
+    subscription_scope_not_granted: "该账号未授予套餐使用权限。",
+    session_binding_mismatch: "当前账号或模型与旧会话不同，请恢复原连接或新建会话。",
+    execution_owner_lost: "此页面没有执行权，请回到正在执行的页面。",
+    subscription_usage_limited: "订阅额度受限，请在 ChatGPT 设置中查看用量。",
+    responses_http_429: "订阅请求受到额度或频率限制，请稍后手动重试。",
+    authorization_cancelled: "授权已取消。",
+    stream_ended_without_response_completed: "响应流已结束，但未收到服务端的完成确认；本轮未完成。",
+    auth_required: "连接需要重新验证。请退出后使用原注册登录；历史已保留。",
+    usage_limited: "请求受到额度或频率限制，请在 ChatGPT 设置中查看用量后手动重试。",
+    provider_unavailable: "服务暂不可用或网络中断，请稍后手动重试。",
+    provider_rejected: "服务拒绝了当前请求，请检查账号授权和模型能力。",
+    stream_incomplete: "本轮回复未完整结束；旧记录未区分具体原因。",
+    responses_unexpected_content_type: "服务返回的响应类型不符合流式协议，未能开始读取回答。请检查接口兼容性。",
+    invalid_sse_json: "回复事件包含无效 JSON，已停止解析；本轮未完成。",
+    invalid_sse_encoding: "回复流包含无效的 UTF-8 编码，已停止解析；本轮未完成。",
+    missing_response_stream: "服务未返回可读取的响应正文，本轮没有完成。",
+    response_failed: "服务端明确报告本次生成失败，本轮没有完成。",
+    response_error: "服务端返回了错误事件，本轮没有完成。",
+    response_incomplete: "服务端明确报告生成未完成，本轮未判定为成功。",
+    responses_stream_interrupted: "读取回复流时发生传输错误，本轮未完成。",
+    response_event_budget_exceeded: "单个回复事件超过本地处理上限，已停止解析。",
+    response_output_budget_exceeded: "回复文本超过本地接收上限，已停止接收。",
+    output_budget_exceeded: "回复文本超过本地历史保存上限，已停止接收。",
+    input_budget_exceeded: "问题、材料与历史合计超过 100,000 字符输入预算，本轮未发送且未截断。请减少引用、关闭“结合当前页面”，或新建会话；历史仍保留。",
+    model_unavailable: "绑定模型不在当前账号的可用目录中，请修复原连接或新建会话。",
+    authorization_cleanup_unconfirmed: "未能接管授权会话，远端撤销也未确认。请在 ChatGPT 设置中断开此应用。",
+    token_exchange_timeout: "授权码交换超过 25 秒。请检查网络后重新登录；不会自动重用本次授权码。",
+    token_exchange_network_error: "浏览器未能完成授权码交换。请检查网络、代理和扩展访问权限后重新登录。",
+    token_exchange_browser_invocation_error: "浏览器调用授权接口失败。请重新构建并在扩展管理页重新加载 Page2Models 后再登录。",
+    refresh_timing_invalid: "续期令牌在验证期间已到刷新时间或过期，自动续期已暂停。请检查系统时间后重新登录。",
+    request_timeout: "回答超时，已保留收到的内容。可以将问题放回输入框后重新发送。",
+    execution_context_lost: "上次回答因执行页面关闭而中断，已保留收到的内容。",
+    history_unavailable: "无法打开本机历史存储，请检查浏览器的存储权限。",
+    history_write_failed: "历史保存失败，本轮已停止。请检查扩展存储空间。",
+  };
+  return messages[code] ?? `操作未完成（${code}）。`;
+}
+const time = (value: number | null) => value ? new Date(value).toLocaleTimeString("zh-CN", { hour12: false }) : "—";
+
+let claimPromise: Promise<boolean> | undefined;
+function claim(): Promise<boolean> {
+  if (owner?.held) return Promise.resolve(true);
+  if (claimPromise) return claimPromise;
+  claimPromise = (async () => {
+    const candidate = await ExecutionOwner.acquire();
+    if (!candidate) { diagnostics.record("owner", "info", "another_execution_page_active"); return false; }
+    if (closing) { await candidate.release(); return false; }
+    const candidateRunner = new TaskRunner({ repository, owner: candidate, onChange: () => notify() });
+    try { await candidateRunner.recover(); }
+    catch (error) { await candidate.release(); throw error; }
+    owner = candidate; runner = candidateRunner;
+    diagnostics.record("owner", "pass", "exclusive_owner_acquired");
+    diagnostics.record("recovery", "pass", "unfinished_turns_interrupted_no_replay");
+    return true;
+  })().finally(() => { claimPromise = undefined; });
+  return claimPromise;
+}
+
+function App() {
+  const [view, setView] = useState<"chat" | "settings">("chat");
+  const [showLatest, setShowLatest] = useState(false);
+  const messageScroll = useRef<HTMLDivElement>(null);
+  const promptInput = useRef<HTMLTextAreaElement>(null);
+  const settingsButton = useRef<HTMLButtonElement>(null);
+  const stopButton = useRef<HTMLButtonElement>(null);
+  const settingsTitle = useRef<HTMLHeadingElement>(null);
+  const followLatest = useRef(true);
+  const [ready, setReady] = useState(false);
+  const [active, setActive] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [status, setStatus] = useState(tokens.status());
+  const [models, setModels] = useState<{ id: string; label: string }[]>([]);
+  const [model, setModel] = useState("");
+  const [sessions, setSessions] = useState<SessionRecord[]>([]);
+  const [sessionId, setSessionId] = useState<string>(crypto.randomUUID());
+  const activeSession = useRef(sessionId);
+  activeSession.current = sessionId;
+  const [turns, setTurns] = useState<TurnRecord[]>([]);
+  const [historySession, setHistorySession] = useState<string | null>(null);
+  const [draft, setDraft] = useState("");
+  const [draftMaterials, setDraftMaterials] = useState<MaterialSnapshot[]>([]);
+  const [savedMaterials, setSavedMaterials] = useState<MaterialSnapshot[]>([]);
+  const draftValue = useRef<DraftState & { sessionId: string }>({ sessionId, text: "", materials: [] });
+  const draftWrites = useRef<Promise<void>>(Promise.resolve());
+  const [currentPage, setCurrentPage] = useState<PageInfo | null>(null);
+  const [pendingSelection, setPendingSelection] = useState<PageInfo | null>(null);
+  const [includePage, setIncludePage] = useState(true);
+  const [sites, setSites] = useState<string[]>([]);
+  const [pageBusy, setPageBusy] = useState(false);
+  const [pageError, setPageError] = useState("");
+  const pageRevision = useRef(0);
+  const inboxBusy = useRef(false);
+  const [draftSession, setDraftSession] = useState<string | null>(null);
+  const [notice, setNotice] = useState("");
+  const [records, setRecords] = useState(diagnostics.records());
+  const [running, setRunning] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const session = sessions.find(value => value.id === sessionId);
+  const hasTokens = !["signed_out", "revoking", "blocked"].includes(status.state);
+  const hasCredentials = !!status.clientId;
+  const refreshStatus = refreshScheduler.status();
+  const selectedModel = session?.binding.modelId ?? model;
+  const modelAvailable = models.some(item => item.id === selectedModel);
+  const accountMatches = !session || session.binding.accountRegistrationId === `${status.clientId}:${status.subject}`;
+  const canSend = ready && active && !pending && !running && hasTokens && modelAvailable && accountMatches &&
+    !pageBusy && draftSession === sessionId && historySession === sessionId;
+  const connectionHint = !inExtension ? "当前为界面预览，请在扩展中使用。"
+    : !ready ? (notice ? "初始化未完成，请查看设置。" : "正在恢复会话…")
+    : !active ? "另一页面正在使用连接，此页可查看历史。"
+    : !hasCredentials ? "登录后即可开始对话。"
+    : !hasTokens || status.state === "expired" ? "连接需要恢复，请前往设置。"
+    : !accountMatches ? "当前账号与此会话不一致，请前往设置。"
+    : !modelAvailable ? "当前模型不可用，请前往设置。"
+    : refreshStatus.state === "paused" ? "自动续期已暂停，请前往设置。"
+    : status.state === "cooldown" ? "连接暂时受限，请稍后重试。" : "";
+
+  function scrollToLatest() {
+    const element = messageScroll.current;
+    if (element) element.scrollTop = element.scrollHeight;
+    followLatest.current = true;
+    setShowLatest(false);
+  }
+
+  useEffect(() => {
+    if (view === "settings") settingsTitle.current?.focus();
+    else if (!promptInput.current?.disabled) promptInput.current?.focus();
+    else (stopButton.current ?? settingsButton.current)?.focus();
+  }, [view, draftSession]);
+
+  useEffect(() => {
+    if (view === "chat" && followLatest.current) scrollToLatest();
+  }, [turns, view]);
+
+  useEffect(() => {
+    const input = promptInput.current;
+    if (input && view === "chat") {
+      input.style.height = "auto";
+      input.style.height = `${Math.min(input.scrollHeight, 160)}px`;
+    }
+  }, [draft, view]);
+
+  useEffect(() => {
+    let mounted = true;
+    notify = () => { if (mounted) setRevision(value => value + 1); };
+    void (async () => {
+      try {
+        repository = await TurnRepository.open();
+        if (!mounted) { repository.close(); return; }
+        const acquired = await claim();
+        setActive(acquired);
+        if (inExtension) {
+          const saved = await chrome.storage.local.get("activeSessionId");
+          if (typeof saved.activeSessionId === "string") setSessionId(saved.activeSessionId);
+        }
+        if (inExtension) oauth = new OAuthClient({ onStage: stage => {
+          diagnostics.record("authorization", "info", stage);
+          if (stage === "remote_revocation_unconfirmed") setNotice(message("authorization_cleanup_unconfirmed"));
+          notify();
+        } });
+        setReady(true); notify();
+      } catch (error) { setNotice(message(safeError(error))); }
+    })();
+    const interval = setInterval(() => {
+      if (owner?.held && !closing) refreshScheduler.tick();
+      setStatus(tokens.status());
+      setRunning(runner?.busy ?? false);
+    }, 1000);
+    return () => { mounted = false; clearInterval(interval); notify = () => {}; };
+  }, []);
+
+  useEffect(() => {
+    if (!ready) return;
+    let cancelled = false;
+    void Promise.all([repository.listSessions(), repository.listTurns(sessionId), repository.listMaterials(sessionId)]).then(([history, messages, materials]) => {
+      if (!cancelled) { setSessions(history); setTurns(messages); setSavedMaterials(materials); setHistorySession(sessionId); }
+    }).catch(() => setNotice("无法读取历史，请检查扩展存储空间。"));
+    setStatus(tokens.status()); setRunning(runner?.busy ?? false); setRecords(diagnostics.records());
+    return () => { cancelled = true; };
+  }, [ready, revision, sessionId]);
+
+  useEffect(() => {
+    if (!ready) return;
+    let cancelled = false;
+    setDraftSession(null);
+    const writesBeforeRestore = draftWrites.current;
+    void repository.getDraftState(sessionId, writesBeforeRestore).then(value => {
+      if (!cancelled) { draftValue.current = { ...value, sessionId }; setDraft(value.text); setDraftMaterials(value.materials); setDraftSession(sessionId); }
+    }).catch(() => setNotice("无法恢复草稿，请检查扩展存储。"));
+    if (active && inExtension) void chrome.storage.local.set({ activeSessionId: sessionId }).catch(() => setNotice("最近会话尚未保存，扩展存储写入失败。"));
+    return () => { cancelled = true; };
+  }, [ready, sessionId, active]);
+
+  function persistDraft(value: DraftState, id = sessionId): Promise<void> {
+    const frozen = { text: value.text, materials: snapshotMaterials(value.materials) };
+    const write = draftWrites.current.catch(() => {}).then(() => repository.saveDraftState(id, frozen));
+    draftWrites.current = write;
+    return write;
+  }
+
+  function updateDraft(text: string, materials = draftValue.current.materials) {
+    if (!active || !ready || draftSession !== sessionId) return;
+    draftValue.current = { sessionId, text, materials };
+    setDraft(text); setDraftMaterials(materials);
+    void persistDraft({ text, materials }).catch(() => setNotice("草稿尚未保存，扩展存储写入失败。"));
+  }
+
+  async function refreshPage() {
+    if (!hasPageBridge) return;
+    const request = ++pageRevision.current;
+    try {
+      const page = await getCurrentPage();
+      if (request === pageRevision.current) { setCurrentPage(page); setPageError(""); }
+    } catch (error) {
+      if (request === pageRevision.current) { setCurrentPage(null); setPageError(message(safeError(error))); }
+    }
+  }
+
+  async function receiveSelections() {
+    if (!hasPageBridge || !active || !ready || draftSession !== sessionId || pending || running || actionInFlight || inboxBusy.current) return;
+    inboxBusy.current = true;
+    const receivingSession = sessionId;
+    try {
+      const inbox = await peekSelections();
+      if (activeSession.current !== receivingSession || actionInFlight) return;
+      setPendingSelection(inbox.pending ?? null);
+      if (inbox.error) setNotice(message(inbox.error));
+      if (!inbox.items.length) return;
+      const value = draftValue.current;
+      if (value.sessionId !== receivingSession) return;
+      const materials = snapshotMaterials([...new Map([...value.materials, ...inbox.items.map(item => item.material)].map(item => [item.id, item])).values()]);
+      // Update the in-memory draft before awaiting the serial write queue, so
+      // typing during storage work always includes the newly appended citations.
+      draftValue.current = { sessionId: receivingSession, text: value.text, materials };
+      setDraftMaterials(materials);
+      await persistDraft({ text: value.text, materials }, receivingSession);
+      await acknowledgeSelections(inbox.items.map(item => item.deliveryId));
+      setNotice("选区已加入草稿，尚未发送。");
+    } catch (error) { setNotice(message(safeError(error))); }
+    finally { inboxBusy.current = false; }
+  }
+
+  useEffect(() => {
+    if (!hasPageBridge || !ready) return;
+    const update = () => { void refreshPage(); void receiveSelections(); };
+    update();
+    const unsubscribe = subscribePageChanges(update);
+    const visible = () => { if (document.visibilityState === "visible") update(); };
+    window.addEventListener("focus", update);
+    document.addEventListener("visibilitychange", visible);
+    return () => { ++pageRevision.current; window.removeEventListener("focus", update); document.removeEventListener("visibilitychange", visible); unsubscribe(); };
+  }, [ready, active, sessionId, draftSession, pending, running]);
+
+  useEffect(() => {
+    if (hasPageBridge && view === "settings") void listSites().then(setSites).catch(error => setNotice(message(safeError(error))));
+  }, [view]);
+
+  function authorizePage(page: PageInfo, remember = false) {
+    if (pageBusy || pending || running || !active) return;
+    // Call directly from the click handler: Chrome permission prompts require
+    // the original user gesture, before any asynchronous work.
+    const grant = remember ? rememberSite(page) : grantCurrentDocument(page);
+    setPageBusy(true); setNotice("");
+    void grant.then(async () => {
+      await refreshPage();
+      if (remember) setSites(await listSites());
+      await receiveSelections();
+      setNotice("已允许读取。授权本身不会发送问题。");
+    }).catch(error => setNotice(message(safeError(error)))).finally(() => setPageBusy(false));
+  }
+
+  function openSession(id: string) {
+    if (pending || running || actionInFlight || runner?.busy) return;
+    if (id !== sessionId) {
+      setDraftSession(null); setHistorySession(null); setTurns([]); setSavedMaterials([]); setDraft(""); setDraftMaterials([]); setSessionId(id);
+      followLatest.current = true; setShowLatest(false);
+    }
+    setNotice(""); setView("chat");
+  }
+
+  async function action(stage: string, fn: () => Promise<void>) {
+    if (!owner?.held || closing || actionInFlight) return;
+    actionInFlight = true;
+    setPending(true); setNotice("");
+    try { await fn(); }
+    catch (error) { const code = safeError(error); diagnostics.record(stage, "fail", code); setNotice(message(code)); }
+    finally { actionInFlight = false; setPending(false); notify(); }
+  }
+
+  async function loadModels() {
+    const catalog = await listModels(await tokens.accessToken());
+    setModels(catalog); setModel(current => catalog.some(item => item.id === current) ? current : catalog[0]?.id ?? "");
+    diagnostics.record("models", "pass", "account_catalog_loaded");
+  }
+
+  async function signIn() {
+    if (!oauth) return;
+    await action("authorization", async () => {
+      const result = await oauth!.signIn();
+      let installed = false;
+      try {
+        if (closing || !owner?.held) return;
+        metadata = result.metadata;
+        tokens.install(result.tokens, result.identity);
+        refreshScheduler.manualReset(); refreshScheduler.start();
+        installed = true;
+      } finally {
+        if (!installed) {
+          const revoked = await revokeUnclaimedSession(result.tokens, result.identity, result.metadata);
+          diagnostics.record("revocation", revoked.remoteRevoked ? "pass" : "fail", revoked.remoteRevoked ? "unclaimed_session_revoked" : "remote_revocation_unconfirmed");
+          if (!revoked.remoteRevoked) throw new ProtocolError("authorization_cleanup_unconfirmed");
+        }
+      }
+      diagnostics.record("authorization", "pass", "identity_and_grant_validated");
+      await loadModels();
+    });
+  }
+
+  async function send(prompt = draft, consumeDraft = true) {
+    if (!runner || !prompt.trim() || !canSend || runner.busy) return;
+    followLatest.current = true; setShowLatest(false);
+    const frozenSessionId = sessionId;
+    const frozenModelId = session?.binding.modelId ?? model;
+    const frozenMaterials = consumeDraft ? snapshotMaterials(draftValue.current.materials) : [];
+    const readCurrentPage = consumeDraft && includePage && hasPageBridge;
+    const frozenPageIdentity = readCurrentPage && currentPage ? snapshotDocumentIdentity(currentPage.identity) : undefined;
+    await action("inference", async () => {
+      const auth = tokens.status();
+      if (!auth.clientId || !auth.subject) throw new TokenSessionError("sign_in_required");
+      const chosen = frozenModelId;
+      if (!models.some(item => item.id === chosen)) throw new ExecutionError("model_unavailable");
+      const registration = `${auth.clientId}:${auth.subject}`;
+      const page = readCurrentPage ? await getCurrentPage() : null;
+      if (readCurrentPage && !page) throw new ExecutionError("page_unsupported");
+      if (page) {
+        setCurrentPage(page);
+        if (!frozenPageIdentity || !sameDocument(frozenPageIdentity, page.identity)) throw new ExecutionError("page_document_changed");
+        if (page.permission === "required" || !page.browserPermission) throw new ExecutionError("page_permission_required");
+        frozenMaterials.push(await capturePage(frozenPageIdentity));
+      }
+      const materials = [...new Map(frozenMaterials.map(item => [item.id, item])).values()];
+      const pageIdentity = frozenPageIdentity;
+      await draftWrites.current;
+      const { binding, messages: input, materials: preparedMaterials } = await prepareContext(repository, {
+        sessionId: frozenSessionId, registrationId: registration, modelId: chosen, prompt: prompt.trim(), materials, pageIdentity,
+      });
+      let usedRefreshCount = 0;
+      const result = await runner!.run({ requestId: crypto.randomUUID(), sessionId: frozenSessionId, binding, prompt: prompt.trim(), materials: preparedMaterials, pageIdentity }, async ({ signal, onDelta }) => {
+        signal.throwIfAborted();
+        if (consumeDraft) {
+          await persistDraft({ text: "", materials: [] }, frozenSessionId);
+          signal.throwIfAborted();
+          setDraft(current => !signal.aborted && activeSession.current === frozenSessionId ? "" : current);
+          if (activeSession.current === frozenSessionId) {
+            draftValue.current = { sessionId: frozenSessionId, text: "", materials: [] };
+            setDraftMaterials([]);
+          }
+        }
+        const grant = await tokens.accessGrant();
+        usedRefreshCount = grant.refreshCount;
+        signal.throwIfAborted();
+        await executeResponse({ accessToken: grant.accessToken, model: chosen, input, signal, onDelta });
+      });
+      diagnostics.record("inference", result.status === "completed" ? "pass" : "fail", result.status);
+      if (result.status === "completed" && usedRefreshCount > 0) diagnostics.record("refresh", "pass", "inference_after_real_refresh_completed");
+      if (result.errorCode) setNotice(message(result.errorCode));
+    });
+  }
+
+  function exportDiagnostics() {
+    const url = URL.createObjectURL(new Blob([diagnostics.export()], { type: "application/json" }));
+    const link = document.createElement("a"); link.href = url; link.download = "page2models-lifecycle-results.json"; link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  return <main className="app-shell" onKeyDown={event => {
+    if (event.key === "Escape" && view === "settings") { event.preventDefault(); setView("chat"); }
+  }}>
+    <section className="chat-view" hidden={view !== "chat"} aria-label="对话">
+      <header className="app-header">
+        <div className="wordmark"><span className="brand-mark" aria-hidden="true">p<span>2</span></span><h1>Page2Models</h1></div>
+        <button ref={settingsButton} className="icon-button" aria-label="打开设置" title="设置" onClick={() => setView("settings")}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="m9.5 4 .6-2h3.8l.6 2 2 .9 1.8-.5 1.9 3.2-1.3 1.5.2 2.2 1.4 1.4-1.8 3.3-2-.4-1.8 1.2-.5 2.2h-3.8l-.7-2-2-.9-1.9.5-1.9-3.3 1.4-1.6-.1-2.1-1.5-1.4L6.3 5l2 .4Z" transform="translate(0 1)"/><circle cx="12" cy="12" r="3.2"/></svg>
+        </button>
+      </header>
+      {(connectionHint || notice) && <div className="connection-notice" role="status">
+        <span className="status-dot" aria-hidden="true" /><span>{notice || connectionHint}</span>
+        <button className="text-button" onClick={() => setView("settings")}>设置</button>
+      </div>}
+      <div className="message-stage">
+        <div className="messages-scroll" ref={messageScroll} tabIndex={0} aria-label="对话消息" onScroll={event => {
+          const element = event.currentTarget;
+          const nearBottom = element.scrollHeight - element.scrollTop - element.clientHeight < 64;
+          followLatest.current = nearBottom; setShowLatest(!nearBottom);
+        }}>
+          <div className="messages-content">
+            {!turns.length && <div className="empty-state">
+              <div className="empty-symbol" aria-hidden="true">✳</div>
+              <h2>{ready ? "从一个问题开始" : "正在准备对话"}</h2>
+              <p>把想法写下来，一起理清思路。</p>
+            </div>}
+            {turns.map(turn => <article className="turn" key={turn.id} aria-label="问答">
+              <div className="user-message"><span className="sr-only">你：</span><div className="prompt">{turn.prompt}</div></div>
+              <TurnMaterials ids={turn.materialIds} materials={savedMaterials} />
+              <div className="assistant-message">
+                <div className="assistant-label"><span className="assistant-symbol" aria-hidden="true">✳</span>Page2Models</div>
+                {turn.output ? <MarkdownAnswer text={turn.output} /> : <p className="answer-placeholder">{
+                  turn.status === "running" ? "正在等待回复…" : turn.status === "queued" ? "问题已保存，等待回答…" : "本轮没有回答内容。"
+                }</p>}
+                <div className="answer-actions">
+                  <span className={`turn-status ${turn.status}`} role="status">{turnText[turn.status]}</span>
+                  {!!turn.output && <CopyButton text={turn.output} label="复制回答" />}
+                </div>
+                {turn.errorCode && <p className="turn-error">{message(turn.errorCode)}</p>}
+                {["failed", "interrupted", "cancelled"].includes(turn.status) && <button className="text-button restore-prompt"
+                  disabled={!active || pending || running || draftSession !== sessionId || !!draft.trim() || !!draftMaterials.length}
+                  title={draft.trim() ? "请先处理当前草稿，以免覆盖。" : "将问题放回输入框，由你决定是否再次发送"}
+                  onClick={() => { updateDraft(turn.prompt, savedMaterials.filter(item => turn.materialIds.includes(item.id) && item.kind === "selection")); promptInput.current?.focus(); }}>将问题放回输入框</button>}
+              </div>
+            </article>)}
+          </div>
+        </div>
+        {showLatest && <button className="jump-latest" onClick={scrollToLatest}>↓ 回到最新消息</button>}
+      </div>
+      <footer className="composer-dock">
+        <form className="composer" onSubmit={event => { event.preventDefault(); if (canSend) void send(); }}>
+          {hasPageBridge && <div className="page-context">
+            <label className="page-toggle"><input type="checkbox" checked={includePage} disabled={pending || running || pageBusy}
+              onChange={event => setIncludePage(event.target.checked)} />结合当前页面</label>
+            {includePage && <div className="page-current" title={currentPage?.identity.url}>
+              {currentPage ? <><span>{currentPage.title || currentPage.origin}</span>
+                {(currentPage.permission === "required" || !currentPage.browserPermission) ? <button type="button" className="text-button" disabled={pageBusy || pending || running || !active}
+                  onClick={() => authorizePage(currentPage)}>允许读取当前文档</button> : <small>发送时读取 · {currentPage.permission === "site" ? "已记住站点" : currentPage.permission === "public" ? "公开文档" : "仅当前文档"}</small>}</>
+                : <small>{pageError || "请打开文档，或取消勾选后仅发送问题与引用。"}</small>}
+            </div>}
+            {pendingSelection && <div className="selection-consent" role="status">
+              <span>引用来自 {pendingSelection.title || pendingSelection.origin}，需允许读取该文档。</span>
+              <div className="row"><button type="button" className="text-button" disabled={pageBusy || pending || running || !active} onClick={() => authorizePage(pendingSelection)}>允许加入选区</button>
+                <button type="button" className="text-button" disabled={pageBusy} onClick={() => void discardPendingSelection().then(() => setPendingSelection(null)).catch(error => setNotice(message(safeError(error))))}>拒绝</button></div>
+            </div>}
+          </div>}
+          {!!draftMaterials.length && <div className="draft-materials" aria-label="草稿引用">
+            {draftMaterials.map(material => <MaterialCard key={material.id} material={material}
+              onRemove={!pending && !running && active ? () => updateDraft(draftValue.current.text, draftValue.current.materials.filter(item => item.id !== material.id)) : undefined} />)}
+          </div>}
+          <label className="sr-only" htmlFor="prompt">输入问题</label>
+          <textarea ref={promptInput} id="prompt" rows={2} value={draft} maxLength={50_000}
+            disabled={!active || pending || draftSession !== sessionId} onChange={event => updateDraft(event.target.value)}
+            placeholder="想问些什么？" aria-describedby="composer-hint" onKeyDown={event => {
+              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+                event.preventDefault(); if (canSend && draft.trim()) void send();
+              }
+            }} />
+          <div className="composer-toolbar">
+            <span id="composer-hint">{running ? "正在回答…" : pending ? "正在处理…" : "Enter 发送 · Shift + Enter 换行"}</span>
+            {running ? <button ref={stopButton} className="send-button stop-button" type="button" aria-label="停止生成" title="停止生成" onClick={() => { runner?.cancel(); notify(); }}>
+              <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="5" y="5" width="10" height="10" rx="2" fill="currentColor" /></svg>
+            </button> : <button className="send-button" type="submit" aria-label="发送消息" title="发送消息" disabled={!canSend || !draft.trim()}>
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M10 15V5m-5 5 5-5 5 5" /></svg>
+            </button>}
+          </div>
+        </form>
+      </footer>
+    </section>
+
+    <section className="settings-view" hidden={view !== "settings"} aria-label="设置">
+      <header className="app-header settings-header">
+        <button className="back-button" onClick={() => setView("chat")}><span aria-hidden="true">←</span> 返回对话</button>
+        <span className="settings-caption">Page2Models</span>
+      </header>
+      <div className="settings-scroll">
+        <div className="settings-content">
+          <h1 ref={settingsTitle} tabIndex={-1}>设置</h1>
+          <p className="settings-intro">管理连接、模型与本机对话。</p>
+          {running && <div className="notice running-notice" role="status"><span>回答仍在继续，随时可以返回查看。</span>
+            <button className="text-button" onClick={() => { runner?.cancel(); notify(); }}>停止生成</button></div>}
+          {notice && <div className="notice error" role="status"><span>{notice}</span><button className="text-button" aria-label="关闭操作提示" onClick={() => setNotice("")}>关闭</button></div>}
+          {!inExtension && <p className="notice">此页面仅作界面预览，请加载扩展后连接 ChatGPT。</p>}
+          {ready && !active && <div className="notice"><p>另一页面正在使用连接。此页可查看历史；关闭原执行页后可以重新检查。</p>
+            <button onClick={() => void claim().then(value => { setActive(value); notify(); }).catch(error => setNotice(message(safeError(error))))}>重新检查连接</button></div>}
+          <section className="settings-card" aria-labelledby="account-title">
+            <div className="section-heading"><h2 id="account-title">账号与连接</h2><span className={`connection-badge ${status.state === "ready" ? "connected" : ""}`}>{statusText[status.state]}</span></div>
+            <div className="provider-name"><span className="provider-icon" aria-hidden="true">◎</span><div><strong>ChatGPT 套餐</strong><p className="hint">使用已授权账号的订阅额度</p></div></div>
+            <div className="row">
+              {!hasCredentials && <button className="primary" disabled={!ready || !active || pending || !inExtension} onClick={() => void signIn()}>{pending ? "正在等待授权…" : "Continue with ChatGPT"}</button>}
+              {pending && !running && !hasCredentials && <button onClick={() => oauth?.cancel()}>取消授权</button>}
+              {hasCredentials && <button disabled={pending || running || !active} onClick={() => void action("revocation", async () => {
+                if (!metadata) return;
+                refreshScheduler.clear();
+                const result = await tokens.revoke(metadata.revocation_endpoint);
+                setModels([]); setModel("");
+                diagnostics.record("revocation", result.remoteRevoked ? "pass" : "fail", result.remoteRevoked ? "remote_session_revoked" : "remote_revocation_unconfirmed");
+                setNotice(result.remoteRevoked ? "已退出，历史和草稿仍保留在本机。" : "本地凭据已清除，但无法确认远端撤销。请到 ChatGPT 设置中断开此应用。");
+              })}>退出并撤销会话</button>}
+              {hasTokens && !models.length && <button disabled={pending || !active} onClick={() => void action("models", loadModels)}>重新加载模型</button>}
+            </div>
+            <p className="hint">关闭或重新加载后可能需要登录，历史和草稿保存在本机。登录后请返回这里查看结果，再手动关闭授权标签页。</p>
+            {refreshStatus.state === "paused" && <p className="inline-warning">自动续期已暂停，可在高级设置中查看原因并验证续期，或退出后重新登录。</p>}
+          </section>
+          <section className="settings-card" aria-labelledby="model-title">
+            <h2 id="model-title">对话模型</h2>
+            <label htmlFor="model">{session ? "当前会话已绑定" : "用于新会话"}</label>
+            <select id="model" disabled={!!session || pending || !hasTokens || !active} value={selectedModel} onChange={event => setModel(event.target.value)}>
+              {!models.length && <option value={session?.binding.modelId ?? ""}>{session?.binding.modelId ?? "登录后加载可用模型"}</option>}
+              {session && models.length > 0 && !modelAvailable && <option value={session.binding.modelId}>{session.binding.modelId}（当前不可用）</option>}
+              {models.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
+            </select>
+            <p className="hint">{session ? "此对话始终使用原模型。需要更换模型时，请新建对话。" : "首次发送后固定模型，新建对话时可以更换。"}</p>
+            {hasCredentials && !accountMatches && <p className="inline-warning">当前账号与此对话的绑定不同。请登录原账号，或新建对话。</p>}
+          </section>
+          <section className="settings-card" aria-labelledby="history-title">
+            <div className="section-heading"><h2 id="history-title">本机对话</h2><button className="compact-button" disabled={!ready || !active || pending || running || pageBusy || (!!draft.trim() || !!draftMaterials.length) && !session} title={!session && (draft.trim() || draftMaterials.length) ? "请先发送或清空当前新会话的草稿" : "开始一个新的上下文"} onClick={() => openSession(crypto.randomUUID())}>＋ 新建对话</button></div>
+            {!sessions.length && <p className="hint">发送第一个问题后，对话会保存在这里。</p>}
+            <div className="history-list" aria-label="历史会话">
+              {sessions.map(item => <button className={`history-item ${item.id === sessionId ? "selected" : ""}`} key={item.id}
+                disabled={!ready || pending || running || pageBusy || !session && (!!draft.trim() || !!draftMaterials.length) && item.id !== sessionId}
+                aria-current={item.id === sessionId ? "true" : undefined} onClick={() => openSession(item.id)}>
+                <span className="history-title">{item.title}</span><span className="history-meta">{item.binding.modelId}<span>{new Date(item.updatedAt).toLocaleDateString("zh-CN", { month: "short", day: "numeric" })}</span></span>
+              </button>)}
+            </div>
+            {!session && (!!draft.trim() || !!draftMaterials.length) && <p className="hint">当前新对话还有草稿或引用，请先发送或清空，再切换会话。</p>}
+            {(pending || running) && <p className="hint">当前操作结束后可以新建或切换对话。</p>}
+          </section>
+          {hasPageBridge && <section className="settings-card" aria-labelledby="page-permissions-title">
+            <h2 id="page-permissions-title">网页读取与授权</h2>
+            <p className="hint">默认仅允许当前文档。刷新、关闭或导航离开后失效；切换标签不会把授权转给另一页。仅浏览与授权均不会发送内容。</p>
+            {currentPage && <div className="site-permission">
+              <p>{currentPage.title || currentPage.origin}<br /><small>{currentPage.origin}</small></p>
+              <div className="row"><button disabled={pending || running || pageBusy || !active} onClick={() => authorizePage(currentPage, true)}>记住此站点</button>
+                {currentPage.permission === "document" && <button disabled={pending || running || pageBusy || !active} onClick={() => void revokeDocument(currentPage.identity).then(refreshPage).catch(error => setNotice(message(safeError(error))))}>撤销当前文档</button>}</div>
+            </div>}
+            {sites.length > 0 && <ul className="site-list">{sites.map(origin => <li key={origin}><span>{origin}</span><button className="text-button" disabled={pageBusy || !active} onClick={() => {
+              setPageBusy(true); void revokeSite(origin).then(async () => { setSites(await listSites()); await refreshPage(); }).catch(error => setNotice(message(safeError(error)))).finally(() => setPageBusy(false));
+            }}>撤销</button></li>)}</ul>}
+            <p className="hint">记住站点仅适用于上列具体来源，持续到撤销；不会后台读取。撤销影响后续读取，已保存摘录仍保留。</p>
+            <p className="hint">选中文字或代码后使用右键“引用到 Page2Models”，或 Alt + Shift + Q（Mac：Option + Shift + Q）。可在浏览器扩展快捷键设置中调整。添加引用后请自行输入问题并发送。</p>
+          </section>}
+          {!!savedMaterials.length && <details className="settings-card session-materials"><summary>本会话材料 · {savedMaterials.length} 个版本</summary>
+            {savedMaterials.map(material => <MaterialCard key={material.id} material={material} />)}
+          </details>}
+          <details className="settings-card advanced-settings">
+            <summary>高级设置与诊断</summary>
+            <div className="advanced-content">
+              <h2>令牌与续期</h2>
+              <p className="hint">令牌仅保留在此执行页内存。切换设置不会重新加载页面；关闭或重载会丢失令牌。</p>
+              <dl className="token-times"><div><dt>访问令牌到期</dt><dd>{time(status.expiresAt)}</dd></div><div><dt>下次允许续期</dt><dd>{time(status.nextRefreshAt)}</dd></div><div><dt>已完成续期</dt><dd>{status.refreshCount} 次</dd></div></dl>
+              {refreshStatus.state === "paused" && <p className="inline-warning">自动续期暂停：{refreshStatus.pauseReason === "retry_budget_exhausted" ? "本轮重试次数已用完" : refreshStatus.pauseReason === "refresh_timing_invalid" ? "令牌刷新时间异常" : "连接需要修复"}。</p>}
+              <p className="hint">到允许时点后自动续期。续期成功后再完成一次推理，才能记录完整验证结果；重新登录不能替代续期。</p>
+              <div className="row"><button disabled={!hasTokens || !active || pending || running || !status.nextRefreshAt || status.nextRefreshAt > Date.now()} onClick={() => void action("refresh", async () => {
+                await tokens.refresh(); diagnostics.record("refresh", "pass", "replacement_tokens_installed");
+                refreshScheduler.manualReset(); refreshScheduler.start();
+              })}>验证续期</button><button disabled={!canSend} onClick={() => void send("Reply with exactly LIFECYCLE_OK and nothing else.", false)}>发送验证请求</button></div>
+              <h2 className="diagnostics-title">阶段日志</h2>
+              <pre className="log" tabIndex={0}>{records.map(record => `${record.at} ${record.stage} ${record.result} ${record.code ?? ""}`).join("\n") || "尚无记录"}</pre>
+              <button onClick={exportDiagnostics}>导出脱敏阶段记录</button>
+              <p className="hint">日志不包含对话、账号值或令牌。关闭中的任务会在重新打开后标为中断，不会自动重发。</p>
+              <p className="build-info">开发版 0.2 · 纯扩展<br />网页读取仅使用已授权、实际采集的文本范围。PDF、自定义 API 与自动搜索尚未接入。真实续期、完整生命周期及四环境兼容性按验收记录分别追踪。</p>
+            </div>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>;
+}
+
+window.addEventListener("pagehide", () => {
+  closing = true; refreshScheduler.dispose(); oauth?.dispose(); tokens.clear();
+  // Best effort: the next owner recovers any transaction that could not commit.
+  void (runner?.dispose() ?? Promise.resolve()).finally(() => owner?.release());
+});
+document.addEventListener("visibilitychange", () => { if (owner?.held && !closing) refreshScheduler.tick(); });
+window.addEventListener("beforeunload", event => {
+  if (runner?.busy || tokens.status().state !== "signed_out") { event.preventDefault(); event.returnValue = ""; }
+});
+createRoot(document.getElementById("root")!).render(<App />);

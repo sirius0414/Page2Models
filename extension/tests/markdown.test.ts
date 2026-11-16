@@ -1,0 +1,72 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { MarkdownAnswer, CopyButton, safeMarkdownUrl } from "../src/ui/markdown";
+
+const render = (text: string) => renderToStaticMarkup(React.createElement(MarkdownAnswer, { text }));
+
+test("Markdown renders headings, emphasis, lists, links and GFM tables", () => {
+  const html = render("## 解释\n\n这是 **重点** 与 `inline`。\n\n- 第一项\n- 第二项\n\n[文档](https://example.org/docs)\n\n| 参数 | 值 |\n| --- | --- |\n| name | value |");
+  for (const content of ["<h2>解释</h2>", "<strong>重点</strong>", "<code>inline</code>", "<ul>", "<li>第一项</li>", "<table>", "<th>参数</th>", "<td>value</td>"]) assert.ok(html.includes(content), content);
+  assert.match(html, /href="https:\/\/example\.org\/docs"[^>]*target="_blank"[^>]*rel="noopener noreferrer"/);
+  assert.match(html, /class="markdown-table-scroll"[^>]*tabindex="0"/);
+});
+
+test("fenced and indented code preserve literal text and supply accessible copy controls", () => {
+  const html = render("```typescript\nconst html = '<img src=x onerror=alert(1)>';\n  // 缩进\n```\n\n    indented();");
+  assert.equal((html.match(/class="code-block"/g) ?? []).length, 2);
+  assert.equal((html.match(/aria-label="复制代码"/g) ?? []).length, 2);
+  assert.match(html, /class="code-language">typescript</);
+  assert.match(html, /aria-label="typescript 代码"/);
+  assert.match(html, /\n  \/\/ 缩进/);
+  assert.ok(html.includes("&lt;img src=x onerror=alert(1)&gt;"));
+  assert.ok(!html.includes("<img"));
+  assert.ok(html.includes("<code>indented();</code>"));
+});
+
+test("partially streamed Markdown keeps visible content without requiring a closing fence", () => {
+  const html = render("答案如下。\n\n```js\nconst count = 1;\nconsole.log(");
+  assert.ok(html.includes("答案如下。"));
+  assert.ok(html.includes("const count = 1;\nconsole.log("));
+  assert.match(html, /aria-label="复制代码"/);
+});
+
+test("HTML, event handlers and unsafe destinations never become active DOM", () => {
+  const html = render('<script>alert(1)</script>\n\n<img src="https://tracker.example/pixel" onerror="alert(1)">\n\n[x](javascript:alert%281%29) [data](data:text/html,evil) [extension](chrome-extension://abc/index.html) [relative](./settings) [protocol-relative](//tracker.example)');
+  for (const forbidden of ["<script", "<img", "onerror=", "href=", "javascript:", "chrome-extension:", "data:text"]) assert.ok(!html.includes(forbidden), forbidden);
+  assert.ok(html.includes("<span>x</span>"));
+});
+
+test("Markdown images render as explicit links and do not load remote content", () => {
+  const html = render("![图表](https://images.example/chart.png)\n\n![坏图](data:image/svg+xml,evil)");
+  assert.ok(!html.includes("<img"));
+  assert.ok(!html.includes("<link"));
+  assert.ok(!html.includes("src="));
+  assert.match(html, /href="https:\/\/images\.example\/chart\.png"/);
+  assert.ok(html.includes("图片：图表"));
+  assert.ok(html.includes("图片：坏图"));
+});
+
+test("link policy rejects encoded scheme confusion and extension navigation", () => {
+  for (const link of ["javascript:alert(1)", "java\nscript:alert(1)", " javascript:alert(1)", "data:text/html,x", "file:///tmp/x", "//example.com", "/settings", "settings", "#bad space", "https://safe.example\n.evil.example"]) assert.equal(safeMarkdownUrl(link), "", link);
+  for (const link of ["https://example.com/a?b=c#d", "http://localhost:3000", "mailto:hello@example.com", "#answer-a-fn-1"]) assert.equal(safeMarkdownUrl(link), link);
+});
+
+test("footnotes stay unique across answers and remain local links", () => {
+  const html = renderToStaticMarkup(React.createElement(React.Fragment, null,
+    React.createElement(MarkdownAnswer, { text: "第一条[^1]\n\n[^1]: 注释一" }),
+    React.createElement(MarkdownAnswer, { text: "第二条[^1]\n\n[^1]: 注释二" })));
+  const ids = [...html.matchAll(/\sid="([^"]+)"/g)].map(match => match[1]);
+  assert.equal(new Set(ids).size, ids.length);
+  assert.ok(html.includes("注释一"));
+  assert.ok(html.includes("注释二"));
+  for (const match of html.matchAll(/href="#([^"]+)"/g)) assert.ok(ids.includes(match[1]), `missing destination ${match[1]}`);
+});
+
+test("answer copy is explicitly labelled and unavailable for empty content", () => {
+  const html = renderToStaticMarkup(React.createElement(CopyButton, { text: "" }));
+  assert.match(html, /disabled=""/);
+  assert.match(html, /aria-label="复制回答"/);
+  assert.match(html, /role="status"/);
+});

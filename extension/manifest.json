@@ -1,0 +1,49 @@
+{
+  "manifest_version": 3,
+  "name": "Page2Models · Development",
+  "version": "0.2.0",
+  "description": "Browser-only document reading, citations and subscription chat.",
+  "minimum_chrome_version": "120",
+  "permissions": [
+    "webRequest",
+    "storage",
+    "sidePanel",
+    "activeTab",
+    "scripting",
+    "contextMenus",
+    "webNavigation",
+    "tabs"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "https://auth.openai.com/*",
+    "https://api.openai.com/*"
+  ],
+  "background": {
+    "service_worker": "worker.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "Open Page2Models"
+  },
+  "side_panel": {
+    "default_path": "index.html"
+  },
+  "options_page": "index.html",
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; connect-src 'self' https://auth.openai.com https://api.openai.com"
+  },
+  "optional_host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
+  "commands": {
+    "add-selection": {
+      "suggested_key": {
+        "default": "Alt+Shift+Q",
+        "mac": "Alt+Shift+Q"
+      },
+      "description": "将选区引用添加到 Page2Models"
+    }
+  }
+}

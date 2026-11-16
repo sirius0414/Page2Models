@@ -1,0 +1,98 @@
+import React, { createContext, memo, useContext, useEffect, useId, useRef, useState } from "react";
+import ReactMarkdown, { type Components } from "react-markdown";
+import remarkGfm from "remark-gfm";
+
+/** No relative URL should navigate the privileged extension document. */
+export function safeMarkdownUrl(value: string): string {
+  if (/\s|[\u0000-\u001f\u007f]/u.test(value)) return "";
+  if (value.startsWith("#") && value.length > 1) return value;
+  try {
+    const url = new URL(value);
+    return ["https:", "http:", "mailto:"].includes(url.protocol) ? value : "";
+  } catch { return ""; }
+}
+
+export function CopyButton({ text, label = "复制回答" }: { text: string; label?: string }) {
+  const [state, setState] = useState<"idle" | "copying" | "copied" | "failed">("idle");
+  const attempt = useRef(0);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => {
+    attempt.current++;
+    clearTimeout(timer.current);
+    setState("idle");
+    return () => { attempt.current++; clearTimeout(timer.current); };
+  }, [text]);
+
+  async function copy() {
+    const current = ++attempt.current;
+    clearTimeout(timer.current);
+    setState("copying");
+    try {
+      await navigator.clipboard.writeText(text);
+      if (current !== attempt.current) return;
+      setState("copied");
+      timer.current = setTimeout(() => setState("idle"), 1800);
+    } catch {
+      if (current === attempt.current) setState("failed");
+    }
+  }
+
+  return <span className="copy-control">
+    <button type="button" className="copy-button" disabled={!text || state === "copying"}
+      aria-label={state === "copied" ? `${label}：已复制` : label}
+      onClick={() => void copy()}>
+      <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+        {state === "copied" ? <path d="m4 10 4 4 8-8" /> : <><rect x="7" y="7" width="9" height="10" rx="2" /><path d="M5 13H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h8a1 1 0 0 1 1 1v1" /></>}
+      </svg>
+      <span>{state === "copied" ? "已复制" : state === "copying" ? "复制中" : label}</span>
+    </button>
+    <span className={state === "failed" ? "copy-error" : "sr-only"} role="status">
+      {state === "failed" ? "复制失败，请选中文本复制。" : state === "copied" ? "已复制到剪贴板" : ""}
+    </span>
+  </span>;
+}
+
+const FootnotePrefix = createContext("");
+const components: Components = {
+  a({ href, children, title, ...props }) {
+    const prefix = useContext(FootnotePrefix);
+    const safe = href ? safeMarkdownUrl(href) : "";
+    if (!safe) return <span>{children}</span>;
+    const local = safe.startsWith("#");
+    return <a href={safe} title={title} target={local ? undefined : "_blank"} rel={local ? undefined : "noopener noreferrer"}
+      id={props.id} aria-label={props["aria-label"]}
+      aria-describedby={props["aria-describedby"] === "footnote-label" ? `${prefix}footnote-label` : props["aria-describedby"]}>{children}</a>;
+  },
+  h2({ node: _node, id, ...props }) {
+    const prefix = useContext(FootnotePrefix);
+    return <h2 {...props} id={id === "footnote-label" ? `${prefix}footnote-label` : id} />;
+  },
+  img({ src, alt }) {
+    const href = typeof src === "string" ? safeMarkdownUrl(src) : "";
+    return href && !href.startsWith("#")
+      ? <a className="markdown-image-link" href={href} target="_blank" rel="noopener noreferrer">图片：{alt || "打开图片"}</a>
+      : <span className="markdown-image-link">图片：{alt || "链接不可用"}</span>;
+  },
+  pre({ node, children }) {
+    const code = node?.children.find(child => child.type === "element" && child.tagName === "code");
+    if (!code || code.type !== "element") return <pre tabIndex={0}>{children}</pre>;
+    const text = code.children.map(child => child.type === "text" ? child.value : "").join("").replace(/\n$/, "");
+    const classes = Array.isArray(code.properties.className) ? code.properties.className : [];
+    const language = String(classes.find(value => String(value).startsWith("language-")) ?? "").slice(9, 49);
+    return <div className="code-block">
+      <div className="code-toolbar"><span className="code-language">{language || "代码"}</span><CopyButton text={text} label="复制代码" /></div>
+      <pre tabIndex={0} aria-label={language ? `${language} 代码` : "代码"}><code>{text}</code></pre>
+    </div>;
+  },
+  table({ children }) {
+    return <div className="markdown-table-scroll" tabIndex={0} role="region" aria-label="表格，可横向滚动"><table>{children}</table></div>;
+  },
+};
+const plugins = [remarkGfm];
+
+export const MarkdownAnswer = memo(function MarkdownAnswer({ text }: { text: string }) {
+  // Unique footnote IDs prevent answers from jumping to another message's notes.
+  const prefix = `answer-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}-`;
+  return <FootnotePrefix.Provider value={prefix}><div className="markdown-body"><ReactMarkdown remarkPlugins={plugins} components={components}
+    skipHtml urlTransform={safeMarkdownUrl} remarkRehypeOptions={{ clobberPrefix: prefix, footnoteLabel: "注释", footnoteBackLabel: "返回引用" }}>{text}</ReactMarkdown></div></FootnotePrefix.Provider>;
+});
