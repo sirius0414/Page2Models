@@ -40,7 +40,7 @@ Object.defineProperty(globalThis, "chrome", { configurable: true, value: {
     async set(values: Record<string, unknown>) {
       const saved = JSON.parse(sessionStorage.getItem(storageKey) ?? "{}") as Record<string, unknown>;
       for (const [key, value] of Object.entries(values)) {
-        if (!["activeSessionId", "externalReadingEnabled", "page2models.connectionRevisions"].includes(key)) throw new Error("fixture_unexpected_storage_field");
+        if (!["activeSessionId", "externalReadingEnabled", "page2models.connectionRevisions", "defaultConnectionId", "defaultSubscriptionModel"].includes(key)) throw new Error("fixture_unexpected_storage_field");
         saved[key] = value;
       }
       sessionStorage.setItem(storageKey, JSON.stringify(saved));
