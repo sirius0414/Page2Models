@@ -1,3 +1,26 @@
+# Fast / Think 双模式（2026-11-16）
+
+本轮实现默认 Fast、逐轮选择与冻结模式、共享材料和历史、只读 Think 工具循环，以及 SIWC / 自定义 Responses / 自定义 Chat Completions 三条协议接入。PDF 和私有登录文档继续延期。以下结果是代码、合成服务整合与独立离线浏览器验证；**不宣称三条真实服务的工具闭环、真实 Brave 搜索或 Chrome/Edge 四环境已验收**。
+
+`npm run validate` 最终通过：类型检查、222 项扩展测试 + 7 项原 PoC 测试（共 229 项）、生产构建。详细输出见 [检查日志](results/fast-think-validation-2026-11-16.txt)。
+
+| 范围 | 已验证行为 |
+| --- | --- |
+| 三协议工具闭环 | 生产 adapter、TaskRunner、IndexedDB 和 ToolRunner 共同执行合成 HTTP：Fast → Think 的 web_search → read_source → 回填继续回答 → Fast。每条路径 5 次模型请求，只有 1 次搜索和 1 次正文读取，绑定模型不变。Responses 保留 call/result 与 reasoning 续传，SIWC 使用 namespace；Chat 保留 assistant tool_calls / tool_call_id 配对。 |
+| Fast 与缺配置 | Fast 不声明工具；意外工具响应失败且不执行。Think 连接未启用工具、搜索 key 缺失或外部读取权限缺失时保留草稿并阻止发送，不静默改模式。Think 可以无需工具直接回答。 |
+| 存储与证据 | 发送前保存模式、材料与绑定；工具结果和来源先保存再回填；每次模型请求记录 prepared / completed。只有取得有效响应才确认模型接收来源；凭据或权限在下一次请求前失败时，已获取材料仍显示未确认接收。持久化失败阻止后续请求。 |
+| 历史复用 | 已完成 Think 轮次实际回填的资料进入后续 Fast，不重放历史工具；失败、取消、中断轮次排除。历史引用按 turnId + label 解析，正文、搜索摘要、范围、时间、hash 独立记录，未登记或格式化伪引用不能成为已核对链接。无 mode 的旧轮次读取为 Fast。 |
+| 停止与恢复 | 取消中止模型与工具，迟到响应不登记来源、不追加回答、不开始后继调用。恢复时 turn 与活动工具标为 interrupted，不重放。相同调用 ID 重放只复用结果，失败缓存仍是失败，协议续传不重复 call/result 对。 |
+| 预算 | 跨轮累计 3 次搜索、5 次外部读取、6 轮工具往返、12 次工具调用、120 秒，响应最多 5 MiB。工具完整 JSON 累计 12,000 UTF-8 字节，比 12k tokens 更保守；不是字符数冒充 token 计数。中文/emoji 不截断半个码点，读取余量动态收紧；100,000 字符模型上下文预算在每次请求前重新检查。 |
+| 读取边界 | 只读本轮登记的公开 HTTPS 来源及当前会话允许材料；拒绝 IP、本机/保留域、带凭据 URL、未登记来源和重定向。网络 omit cookies，不转发网页认证。打包 HTML 数据解析器不执行脚本、不挂载外来 DOM、不加载子资源。敏感查询做确定性筛查；不能声称识别任意私有语义。 |
+| 连接与凭据 | 多个自定义配置持久化为不可变 revision，旧会话不改服务或模型。API / Brave key 独立内存，不进入历史或同步；原连接恢复同时重新请求其 origin 权限。原有 SIWC 授权、刷新、撤销测试继续通过。 |
+
+Ego Lite/macOS 的独立 localhost fixture 使用真实 React App、Web Locks、IndexedDB 与生产执行代码，合成 OAuth、页面桥接、权限和 fetch，没有外网回退。浏览器观察包含：默认 Fast；发送后模式锁定；缺搜索配置和工具能力保留草稿；三协议各自的搜索/正文/回答；SIWC 的 Fast → Think → Fast 连续切换；工具搜索中停止显示已取消且不再读取；草稿事务提交后重载保留 Think；API 连接重载仍绑定原 revision，密钥必须恢复。最终构建又复验 Chat Completions 的 Fast → Think → Fast、请求确认与历史来源卡，以及 380 / 320 CSS 像素下的布局。图片和结构化摘要见 [本轮记录](results/fast-think-2026-11-16.json)。
+
+公开接口依据：[SIWC preview limitations](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)、[Function calling](https://developers.openai.com/api/docs/guides/function-calling)、[Brave Web Search](https://api-dashboard.search.brave.com/api-reference/web/search/get)。浏览器普通 fetch 没有 DNS/IP 固定能力；URL 检查和禁重定向不能证明所有网络层私网路径均已封闭。Brave 浏览器直连、真实域名权限/CSP、搜索费用与供应商接入条件、三条真实模型工具支持和 Chrome/Edge × macOS/Windows 仍需实际扩展验收。本轮未重新加载用户实际使用的扩展，也未改动原 PoC 的实测记录。
+
+---
+
 # 页面上下文与 Quote 调整（2026-11-16）
 
 移除“结合当前页面”勾选框；普通发送及高级设置中的验证请求都必须读取当前页，验证请求保留未发送草稿和引用。模型输入明确当前页提供背景、选区 Quote 是用户希望重点讨论的片段，跨页 Quote 保留自己的来源。导航仍只更新页面信息，不采集正文或发送。

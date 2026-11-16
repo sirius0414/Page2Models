@@ -1,0 +1,151 @@
+{
+  "date": "2026-11-16",
+  "timezone": "Asia/Shanghai",
+  "evidence": "offline production-code integration and synthetic browser fixture; no real model/search service calls",
+  "validation": {
+    "command": "npm run validate",
+    "typescript": "passed",
+    "extension_tests": 222,
+    "poc_tests": 7,
+    "failed": 0,
+    "production_build": "extension/dist",
+    "diff_whitespace_check": "passed"
+  },
+  "protocols": {
+    "siwc": {
+      "fast_think_fast": "passed synthetic HTTP integration",
+      "model_requests": 5,
+      "search_requests": 1,
+      "body_read_requests": 1,
+      "model_binding_unchanged": true,
+      "final_fast_uses_saved_body": true,
+      "fast_tools_declared": false,
+      "browser_tool_loop": "passed synthetic browser fixture"
+    },
+    "responses": {
+      "fast_think_fast": "passed synthetic HTTP integration",
+      "model_requests": 5,
+      "search_requests": 1,
+      "body_read_requests": 1,
+      "model_binding_unchanged": true,
+      "final_fast_uses_saved_body": true,
+      "fast_tools_declared": false,
+      "browser_tool_loop": "passed synthetic browser fixture"
+    },
+    "chat-completions": {
+      "fast_think_fast": "passed synthetic HTTP integration",
+      "model_requests": 5,
+      "search_requests": 1,
+      "body_read_requests": 1,
+      "model_binding_unchanged": true,
+      "final_fast_uses_saved_body": true,
+      "fast_tools_declared": false,
+      "browser_tool_loop": "passed synthetic browser fixture"
+    }
+  },
+  "browser": {
+    "browser": "Ego Lite 0.6.2.9 / macOS",
+    "origin": "http://127.0.0.1:4173",
+    "real_components": [
+      "React App",
+      "IndexedDB",
+      "Web Locks",
+      "TaskRunner",
+      "prepareContext",
+      "ProviderAdapter",
+      "ToolRunner",
+      "HTML parser"
+    ],
+    "synthetic_components": [
+      "OAuth",
+      "page bridge",
+      "browser permissions",
+      "model HTTP/SSE",
+      "Brave HTTP",
+      "public document HTTP"
+    ],
+    "observed": [
+      "new chat defaults Fast",
+      "Think draft persists after its IndexedDB transaction commits",
+      "mode locked during tool execution",
+      "history mode badges Fast/Think/Fast",
+      "missing search key preserves draft without request",
+      "tools-disabled connection preserves Think draft without turn creation",
+      "Think search then body read then final answer",
+      "cancel while searching shows cancelled and no following body request",
+      "API connection revision/model remain bound after reload",
+      "API key absent after reload; restore key re-requests origin access",
+      "final build Chat Completions Fast/Think/Fast retains actual body in final Fast input",
+      "final build confirmed request manifests retain completed status",
+      "search summary distinguished from read body; inherited sources shown in later Fast"
+    ],
+    "final_build_model_requests": 5,
+    "final_build_search_requests": 1,
+    "final_build_body_requests": 1,
+    "layout": [
+      {
+        "theme": "light",
+        "css_width": 380,
+        "css_height": 820,
+        "document_scroll_width": 380,
+        "composer_bottom": 804
+      },
+      {
+        "theme": "dark",
+        "css_width": 320,
+        "css_height": 800,
+        "document_scroll_width": 320,
+        "composer_bottom": 784
+      }
+    ],
+    "screenshots": [
+      "screenshots/fast-think-light-380-2026-11-16.png",
+      "screenshots/fast-think-dark-320-2026-11-16.png"
+    ],
+    "screenshot_note": "Browser zoom 1.25; CDP viewport adjusted and Page.captureScreenshot used. CSS dimensions explicitly observed.",
+    "test_space_closed": true
+  },
+  "review_fixes": [
+    "recursively validate formatted source citation labels",
+    "separate prepared versus completed requests so unsent evidence is never labelled received",
+    "tool result budget counts complete JSON UTF-8 bytes, with a conservative 12000-byte cap and code-point-safe truncation",
+    "API restoration requests original origin permissions"
+  ],
+  "limits": {
+    "searches": 3,
+    "external_reads": 5,
+    "tool_rounds": 6,
+    "tool_calls": 12,
+    "turn_ms": 120000,
+    "input_chars": 100000,
+    "tool_output_utf8_bytes": 12000,
+    "response_bytes": 5242880,
+    "retry_policy": "no automatic inference or tool retries"
+  },
+  "not_verified": [
+    "real SIWC function tool round trip",
+    "real custom Responses service tool round trip",
+    "real Chat Completions service tool round trip",
+    "real Brave browser-origin search and document fetch",
+    "Chrome/Edge optional permissions and CSP in extension origin",
+    "Chrome/Edge on macOS/Windows matrix",
+    "DNS/connection IP pinning is unavailable with ordinary extension fetch"
+  ],
+  "deferred": [
+    "PDF",
+    "private authenticated documents"
+  ],
+  "production_extension_reloaded": false,
+  "official_references": [
+    "https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations",
+    "https://developers.openai.com/api/docs/guides/function-calling",
+    "https://api-dashboard.search.brave.com/api-reference/web/search/get"
+  ],
+  "build_sha256": {
+    "extension/dist/app.css": "9554f95a9f0554f8926a580cba8a9d3f80d9efc5218fcfb9dfb89d9d9b4081d0",
+    "extension/dist/app.js": "635b51f4abf4fe3881923cc8084140e24e1ecb9aa9a7da11b639cf17d495f81f",
+    "extension/dist/index.html": "a67d13f85550d008000ec7f91ee75425ed416c52c881a723db32ab8d31c2799c",
+    "extension/dist/manifest.json": "d5967952e5795ea6447901aaafaa995877fa4db5de7e37f84565d6691c40c6ae",
+    "extension/dist/worker.js": "2352ca213dd52b585771d71e466c955ff30d6938c347c1559078a24c0c7f591d"
+  }
+}

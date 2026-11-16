@@ -1,0 +1,111 @@
+import { ProtocolError } from "../auth/protocol";
+
+export type ApiProtocol = "responses" | "chat-completions";
+export type ProviderProtocol = "siwc" | ApiProtocol;
+export interface ConnectionRevision {
+  id: string;
+  connectionId: string;
+  label: string;
+  protocol: ApiProtocol;
+  baseUrl: string;
+  modelId: string;
+  accountRegistrationId: string;
+  toolsEnabled: boolean;
+  createdAt: number;
+  deleted?: boolean;
+}
+
+const string = (value: unknown, max = 200): value is string => typeof value === "string" && value.trim().length > 0 && value.length <= max;
+
+/** Model services and public source readers deliberately have separate policies. */
+export function normalizeBaseUrl(value: string): string {
+  let url: URL;
+  try { url = new URL(value); } catch { throw new ProtocolError("invalid_api_base_url"); }
+  const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  if ((url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) || url.username || url.password || url.search || url.hash) {
+    throw new ProtocolError("invalid_api_base_url");
+  }
+  return url.href.replace(/\/+$/, "");
+}
+
+export function connectionEndpoint(connection: Pick<ConnectionRevision, "protocol" | "baseUrl">): string {
+  if (!["responses", "chat-completions"].includes(connection.protocol)) throw new ProtocolError("invalid_connection");
+  return `${normalizeBaseUrl(connection.baseUrl)}/${connection.protocol === "responses" ? "responses" : "chat/completions"}`;
+}
+
+export function snapshotConnectionRevision(input: ConnectionRevision): ConnectionRevision {
+  if (!input || !string(input.id) || !string(input.connectionId) || !string(input.label) || !string(input.modelId) ||
+      !string(input.accountRegistrationId) || !["responses", "chat-completions"].includes(input.protocol) ||
+      typeof input.toolsEnabled !== "boolean" || !Number.isFinite(input.createdAt) || input.createdAt < 0 ||
+      input.deleted !== undefined && typeof input.deleted !== "boolean") throw new ProtocolError("invalid_connection");
+  return { id: input.id, connectionId: input.connectionId, label: input.label, protocol: input.protocol,
+    baseUrl: normalizeBaseUrl(input.baseUrl), modelId: input.modelId, accountRegistrationId: input.accountRegistrationId,
+    toolsEnabled: input.toolsEnabled, createdAt: input.createdAt, ...(input.deleted ? { deleted: true } : {}) };
+}
+
+export function createConnectionRevision(input: Omit<ConnectionRevision, "id" | "connectionId" | "accountRegistrationId" | "createdAt"> & {
+  connectionId?: string; accountRegistrationId?: string;
+}): ConnectionRevision {
+  const connectionId = input.connectionId ?? crypto.randomUUID();
+  return snapshotConnectionRevision({ ...input, connectionId, id: `api:${crypto.randomUUID()}`,
+    accountRegistrationId: input.accountRegistrationId ?? `api:${connectionId}`, createdAt: Date.now() });
+}
+
+interface ConnectionStorage {
+  get(key: string): Promise<Record<string, unknown>>;
+  set(value: Record<string, unknown>): Promise<void>;
+}
+const STORAGE_KEY = "page2models.connectionRevisions";
+/** Non-secret immutable revisions survive reload; old sessions never select a new revision implicitly. */
+export class ConnectionStore {
+  private readonly storage: ConnectionStorage;
+  private writes: Promise<void> = Promise.resolve();
+  constructor(options: { storage?: ConnectionStorage } = {}) {
+    this.storage = options.storage ?? chrome.storage.local;
+  }
+  async list(): Promise<ConnectionRevision[]> {
+    await this.writes;
+    return this.read();
+  }
+  private async read(): Promise<ConnectionRevision[]> {
+    const raw = (await this.storage.get(STORAGE_KEY))[STORAGE_KEY];
+    if (raw === undefined) return [];
+    if (!Array.isArray(raw) || raw.length > 100) throw new ProtocolError("invalid_connection");
+    return raw.map(snapshotConnectionRevision);
+  }
+  save(input: ConnectionRevision): Promise<void> {
+    const revision = snapshotConnectionRevision(input);
+    const write = this.writes.catch(() => {}).then(async () => {
+      const previous = await this.read();
+      const same = previous.find(item => item.id === revision.id);
+      if (same && JSON.stringify(same) !== JSON.stringify(revision)) throw new ProtocolError("connection_revision_conflict");
+      if (!same) previous.push(revision);
+      if (previous.length > 100) throw new ProtocolError("connection_budget_exceeded");
+      await this.storage.set({ [STORAGE_KEY]: previous });
+    });
+    this.writes = write;
+    return write;
+  }
+  remove(id: string): Promise<void> {
+    const write = this.writes.catch(() => {}).then(async () => {
+      const revisions = await this.read();
+      await this.storage.set({ [STORAGE_KEY]: revisions.map(item => item.id === id ? { ...item, deleted: true } : item) });
+    });
+    this.writes = write;
+    return write;
+  }
+}
+
+/** Keys are deliberately absent from every serializable configuration record. */
+export class ExtensionCredentialStore {
+  #values = new Map<string, string>();
+  set(id: string, key: string): void {
+    if (!string(id) || !string(key, 16_384) || /[\r\n]/.test(key)) throw new ProtocolError("invalid_api_key");
+    this.#values.set(id, key.trim());
+  }
+  get(id: string): string | undefined { return this.#values.get(id); }
+  has(id: string): boolean { return this.#values.has(id); }
+  delete(id: string): void { this.#values.delete(id); }
+  clear(): void { this.#values.clear(); }
+}
+export const credentials = new ExtensionCredentialStore();

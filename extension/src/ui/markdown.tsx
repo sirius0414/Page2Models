@@ -53,11 +53,24 @@ export function CopyButton({ text, label = "复制回答" }: { text: string; lab
 }
 
 const FootnotePrefix = createContext("");
+export interface SourceReference { label: string; url: string }
+const SourceReferences = createContext<SourceReference[] | undefined>(undefined);
+function childText(value: React.ReactNode): string {
+  if (typeof value === "string" || typeof value === "number") return String(value);
+  if (Array.isArray(value)) return value.map(childText).join("");
+  if (React.isValidElement<{ children?: React.ReactNode }>(value)) return childText(value.props.children);
+  return "";
+}
 const components: Components = {
   a({ href, children, title, ...props }) {
     const prefix = useContext(FootnotePrefix);
+    const sources = useContext(SourceReferences);
     const safe = href ? safeMarkdownUrl(href) : "";
     if (!safe) return <span>{children}</span>;
+    const label = childText(children).trim();
+    if (sources && /^(?:[^\s:]+:)?[SE][1-9]\d*$/.test(label) && !sources.some(source => {
+      try { return source.label === label && new URL(source.url).href === new URL(safe).href; } catch { return false; }
+    })) return <span title="此引用未与本轮实际使用的来源匹配">{children}（来源未核对）</span>;
     const local = safe.startsWith("#");
     return <a href={safe} title={title} target={local ? undefined : "_blank"} rel={local ? undefined : "noopener noreferrer"}
       id={props.id} aria-label={props["aria-label"]}
@@ -90,9 +103,9 @@ const components: Components = {
 };
 const plugins = [remarkGfm];
 
-export const MarkdownAnswer = memo(function MarkdownAnswer({ text }: { text: string }) {
+export const MarkdownAnswer = memo(function MarkdownAnswer({ text, sourceReferences }: { text: string; sourceReferences?: SourceReference[] }) {
   // Unique footnote IDs prevent answers from jumping to another message's notes.
   const prefix = `answer-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}-`;
-  return <FootnotePrefix.Provider value={prefix}><div className="markdown-body"><ReactMarkdown remarkPlugins={plugins} components={components}
-    skipHtml urlTransform={safeMarkdownUrl} remarkRehypeOptions={{ clobberPrefix: prefix, footnoteLabel: "注释", footnoteBackLabel: "返回引用" }}>{text}</ReactMarkdown></div></FootnotePrefix.Provider>;
+  return <FootnotePrefix.Provider value={prefix}><SourceReferences.Provider value={sourceReferences}><div className="markdown-body"><ReactMarkdown remarkPlugins={plugins} components={components}
+    skipHtml urlTransform={safeMarkdownUrl} remarkRehypeOptions={{ clobberPrefix: prefix, footnoteLabel: "注释", footnoteBackLabel: "返回引用" }}>{text}</ReactMarkdown></div></SourceReferences.Provider></FootnotePrefix.Provider>;
 });

@@ -10,6 +10,10 @@
 - fetch 无原网络回退，HTTP CSP 禁止所有 connect 请求与图片加载。不会访问真实模型或授权服务。产物只写入 `/tmp/page2models-ui-fixture`，不会修改正式构建。
 - 默认响应约 4 秒，含中文、标题、列表、引用、代码块、长行和表格。可从设置中的真实登录/模型/新建/历史操作开始测试。
 
+双模式 fixture：设置中填写任意合成 Brave key 并启用公开资料读取（浏览器权限由 fixture 模拟）。Think 的合成模型按协议返回真实 function call，执行生产工具代码，从模拟搜索结果取得 sourceId、读取模拟正文并回填；Fast 只返回文本。可添加 `https://models.fixture.test/v1` 的 Responses 或 Chat Completions 连接，模型填写 `fixture-api`，key 用合成字符串并勾选工具能力。三个协议的模型、搜索、正文请求全部在 fetch 内截获，不产生外网请求。
+
+`window.__page2modelsFixture.toolDelayMs = 10000` 可观察工具活动和停止；`externalPermission = false` 模拟外部工具权限撤销。请求列表包含 `search` / `read` 与实际声明的 `tools`。刷新后 key 消失、草稿模式及已提交历史保留。重载恢复测试应先等待 IndexedDB 草稿事务提交，不把 DOM 输入更新当成落盘确认。
+
 浏览器控制台或自动化可以设置下一轮响应模式，再通过产品 UI 主动发送：
 
 ```js
