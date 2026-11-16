@@ -1,0 +1,21 @@
+{
+  "date": "2026-11-13",
+  "check": "pass",
+  "extensionTests": 162,
+  "originalPocTests": 7,
+  "totalTests": 169,
+  "productionBuild": "pass",
+  "command": "npm run validate",
+  "log": "web-reading-final-validation-2026-11-13.txt",
+  "distHashes": {
+    "appSha256": "292c227ac234c174562ede2c18c8c7d2ca2df42b85a2bbcba073dfd0fd4b28d8",
+    "workerSha256": "2352ca213dd52b585771d71e466c955ff30d6938c347c1559078a24c0c7f591d",
+    "manifestSha256": "a3ec3a1abc5557dbad9457ebb8a7870fe65460c7ddd66d6c28533d7f304ebb7c",
+    "loadedAt": "2026-11-13T22:33:00+08:00",
+    "note": "SIWC callback isolation included; exact wall-clock load time approximate, hash exact."
+  },
+  "realChromeEvidence": "web-reading-chrome-2026-11-13.json",
+  "realRenewalEvidence": "real-renewal-chrome-2026-11-13.json",
+  "scope": "Web reading closure; not all product requirements or all environments validated",
+  "git": "No staging, commit or push performed; doc/ unchanged"
+}

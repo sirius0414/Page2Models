@@ -1,0 +1,5 @@
+
+> page2models@0.2.0 build
+> node scripts/build.mjs
+
+Built MV3 extension: extension/dist

@@ -1,0 +1,72 @@
+{
+  "date": "2026-11-13",
+  "timezone": "Asia/Shanghai",
+  "environment": "Ego Lite on macOS, synthetic local DOM fixture",
+  "method": "Production extractor bundled then invoked through page.evaluate; real DOM Range, WebCrypto, CSS Highlight and MutationObserver",
+  "notCovered": [
+    "Chrome extension loading",
+    "chrome.scripting isolated world",
+    "MV3 permission prompts",
+    "right-click and command dispatch",
+    "real SIWC or model inference"
+  ],
+  "screenshot": "screenshots/page-dom-highlight-2026-11-13.png",
+  "browser": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36",
+  "checks": {
+    "codeIndentationPreserved": true,
+    "actualSourceLinkPreserved": true,
+    "navigationFormsAndHiddenExcluded": true,
+    "untrustedMarkupKeptAsText": true,
+    "exactSelectionRangeHighlighted": true,
+    "mutationClearsHighlight": true,
+    "changedSelectionFallsBack": true,
+    "unchangedPageHighlighted": true,
+    "changedPageFallsBack": true,
+    "ambiguousQuoteFallsBack": true,
+    "collapsedRegionStopsCapture": true,
+    "documentIdentityMismatchStopsCapture": true,
+    "oversizeStopsWithoutTruncation": true,
+    "semanticHeaderAndNotePreserved": true,
+    "explicitAsideHeaderNavSelectionsLocate": true,
+    "failedLookupClearsEarlierHighlight": true,
+    "updatedExtractorMutationClearsHighlight": true
+  },
+  "statuses": {
+    "changed": {
+      "ok": true,
+      "status": "changed"
+    },
+    "pageLocated": {
+      "ok": true,
+      "status": "located"
+    },
+    "pageChanged": {
+      "ok": true,
+      "status": "changed"
+    },
+    "ambiguous": {
+      "ok": true,
+      "status": "ambiguous"
+    },
+    "incomplete": {
+      "ok": false,
+      "error": "page_incomplete"
+    },
+    "wrongDocument": {
+      "ok": false,
+      "error": "document_changed"
+    },
+    "budget": {
+      "ok": false,
+      "error": "page_budget_exceeded"
+    }
+  },
+  "selectionHash": "bdb6a89bca1f8cce030518216ca943979a0e47baf5f2daee3f7560a3353d8548",
+  "scope": {
+    "kind": "main",
+    "complete": true,
+    "description": "当前已加载的主区域文本与代码；不含导航、表单和隐藏内容"
+  },
+  "followup": "Updated selection rules and bounded incompleteness scan; replayed aside/header/nav source capture and actual CSS range location, old highlight cleanup, mutation cleanup.",
+  "extractorSha256": "8fc13546056c00bdd9ca07e137ac10c36496db67ee9586363f065cb0a0175d10"
+}

@@ -1,0 +1,82 @@
+{
+  "date": "2026-11-13",
+  "timezone": "Asia/Shanghai",
+  "scope": "Chat-first frontend; pure MV3 extension; no Runtime added",
+  "implemented": [
+    "Chat home with independent message scroll and bottom composer",
+    "Settings as an in-page view; execution context and business singletons preserved",
+    "Account, model, new conversation, and history in settings; token and diagnostics in collapsed advanced section",
+    "Safe GFM rendering, fenced/indented code, answer/code copy feedback, local horizontal scroll",
+    "System light/dark styling, keyboard sending with IME guard, focus return and reduced-motion support",
+    "Existing account/model binding, stop, persistence, terminal error status and recovery reused"
+  ],
+  "offline": {
+    "typecheck": "pass",
+    "build": "pass",
+    "extension_tests": 108,
+    "poc_tests": 7,
+    "total_tests": 115,
+    "failures": 0,
+    "log": "chat-ui-offline-2026-11-13.txt",
+    "browser_fixture_note": "Mock OAuth and fetch; real React App, TokenSession, Web Locks, TaskRunner, IndexedDB and SSE parser. No real authorization, inference or refresh.",
+    "production_bundle_excludes_fixture": "pass"
+  },
+  "browser": {
+    "engine": "Ego Lite Chromium on macOS",
+    "environment": "isolated localhost UI fixture",
+    "observed_pass": [
+      "Unsigned chat home has brief sign-in hint and settings entry",
+      "Draft preserved when opening settings, synthetic sign-in and returning to chat",
+      "Synthetic streaming answer completed while settings open, no duplicate request: one models request and one response request",
+      "GFM heading, inline code, code block, table and list rendered",
+      "Measured CSS viewport 320x800: document width 320; composer bottom at 800; code container width 292 and scroll width 2259",
+      "Light and dark appearance inspected",
+      "Code copied through native clipboard and pasted back into composer: exact code text matched, 474 characters",
+      "Answer copied through native clipboard and pasted back: original Markdown heading and fenced code retained, 1279 characters",
+      "Injected clipboard write rejection displayed explicit failure feedback",
+      "Settings round trip kept scrollTop 180, draft, URL and performance.timeOrigin unchanged",
+      "Generating in settings disabled new-chat/history/model changes; returning focused Stop; cancellation kept partial text and cancelled the stream once",
+      "Stop inside settings also persisted cancelled state and aborted the stream",
+      "Scrolling to 120 during a slow stream stayed at 120 when another delta arrived",
+      "New chat reset visible turns; fixture-beta bound on first send; switching old history restored fixture-alpha without changing its binding",
+      "Synthetic DOM isComposing Enter event did not send; keyboard Shift+Enter inserted newline; Enter sent once",
+      "HTTP 429 fixture displayed usage-limited failure; stream without response.completed preserved output and stayed failed",
+      "Restore-question controls disabled while a current draft existed",
+      "Logout then reload recovered saved history and draft while showing sign-in required",
+      "After focus fix, new-chat draft load focused the composer; Escape returned from settings to focused composer",
+      "380x820 dark layout had document width 380 and composer bottom 820; settings width 380, advanced section closed by default"
+    ],
+    "incomplete": [
+      "Actual production extension loading/reload in Chrome or Edge",
+      "Real OS IME session (browser isComposing event guard was exercised)"
+    ],
+    "interruption": "Initial user-control pause resolved after explicit user resume; all planned fixture UI checks completed and task space closed.",
+    "screenshots": [
+      "screenshots/chat-ui-light-fixture-2026-11-13.png",
+      "screenshots/chat-ui-dark-fixture-2026-11-13.png",
+      "screenshots/chat-ui-settings-fixture-2026-11-13.png"
+    ],
+    "status": "UI interaction checks passed in isolated browser fixture; production extension loading not revalidated",
+    "production_load_limit": "Ego Extensions.loadUnpacked unavailable; directory drag returned No dragged path and was cancelled. Chrome browser connector unavailable; native Chrome inspection timed out. No production-extension load pass claimed."
+  },
+  "real_service_acceptance": {
+    "this_change": "not_run",
+    "prior_chrome_auth_inference_history": "see response-stream-fix-2026-11-13.json; not rerun or upgraded by this change",
+    "real_token_refresh": "pending",
+    "full_lifecycle": "pending",
+    "four_environment_matrix": "pending"
+  },
+  "sha256": {
+    "extension/src/app.tsx": "6129345753deda78bb4ed9a7dc83d0da0383e8a90fa037496912864a5b1ec3bc",
+    "extension/src/app.css": "0962d6643caa40e3a5ca5c83eb3b25aa450db2f64d4cd5b370b36ef3ebe95325",
+    "extension/src/ui/markdown.tsx": "9734ef2c9a8b6db71b82027bdcae25bb439b1d5473a583b45a253bab58f71fce",
+    "extension/src/ui/markdown.css": "088a3d3356d724f99c826d23645505959fe9c368541abe24c333061cff432dc5",
+    "extension/tests/markdown.test.ts": "71ccdc2d4ce7d2dc9d10ecf351e27005c32e3bcaf8cdcb5a63a74f26666ce71f",
+    "scripts/ui-fixture.mjs": "ae88eb2213fd5bb565f00220b7e4df9fbe4c8592f16265c2be039bd0e79b5f84",
+    "extension/tests/fixtures/browser-entry.ts": "f788f7150533e769c8e475b2d80f461c5835e1d27d1ceaa5a4ad5f178463461f",
+    "extension/tests/fixtures/oauth.ts": "c72dd935fe5beefac047b1866c6e5baedf86d8da0da6851e4e79180a85e241bf",
+    "package.json": "41e5541d17beae74bb38026a8d6bf5aade2825ea62ec652a1538d25b39ccbe3b",
+    "package-lock.json": "5e706484dcc3870c12cedbdff9d27d6d361904ffa328b4531978b11fde76e31a"
+  },
+  "implementation_followup": "Browser check reproduced focus staying on settings after New Chat; view focus effect now also reacts to draftSession loading. Browser retest passed."
+}

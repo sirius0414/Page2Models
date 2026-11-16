@@ -1,0 +1,141 @@
+
+> page2models@0.2.0 validate
+> npm run check && npm test && npm run build
+
+
+> page2models@0.2.0 check
+> tsc --noEmit
+
+
+> page2models@0.2.0 test
+> node --import tsx --test extension/tests/*.test.ts && node --test poc/siwc-extension/tests/core.test.mjs
+
+✔ the same origin gets one execution owner, independent of any Worker (1.903333ms)
+✔ commits frozen binding, prompt and turn before calling a provider (15.954042ms)
+✔ request IDs are idempotent while running and after completion (2.082083ms)
+✔ another model, revision or registration cannot silently replace a session binding (1.824917ms)
+✔ quota failure aborts session and turn transaction and prevents a network call (0.944333ms)
+✔ cancel aborts immediately, preserves prior text and ignores late executor events (1.430958ms)
+✔ an executor ignoring abort cannot hold the runner forever (1.03125ms)
+✔ cancellation while the started record commits never invokes the provider (1.135ms)
+✔ executor output is sealed before the final database writes finish (1.236375ms)
+✔ Stop during the success transaction rolls it back and commits cancelled instead (1.862875ms)
+✔ reopening the database recovers partial output as interrupted without any replay (1.547792ms)
+✔ event identity, ordering and terminal state reject foreign or late output (2.168167ms)
+✔ incidental credential and diagnostic fields never enter history schemas (1.015542ms)
+✔ provider failures preserve partial output and expose only a safe application code (1.040833ms)
+✔ typed auth, quota, availability and stream failures stay distinct without raw diagnostics (7.108833ms)
+✔ output budget and request deadline stop an unbounded executor (11.929375ms)
+✔ offline integration: refresh replacement authenticates inference; reload restores history but never credentials (46.892042ms)
+✔ offline integration: destroying an execution context cancels SSE and preserves partial history without replay (3.65175ms)
+✔ context preparation uses only the selected session and refuses account or model replacement (3.926083ms)
+✔ diagnostics export stage evidence without chat, identity or credential fields (0.998ms)
+✔ PKCE uses the RFC 7636 vector; callback binds tab, exact origin/path, state and client (6.367333ms)
+✔ ID token verifies RSA signature and identity; refreshed nonce may be absent but never mismatched (138.836791ms)
+✔ SSE completes at the trusted terminal event without waiting for EOF; handles split UTF-8 (7.694917ms)
+✔ Responses uses the public SIWC endpoint and does not replay failed or cancelled inference (21.345708ms)
+✔ unclaimed-session cleanup confirms only HTTP 200 and redacts every failure (0.448416ms)
+✔ unclaimed-session cleanup has a hard deadline even if fetch ignores cancellation (0.407416ms)
+✔ OAuth verifies a real signed ID token and persists only non-secret registration metadata (5.252875ms)
+✔ default native fetch keeps the global receiver during token exchange (2.079125ms)
+▶ token exchange distinguishes invocation and network failures without leaking raw errors or replaying code
+  ✔ token_exchange_browser_invocation_error (0.700333ms)
+  ✔ token_exchange_network_error (0.49475ms)
+✔ token exchange distinguishes invocation and network failures without leaking raw errors or replaying code (1.467709ms)
+✔ token exchange reports its deadline separately from network failure (0.606958ms)
+✔ cancel before tab creation resolves cannot navigate a late-created tab (0.397583ms)
+✔ reauthorization reuses the saved client and refuses a different subject without overwriting registration (1.679708ms)
+▶ cancel or dispose during token exchange rejects immediately and revokes late minted credentials
+  ✔ cancel (1.188542ms)
+  ✔ dispose (1.109542ms)
+✔ cancel or dispose during token exchange rejects immediately and revokes late minted credentials (2.451959ms)
+▶ authorization denial, invalid callback, cancellation and disposal retain the authorization tab
+  ✔ denied (0.562875ms)
+  ✔ invalid_state (0.385625ms)
+  ✔ cancel (0.329ms)
+  ✔ dispose (0.283375ms)
+✔ authorization denial, invalid callback, cancellation and disposal retain the authorization tab (1.762667ms)
+✔ authorization timeout retains its tab and settles without browser page mutations (0.402083ms)
+✔ throwing listener removal cannot block success or duplicate a consumed exchange (1.333041ms)
+✔ throwing listener removal cannot block cancellation or start a late exchange (0.31725ms)
+✔ dispose during callback processing prevents exchange before any token request begins (0.393708ms)
+✔ starts at expiry schedule, and temporary failures stop after initial attempt plus two retries (2.222625ms)
+✔ only manualReset restores exhausted background retry budget (0.290792ms)
+✔ successful renewal resets retries for the next token lifetime (0.262666ms)
+▶ terminal and unknown failures stop immediately until an explicit reset
+  ✔ TokenSessionError (0.240625ms)
+  ✔ Error (0.135708ms)
+✔ terminal and unknown failures stop immediately until an explicit reset (0.626167ms)
+✔ Retry-After is honored and repeated visibility ticks cannot duplicate an attempt (0.195125ms)
+✔ tick recalculates after suspension or clock moving backward, without relying on an old timer (0.105458ms)
+✔ a changed refresh timing hint defers without consuming the retry budget or spinning (0.178375ms)
+✔ clear/dispose remove timers, and disposed schedulers cannot restart (0.166791ms)
+✔ a late successful network result after clear cannot restart scheduling or emit success (0.149083ms)
+✔ signed-out, revoking, and externally-refreshing sessions cannot schedule token work (0.12ms)
+✔ real TokenSession short-TTL rotations schedule in the future instead of a successful refresh loop (25.588792ms)
+✔ slow verification past a short token's refresh point pauses after one successful rotation (0.482792ms)
+✔ verification reaching replacement expiry clears tokens and pauses without recording refresh success (0.307166ms)
+✔ normal hour-long real sessions retain the 59-minute schedule after slow verification (0.324292ms)
+✔ status and serialization never reveal credentials; a valid access token does not refresh early (2.711ms)
+✔ accessGrant captures the token and its rotation count without retroactive evidence changes (26.434791ms)
+✔ refresh skew preserves a future refresh time for short TTLs and the 60-second normal skew (0.208417ms)
+✔ concurrent refreshes and access requests consume one rotating token and atomically install its replacement (0.386375ms)
+✔ earliest_refresh_at overrides local refresh skew without handing out expired access (1.968791ms)
+▶ every documented terminal refresh error clears the token set
+  ✔ invalid_grant (0.62025ms)
+  ✔ invalid_refresh_token (0.354917ms)
+  ✔ token_expired (0.224708ms)
+  ✔ refresh_token_expired (0.2635ms)
+  ✔ refresh_token_invalidated (0.237667ms)
+  ✔ refresh_token_reused (0.224125ms)
+  ✔ invalid_client (0.253125ms)
+✔ every documented terminal refresh error clears the token set (2.67025ms)
+✔ network and 5xx failures preserve credentials and enforce bounded backoff without automatic retry (1.015875ms)
+✔ 429 respects Retry-After seconds/date and server earliest refresh time (0.525958ms)
+✔ unknown error bodies are redacted and rejected without a blind refresh loop (0.207291ms)
+▶ successful but malformed or downgraded rotation cannot leave an old refresh token usable
+  ✔ invalid_token_response (0.163042ms)
+  ✔ invalid_token_response (0.11975ms)
+  ✔ invalid_token_response (0.119708ms)
+  ✔ invalid_token_response (0.094708ms)
+  ✔ invalid_token_response (0.164417ms)
+  ✔ subscription_scope_missing (0.114166ms)
+  ✔ subscription_scope_missing (0.090834ms)
+✔ successful but malformed or downgraded rotation cannot leave an old refresh token usable (1.310167ms)
+✔ refreshed ID tokens need a verifier bound to the original identity and nonce (0.335958ms)
+✔ clear aborts pending refresh and late success cannot resurrect credentials (0.158584ms)
+✔ a failed stale refresh cannot erase a newly installed account (0.153208ms)
+✔ an access request waiting on refresh cannot receive a newly selected account token (0.134125ms)
+✔ clear during asynchronous ID verification prevents a late verified replacement (0.128792ms)
+✔ a replacement that expires during ID verification is discarded without reusing the consumed token (0.167875ms)
+✔ revoke waits for an in-flight rotation, blocks use, and revokes exactly the replacement token (0.694666ms)
+✔ revocation failures clear locally but never report a confirmed remote logout (0.208375ms)
+✔ clear and install while revoke is pending cannot clear the new session (0.126708ms)
+ℹ tests 95
+ℹ suites 0
+ℹ pass 95
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 361.141125
+✔ PKCE matches RFC 7636 S256 test vector (6.025584ms)
+✔ new and returning registrations use correct client and exact redirect URI (1.310875ms)
+✔ callback rejects foreign tabs, ports, paths, frames, states, duplicated params and replay (1.649458ms)
+✔ callback requires issued client and cannot replace a returning registration (0.536875ms)
+✔ ID token requires genuine signature and matching identity, nonce, audience and expiry (73.073833ms)
+✔ SSE handles split UTF-8 and CRLF; only response.completed is success (4.996834ms)
+✔ discovery cannot redirect credentials or JWKS to another origin (0.164958ms)
+ℹ tests 7
+ℹ suites 0
+ℹ pass 7
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 178.385
+
+> page2models@0.2.0 build
+> node scripts/build.mjs
+
+Built MV3 extension: extension/dist

@@ -1,0 +1,61 @@
+{
+  "date": "2026-11-13",
+  "timezone": "Asia/Shanghai",
+  "evidence": "offline_fixtures_only",
+  "command": "npm run validate",
+  "environment": {
+    "node": "v25.5.0",
+    "platform": "darwin",
+    "arch": "arm64"
+  },
+  "results": {
+    "typecheck": "PASS",
+    "extensionTests": {
+      "total": 75,
+      "passed": 75
+    },
+    "originalPocTests": {
+      "total": 7,
+      "passed": 7
+    },
+    "build": "PASS",
+    "artifactBoundaryCheck": "PASS"
+  },
+  "browserValidation": "NOT_RUN_NEW_BUILD",
+  "realTokenRefresh": "NOT_RUN",
+  "runtimeImplemented": false,
+  "deferred": [
+    "real_subscription_renewal",
+    "browser_lifecycle_matrix",
+    "pdf",
+    "custom_api_adapters",
+    "automatic_search"
+  ],
+  "sourceSha256": {
+    "extension/index.html": "a67d13f85550d008000ec7f91ee75425ed416c52c881a723db32ab8d31c2799c",
+    "extension/manifest.json": "47a5fef2ecaacb53f20bd03b78c34ed47501d3a5c3c6537cfa24280e2f3051ab",
+    "extension/src/app.css": "d9900d8f0050b5948805b052ced4173a1ce9f36c0516e985993cb6f18e5ce7ac",
+    "extension/src/app.tsx": "35c6319a701f6988d191ec9f6227e46d2f47f45d37b3ef9f8a4ae98c774bea2f",
+    "extension/src/auth/oauth.ts": "36ac28b323d94bd0ecfb4715e0ef712da52e54ce9045fb45acdaab9685e4ee2f",
+    "extension/src/auth/protocol.ts": "43d41d1671816e6a60b5dc3cd086a70408083e99b04d69289bf73620b058249c",
+    "extension/src/auth/refresh-scheduler.ts": "e1474136f71ea3f0517caaa31b9276600ac75f1b809a53d92ab087707c628213",
+    "extension/src/auth/token-session.ts": "2ac8f9575664c7a6a02769c52dc748c37ac79ab89fb432e1be8045dbd1b7dcd3",
+    "extension/src/diagnostics.ts": "ef98fe5df767d003df85cf321028637cb192b029e5c109bdcaf10687fadf992b",
+    "extension/src/env.d.ts": "35d26ea66c86da9701e4f4b467913481ffeae910761cea34c775c5dacb7f8eaa",
+    "extension/src/execution/context.ts": "234516911ca00c810727012d6bb197b4a7acf91377a9ca90de0501924320b135",
+    "extension/src/execution/owner.ts": "f20a7109e82d0fc328e2f34d83b5e78414515e473ae18a8b2b11bb0a3fbfbd89",
+    "extension/src/execution/repository.ts": "d36bae79711dcfad4618dfaa344d1fce5d9fa2c5d40b0a0b7ff7fb4dea9c4c9c",
+    "extension/src/execution/runner.ts": "a5ee746dbb7ca0a47eee2cbc4b189ed68708f4a08fc968d988a87208b5f01cbf",
+    "extension/src/execution/types.ts": "f65022ccd37d47908a80ef2e14509a27b1a9ecda927b2c3b0fcdcbe01ab8bc67",
+    "extension/src/worker.ts": "5670d4e48608b1add546a3c5c6c1e74ca3886d5381a0fef8222a6a474410ad91",
+    "extension/tests/execution.test.ts": "3788a031f8146754df6acff07f06e6992a3887ddf0ec1ff5c3991386dd018468",
+    "extension/tests/integration.test.ts": "7d92831c6c58bb1041e2199602eae5b0ee850c2d3cb2c3bcf2077dfee1680b74",
+    "extension/tests/oauth.test.ts": "020b88e39ca4ca457b2b098acc05509fe21494af912d05d706f2e20a4a09ea4d",
+    "extension/tests/refresh-scheduler.test.ts": "4aa0174a9a7d1e431e8b0e5ec0f197786aa2fdc9bf5b281161b9f1eb30507745",
+    "extension/tests/token-session.test.ts": "1ad91daba0c4c3985d9c116d5bacb37c06a96ca094f4a496e57d56ced6d7d350",
+    "package-lock.json": "eaabaf1f952cddc0b58b568ab5eadc32bbf8b3f4152bf121ec764a6d4aaf102d",
+    "package.json": "edfdd5e273f6bcc47772f0763c26eb2942fe0a1cf48232708615fc0c905d8cff",
+    "scripts/build.mjs": "edd4e18d64899e28c0e8cd2a59a1f850fe616c5885af1039c6bcc7490ce014c5",
+    "tsconfig.json": "fb24720c93e692b71957f6845f26e64a259aa86de09f39060b033a2016455953"
+  }
+}

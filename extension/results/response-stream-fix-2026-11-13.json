@@ -1,0 +1,59 @@
+{
+  "date": "2026-11-13",
+  "timezone": "Asia/Shanghai",
+  "reportedSymptom": "empty_answer_stream_incomplete",
+  "chromeObservationBeforeFix": {
+    "signedIn": true,
+    "model": "gpt-6-astra",
+    "endpoint": "https://api.openai.com/v1/responses",
+    "status": 200,
+    "responseContentTypePresent": false,
+    "reproductionRequests": 1,
+    "bodyCancelledBeforeReading": true,
+    "bodyValidity": "NOT_OBSERVED"
+  },
+  "fix": [
+    "validate_missing_content_type_with_existing_bounded_SSE_parser",
+    "send_Accept_text_event_stream",
+    "match_explicit_media_type_exactly",
+    "preserve_fixed_failure_codes_in_history_and_UI"
+  ],
+  "validation": {
+    "command": "npm run validate",
+    "extensionTests": {
+      "total": 100,
+      "passed": 100
+    },
+    "originalPocTests": {
+      "total": 7,
+      "passed": 7
+    },
+    "typecheck": "PASS",
+    "build": "PASS"
+  },
+  "chromeAfterFix": {
+    "extensionReloaded": true,
+    "historyRestored": true,
+    "userReauthorized": true,
+    "signedIn": true,
+    "sameSessionAndModel": true,
+    "model": "gpt-6-astra",
+    "inferenceRequests": 1,
+    "nonEmptyAnswerObserved": true,
+    "visibleTurnStatus": "completed",
+    "successRequires": "response.completed",
+    "automaticReplay": false,
+    "authorizationTabRetained": true,
+    "browserRemainedOpen": true
+  },
+  "realTokenRefresh": "NOT_RUN",
+  "sourceSha256": {
+    "extension/src/auth/protocol.ts": "be7b3529e5d3b8f94a342fa5755fd06b9fdffa12157c3e2d04c9fe0d11232834",
+    "extension/src/execution/runner.ts": "ae0ec074262b1e9e6da51e2ae0cd9494ff42dc981d89876e515f24871fc1adcc",
+    "extension/src/execution/repository.ts": "86c333e516f298a04782d01e100b192dc983e7e0097d2227323a6985188b9cf9",
+    "extension/src/app.tsx": "c6897f9675cbbaa90feb19348f9ac4c30d422451367bbf652a4bb639097a7be4",
+    "extension/tests/oauth.test.ts": "c1225d64dd351bd298cb66fc53dc26a9008cef9ba689245027c08c1d810294b0",
+    "extension/tests/execution.test.ts": "cef980d6fa182f120926e260b7bbfcd204d19010bdee2c0ecd1d0519c7458c9d",
+    "extension/dist/app.js": "90d6d6805425de3e1766d4c0c6c10f39ee561972a898e2adb3b879a545d577a6"
+  }
+}

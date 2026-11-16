@@ -1,0 +1,232 @@
+{
+  "date": "2026-11-13",
+  "timezone": "Asia/Shanghai",
+  "environment": {
+    "browser": "Google Chrome",
+    "version": "157.0.8103.51",
+    "os": "macOS",
+    "extensionId": "gchdebndagmppabhafhogofoofkdgcef"
+  },
+  "evidence": "real_extension_native_computer_use_observations_not_fixture",
+  "loadedBuild": {
+    "appSha256": "0026f91d0a327d8833f2dbb36965ca8fc963dafc7eb009cccc95293b12f0a31d",
+    "workerSha256": "0e13c807497670054ee483076453aacf2b2f186bf71a0fec40ac6c5db8fef944",
+    "manifestSha256": "a3ec3a1abc5557dbad9457ebb8a7870fe65460c7ddd66d6c28533d7f304ebb7c",
+    "note": "First web-reading build. Later source corrections are not loaded until explicit reload after renewal validation."
+  },
+  "renewal": {
+    "state": "pass",
+    "loginObservedAt": "2026-11-13T21:24:52+08:00",
+    "allowedAt": "2026-11-13T22:23:52+08:00",
+    "expiresAt": "2026-11-13T22:24:52+08:00",
+    "observedRefreshCount": 1,
+    "replacementInference": "completed",
+    "diagnosticArtifact": "real-renewal-chrome-2026-11-13.json",
+    "replacementInstalledAt": "2026-11-13T14:23:54.175Z",
+    "replacementInferenceCompletedAt": "2026-11-13T14:24:13.173Z"
+  },
+  "observations": [
+    {
+      "case": "new_chat_settings",
+      "result": "pass",
+      "detail": "Actual loaded extension shows chat composer and same-page settings. SIWC connected, model catalog GPT-6.1-Sol, model locked after first send."
+    },
+    {
+      "case": "page_question",
+      "result": "pass",
+      "source": "https://man7.org/linux/man-pages/man7/epoll.7.html#DESCRIPTION",
+      "detail": "Explicit current-document authorization; first question saved one page source; real gpt-6.1-sol streamed nonempty answer and reached completed. Answer references S1 and states visible-body read scope."
+    },
+    {
+      "case": "follow_up",
+      "result": "pass",
+      "detail": "Second question on same document completed in Chinese, retained prior discussion and S1, without renewed document consent. Session still shows one material version."
+    },
+    {
+      "case": "source_page_return",
+      "result": "pass",
+      "detail": "Saved source reused original tab; UI said located and screenshot showed yellow highlight covering the saved body scope."
+    },
+    {
+      "case": "right_click_selection",
+      "result": "fail_then_fix_pending_reload",
+      "detail": "Three-line code selection via context menu yielded selection_changed. Same unchanged selection via Alt+Shift+Q succeeded. Suspected normalized contextMenus.selectionText versus literal Range whitespace; code correction has tests but production recheck pending."
+    },
+    {
+      "case": "shortcut_selection_multiple",
+      "result": "pass",
+      "detail": "Two separate Alt+Shift+Q selections added compact cards. First saved excerpt is 206 characters and retains code indentation. Existing question draft remains; no additional turn appeared."
+    },
+    {
+      "case": "selection_source_return",
+      "result": "pass",
+      "detail": "Clicking selection source reused original tab and highlighted exact original code range; screenshot verified only chosen range was yellow."
+    },
+    {
+      "case": "revoke_document",
+      "result": "pass",
+      "detail": "Settings revoke removed current-document authorization. Sending with page enabled was blocked before a new turn; original draft and both selected excerpts remained. Settings displays explicit page_permission_required guidance."
+    },
+    {
+      "case": "grant_refusal",
+      "result": "not_yet_verified",
+      "detail": "Initial browser permission sheet was handled by user while CUA state changed; cannot attribute attempted Deny or claim refusal pass."
+    },
+    {
+      "case": "stream_settings_stop",
+      "result": "pending",
+      "detail": "Observed running response before opening settings, but completion won before settings observation. Does not establish sustained generation in settings or stop yet."
+    },
+    {
+      "case": "cross_page_a_b_c",
+      "result": "pass",
+      "detail": "A=epoll.7 had two completed turns. B=https://example.com was only visited. C=epoll_ctl.2 was explicitly authorized and sent with two A selections. Third completed answer labels S1/S2 A excerpts and S3 C body. Session material UI has four versions: A body, two A selections, C body; no B."
+    },
+    {
+      "case": "cross_page_selection_return",
+      "result": "pass",
+      "detail": "From C answer, S1 activated original A tab and located the exact code selection."
+    },
+    {
+      "case": "closed_source_fallback",
+      "result": "pass",
+      "detail": "Agent-created C tab was closed. Clicking saved S3 opened original URL, expanded saved 17443-character excerpt, and explicitly reported not located because original tab closed."
+    },
+    {
+      "case": "stream_settings_stop",
+      "result": "pass",
+      "detail": "A manually initiated 120-line test request remained running inside settings. Stop button ended it as cancelled; approximately 24 numbered lines of partial output remained visible."
+    },
+    {
+      "case": "worker_stop_during_stream",
+      "result": "ongoing",
+      "detail": "A second manual test request was running. chrome://serviceworker-internals Stop changed the exact Page2Models worker from RUNNING (process 47764, thread 31) to STOPPED (process 0, thread -1); sidepanel stayed running. Waiting to inspect terminal and login state."
+    },
+    {
+      "case": "worker_stop_during_stream_terminal",
+      "result": "pass",
+      "detail": "The manually restarted 120-line request reached completed with all numbered lines after exact Page2Models worker STOPPED was observed. Worker later restarted on thread 32. History remained; restored question draft survived another idle worker stop; settings still showed subscribed connection and GPT-6.1-Sol binding."
+    },
+    {
+      "case": "selection_authorization_refusal",
+      "result": "pass",
+      "detail": "Selected visible Example Domain text and pressed Alt+Shift+Q. Pending selection asked to allow the specific document. Clicked Reject: prompt disappeared, no reference or request was added, the existing 120-line test question draft remained unchanged. Browser host-permission Deny sheet remains unverified."
+    },
+    {
+      "case": "final_build_right_click_code",
+      "result": "pass",
+      "detail": "After reloading final production build, context menu selection added the exact three-line setnonblocking/ev.events/ev.data.fd code excerpt (127 characters, hash c24d0948), preserving indentation and original question draft; no request sent. Saved excerpt inspected in real extension."
+    },
+    {
+      "case": "final_build_sidebar_close_during_stream",
+      "result": "pass",
+      "detail": "Real request was visibly running. Closing and reopening sidepanel recovered interrupted terminal and partial output with one source. Login absent, no automatic resend. Separate idle close preserved question draft."
+    },
+    {
+      "case": "second_build_body_and_followup",
+      "result": "pass",
+      "detail": "After final review fixes were loaded, a new real Sol session answered the epoll interest/ready list question and EPOLLET/EAGAIN follow-up, both completed with S1 and explicit read scope. No repeated document consent between turns."
+    },
+    {
+      "case": "real_document_reload_source_fallback",
+      "result": "pass",
+      "detail": "Reloaded original A webpage. Current-document grant became required. Clicking a saved S1 displayed the saved excerpt and explicit document reloaded/navigated fallback, without guessing a new highlight."
+    },
+    {
+      "case": "final_build_siwc_callback_excluded",
+      "result": "pass",
+      "detail": "After final callback-isolation build, actual successful reauthorization callback tab showed no current-document/site grant controls in settings; existing login completed independently. Callback URL and credentials are excluded from saved evidence."
+    },
+    {
+      "case": "final_build_cross_page_a_b_c",
+      "result": "pass",
+      "detail": "Final build after real browser restart: restored session with completed A(epoll.7) turns, visited B(example.com) without asking, explicitly authorized and asked C(epoll_ctl.2). C inference completed with actual C S1 read scope and historical interest-list discussion. Browsed Python select documentation after request launch; answer still used frozen C. Session settings showed exactly 2 material versions (A,C), no B/Python material."
+    },
+    {
+      "case": "final_build_browser_permission_deny",
+      "result": "pass",
+      "detail": "On docs.python.org/3/library/select.html, entered a test draft and invoked document authorization. Actual Chrome sheet requested Read and change your data on docs.python.org. Clicked Deny. Chat showed page_permission_denied guidance; exact draft retained, no new source or request."
+    },
+    {
+      "case": "final_build_remember_and_revoke_site",
+      "result": "pass",
+      "detail": "Settings remembered exact https://man7.org, listed it, and retained 2 material versions without sending. Revoked site; next send stopped with explicit current-document authorization required, test draft preserved. Restored only current C document grant afterwards; remembered site list cleared."
+    }
+  ],
+  "lifecycle": {
+    "sidebarClose": {
+      "idle": "pass",
+      "history": "preserved including completed renewal inference and stopped partial",
+      "draft": "120-line question restored verbatim",
+      "login": "signed_out after idle and running close",
+      "runningTask": "interrupted on reopen, approximately 21 partial numbered items retained with source; no automatic replay",
+      "automaticResend": false,
+      "result": "pass",
+      "runningDraft": "empty after send consumed draft, as expected"
+    },
+    "executionReload": {
+      "idle": "pass final production extension reload",
+      "history": "preserved including renewal result",
+      "draft": "120-line question preserved",
+      "login": "signed_out",
+      "runningTask": "interrupted after extension reload during confirmed active inference, approximately 41 partial lines retained",
+      "automaticResend": false,
+      "result": "pass",
+      "runningDraft": "empty after send consumed draft, as expected"
+    },
+    "workerReclamation": {
+      "result": "pass",
+      "history": "preserved",
+      "draft": "preserved after idle stop",
+      "login": "connected",
+      "runningTask": "completed after Worker stop; no automatic resend"
+    },
+    "browserRestart": {
+      "result": "pass",
+      "evidence": "Chrome Quit menu used, next native observation showed new empty window; main process read-only check PID 58973 start 2026-11-13 22:34:52; restored prior 8-tab window through History > Restore Window",
+      "history": "both sessions and material/source records recovered",
+      "draft": "earlier session restored exact 120-line question draft and selection card; active sent turn draft empty as expected",
+      "login": "signed_out",
+      "temporaryPermission": "current A document asks for authorization again",
+      "runningTask": "interrupted, approximately 66 partial numbered lines retained",
+      "automaticResend": false
+    }
+  },
+  "safety": {
+    "runtimeAdded": false,
+    "hiddenKeepAliveAdded": false,
+    "tokensPersisted": false,
+    "automaticInterruptedReplay": false
+  },
+  "limitations": [
+    "Native CUA initially timed out; later connected after user login.",
+    "Native text input initially failed; foreground activation via source return restored direct computer control.",
+    "No raw OAuth callback, token, account identifier or conversation export saved in this record."
+  ],
+  "secondLoadedBuild": {
+    "appSha256": "f29a0e5e4bda815b97aa16e5b7dff0c47294267c06ac29f438e1bf674362d25d",
+    "workerSha256": "1ff1054ecade322eb3d2949a920d2f2593c48b4fce8bbc71d023097a6d5d7da8",
+    "manifestSha256": "a3ec3a1abc5557dbad9457ebb8a7870fe65460c7ddd66d6c28533d7f304ebb7c",
+    "loadedAt": "2026-11-13T22:25:30+08:00"
+  },
+  "finalLoadedBuild": {
+    "appSha256": "292c227ac234c174562ede2c18c8c7d2ca2df42b85a2bbcba073dfd0fd4b28d8",
+    "workerSha256": "2352ca213dd52b585771d71e466c955ff30d6938c347c1559078a24c0c7f591d",
+    "manifestSha256": "a3ec3a1abc5557dbad9457ebb8a7870fe65460c7ddd66d6c28533d7f304ebb7c",
+    "loadedAt": "2026-11-13T22:33:00+08:00",
+    "note": "SIWC callback isolation included; exact wall-clock load time approximate, hash exact."
+  },
+  "finalState": {
+    "connection": "signed_in after explicit reauthorization for final regressions; not counted as renewal",
+    "page": "https://man7.org/linux/man-pages/man2/epoll_ctl.2.html",
+    "task": "last webpage response completed, none running",
+    "draft": "agent-authored permission-test draft cleared after verification; earlier session drafts retained",
+    "temporaryTestTabs": "Python permission page and serviceworker-internals closed; original tabs and final C source retained"
+  },
+  "remainingValidation": [
+    "Private authenticated website content was not supplied/tested; actual consent flow exercised on public technical pages treated as unknown documents.",
+    "Edge and Windows matrix not run.",
+    "Actual service-side refresh rejection/rate-limit/revocation failures not injected; these branches remain offline evidence.",
+    "Same-document text mutation and ambiguous anchor cases have DOM-browser fixture evidence; real Chrome fallback covers reload identity change and closed source tab."
+  ]
+}

@@ -1,0 +1,42 @@
+{
+  "date": "2026-11-13",
+  "timezone": "Asia/Shanghai",
+  "reportedError": "token_exchange_network_or_timeout",
+  "cause": "unbound_native_fetch_called_as_oauth_instance_method",
+  "browserProbe": {
+    "browser": "Google Chrome",
+    "platform": "macOS",
+    "version": "not_recorded",
+    "requestTarget": "data:text/plain,ok",
+    "unboundObjectMethod": "TypeError: Illegal invocation",
+    "boundGlobalMethod": "ok",
+    "plainFunctionCall": "ok",
+    "credentialsUsed": false
+  },
+  "validation": {
+    "command": "npm run validate",
+    "extensionTests": {
+      "passed": 80,
+      "total": 80
+    },
+    "originalPocTests": {
+      "passed": 7,
+      "total": 7
+    },
+    "typecheck": "PASS",
+    "build": "PASS"
+  },
+  "installedBuild": {
+    "path": "extension/dist",
+    "chromeReload": "PASS",
+    "sidePanelOpen": "PASS"
+  },
+  "realOAuthRetry": "NOT_RUN",
+  "realTokenRefresh": "NOT_RUN",
+  "sourceSha256": {
+    "extension/src/auth/oauth.ts": "f4449a042bb12b9d7699a660e226380f966799134c6acf3c3f9b0fd20cb7dfd8",
+    "extension/src/app.tsx": "95eaed9446155d4e484c56b0ff7c841178d1627551ab74fa259446c8bcceaafe",
+    "extension/tests/oauth.test.ts": "d2cb467d8be1179435d66be20374662d1e6ec87fabb82ff6c71ab54b95f89a42",
+    "extension/dist/app.js": "84c5761bbb6cece98e1a213ad1175264cb1e005a3a7308b3b345c129d98d6ad2"
+  }
+}

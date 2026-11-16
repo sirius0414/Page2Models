@@ -1,0 +1,115 @@
+{
+  "version": "0.2.0",
+  "evidence": "interactive_development_session",
+  "officialSupport": "not_established_for_browser_only_flow",
+  "records": [
+    {
+      "at": "2026-11-13T13:23:58.378Z",
+      "stage": "owner",
+      "result": "pass",
+      "code": "exclusive_owner_acquired"
+    },
+    {
+      "at": "2026-11-13T13:23:58.379Z",
+      "stage": "recovery",
+      "result": "pass",
+      "code": "unfinished_turns_interrupted_no_replay"
+    },
+    {
+      "at": "2026-11-13T13:24:06.226Z",
+      "stage": "authorization",
+      "result": "info",
+      "code": "authorization_waiting"
+    },
+    {
+      "at": "2026-11-13T13:24:51.688Z",
+      "stage": "authorization",
+      "result": "info",
+      "code": "oauth_callback"
+    },
+    {
+      "at": "2026-11-13T13:24:52.705Z",
+      "stage": "authorization",
+      "result": "info",
+      "code": "token_exchange"
+    },
+    {
+      "at": "2026-11-13T13:24:52.798Z",
+      "stage": "authorization",
+      "result": "info",
+      "code": "identity_verified"
+    },
+    {
+      "at": "2026-11-13T13:24:52.798Z",
+      "stage": "authorization",
+      "result": "info",
+      "code": "subscription_scope_verified"
+    },
+    {
+      "at": "2026-11-13T13:24:52.799Z",
+      "stage": "authorization",
+      "result": "pass",
+      "code": "identity_and_grant_validated"
+    },
+    {
+      "at": "2026-11-13T13:24:54.861Z",
+      "stage": "models",
+      "result": "pass",
+      "code": "account_catalog_loaded"
+    },
+    {
+      "at": "2026-11-13T13:30:47.579Z",
+      "stage": "inference",
+      "result": "pass",
+      "code": "completed"
+    },
+    {
+      "at": "2026-11-13T13:32:11.405Z",
+      "stage": "inference",
+      "result": "pass",
+      "code": "completed"
+    },
+    {
+      "at": "2026-11-13T13:36:05.059Z",
+      "stage": "inference",
+      "result": "fail",
+      "code": "page_permission_required"
+    },
+    {
+      "at": "2026-11-13T13:39:43.071Z",
+      "stage": "inference",
+      "result": "pass",
+      "code": "completed"
+    },
+    {
+      "at": "2026-11-13T14:10:27.918Z",
+      "stage": "inference",
+      "result": "fail",
+      "code": "cancelled"
+    },
+    {
+      "at": "2026-11-13T14:12:49.560Z",
+      "stage": "inference",
+      "result": "pass",
+      "code": "completed"
+    },
+    {
+      "at": "2026-11-13T14:23:54.175Z",
+      "stage": "refresh",
+      "result": "pass",
+      "code": "replacement_tokens_installed"
+    },
+    {
+      "at": "2026-11-13T14:24:13.173Z",
+      "stage": "inference",
+      "result": "pass",
+      "code": "completed"
+    },
+    {
+      "at": "2026-11-13T14:24:13.173Z",
+      "stage": "refresh",
+      "result": "pass",
+      "code": "inference_after_real_refresh_completed"
+    }
+  ]
+}

@@ -1,0 +1,40 @@
+{
+  "date": "2026-11-13",
+  "timezone": "Asia/Shanghai",
+  "userClarification": "only_auth_tab_remained_and_automatic_closure_closed_window",
+  "connectionStatus": "user_reported_apparent_success_not_independently_verified",
+  "browserCrashConfirmed": false,
+  "diagnostics": {
+    "chromeProcessRunning": true,
+    "crashpadReportCount": 0,
+    "matchingRecentTerminationEvents": 0
+  },
+  "fix": "no_automatic_oauth_tab_closure",
+  "additionalOfflineFix": "pause_if_slow_id_validation_consumes_replacement_refresh_window",
+  "validation": {
+    "command": "npm run validate",
+    "extensionTests": {
+      "total": 95,
+      "passed": 95
+    },
+    "originalPocTests": {
+      "total": 7,
+      "passed": 7
+    },
+    "typecheck": "PASS",
+    "build": "PASS"
+  },
+  "chromeExtensionReloaded": false,
+  "reloadDeferredReason": "preserve_current_memory_only_login",
+  "realTokenRefresh": "NOT_RUN",
+  "sourceSha256": {
+    "extension/src/auth/oauth.ts": "627af2ef2d008e3024e61254fee39bf7f1cddfe275624cb28ce40c234bfbd58e",
+    "extension/src/auth/token-session.ts": "705156b05c05d6973813c2b3f3d786b6da97b6738fbf6b8841ddaa8e090fe5f6",
+    "extension/src/auth/refresh-scheduler.ts": "9b892baab42f679877c5da6037869b093c5589a62da12d42658ee1cf5b8a6626",
+    "extension/src/app.tsx": "15bb2f2f29fb2dadc47b70fc20c6f486227fffc4dbaa89c083e83adc4970307a",
+    "extension/tests/oauth.test.ts": "bb1092dd6b3975e531a5fb2a0dfdb07e47122da146c4cf6bcdcd985eb71d2d68",
+    "extension/tests/token-session.test.ts": "47090aa269bae1ec81888ca8a02f15d17ac1c9950cc24d75ffdc171603ff5a30",
+    "extension/tests/refresh-scheduler.test.ts": "3fb3896faeb3c17151ba54f38dc9ddf24257408ff9cd4b43b0bcb37f1ee3ca59",
+    "extension/dist/app.js": "87fc3c22319bfe10b13c2506ac7f1fdc59bd7846686375780f2cebbe1f1c812a"
+  }
+}
