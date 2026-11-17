@@ -4,7 +4,9 @@ import { createRoot } from "react-dom/client";
 import { OAuthClient } from "./auth/oauth";
 import { TokenSession, TokenSessionError, type TokenStatus } from "./auth/token-session";
 import { RefreshScheduler } from "./auth/refresh-scheduler";
-import { listModels, ProtocolError, verifyRefreshedIdToken, revokeUnclaimedSession, type OidcMetadata } from "./auth/protocol";
+import { listModels, ProtocolError, validateMetadata, verifyRefreshedIdToken, revokeUnclaimedSession, type OidcMetadata } from "./auth/protocol";
+import { credentialVault } from "./auth/credential-vault";
+import { CredentialSettings } from "./ui/credential-settings";
 import { ExecutionOwner } from "./execution/owner";
 import { TurnRepository } from "./execution/repository";
 import { TaskRunner } from "./execution/runner";
@@ -32,9 +34,23 @@ import { settingsPages, settingsForError, type SettingsPage } from "./ui/setting
 // Services live for this document; changing the visible panel does not recreate credentials or execution state.
 const diagnostics = new Diagnostics();
 let metadata: OidcMetadata | undefined;
+let credentialRecoveryError: string | undefined;
 const tokens = new TokenSession({ verifyRefreshedIdToken: async (jwt, identity) => {
   if (!metadata) throw new Error("metadata_unavailable");
   await verifyRefreshedIdToken(jwt, identity, metadata);
+}, storage: {
+  async load() {
+    const saved = credentialVault.get<{ metadata: unknown; tokens: unknown }>("subscription");
+    if (!saved) return undefined;
+    try { metadata = validateMetadata(saved.metadata); }
+    catch { await credentialVault.remove("subscription"); throw new TokenSessionError("credential_restore_invalid"); }
+    return saved.tokens;
+  },
+  async save(value) {
+    if (!metadata) throw new TokenSessionError("credential_storage_failed");
+    await credentialVault.set("subscription", { metadata: validateMetadata(metadata), tokens: value });
+  },
+  clear: () => credentialVault.remove("subscription"),
 } });
 let owner: ExecutionOwner | null = null;
 let repository: TurnRepository;
@@ -66,6 +82,9 @@ function safeError(error: unknown): string {
 /** Map recoverable failures to guidance while keeping diagnostic codes available for unknown cases. */
 function message(code: string): string {
   const messages: Record<string, string> = {
+    credential_storage_failed: "凭据保存或恢复失败，请检查浏览器存储后重试。尚未确认保存成功。",
+    credential_restore_invalid: "保存的登录信息不完整，请重新登录；对话和草稿仍保留。",
+    credential_rotation_interrupted: "上次令牌更新或退出过程被中断，无法确认会话状态，请重新登录。",
     think_tools_unavailable: "此连接未启用工具能力。请配置支持工具的连接，或手动选择 Fast；草稿已保留。",
     think_search_unconfigured: "Think 需要配置独立的搜索 key。请前往设置，或手动选择 Fast；草稿已保留。",
     think_read_permission_required: "Think 需要启用公开资料读取并授予 HTTPS 访问权限。请前往设置；草稿已保留。",
@@ -170,8 +189,18 @@ function claim(): Promise<boolean> {
     if (!candidate) { diagnostics.record("owner", "info", "another_execution_page_active"); return false; }
     if (closing) { await candidate.release(); return false; }
     const candidateRunner = new TaskRunner({ repository, owner: candidate, onChange: () => notify() });
-    try { await candidateRunner.recover(); }
-    catch (error) { await candidate.release(); throw error; }
+    try {
+      await candidateRunner.recover();
+      if (inExtension) {
+        await credentialVault.open();
+        credentials.restore();
+        credentialRecoveryError = undefined;
+        try { await tokens.restore(); }
+        catch (error) { credentialRecoveryError = safeError(error); }
+      }
+      if (closing) { await candidate.release(); return false; }
+    }
+    catch (error) { credentials.clear(); tokens.clear(); credentialVault.dispose(); await candidate.release(); throw error; }
     owner = candidate; runner = candidateRunner;
     diagnostics.record("owner", "pass", "exclusive_owner_acquired");
     diagnostics.record("recovery", "pass", "unfinished_turns_interrupted_no_replay");
@@ -205,6 +234,7 @@ function App() {
   const [connections, setConnections] = useState<ConnectionRevision[]>([]);
   const [connectionId, setConnectionId] = useState("siwc");
   const [externalEnabled, setExternalEnabled] = useState(false);
+  const [rememberDevice, setRememberDevice] = useState(false);
   const [sessions, setSessions] = useState<SessionRecord[]>([]);
   const [sessionId, setSessionId] = useState<string>(crypto.randomUUID());
   const activeSession = useRef(sessionId);
@@ -291,7 +321,7 @@ function App() {
     }
   }, [draft, view]);
 
-  // Restore durable state before enabling actions; tokens are not restored from storage.
+  // Only the exclusive owner restores credentials; history remains readable in other pages.
   useEffect(() => {
     let mounted = true;
     notify = () => { if (mounted) setRevision(value => value + 1); };
@@ -301,6 +331,7 @@ function App() {
         if (!mounted) { repository.close(); return; }
         const acquired = await claim();
         setActive(acquired);
+        setRememberDevice(credentialVault.rememberDevice);
         if (inExtension) {
           const saved = await chrome.storage.local.get(["activeSessionId", "externalReadingEnabled", "defaultConnectionId", "defaultSubscriptionModel"]);
           if (typeof saved.activeSessionId === "string") setSessionId(saved.activeSessionId);
@@ -309,12 +340,18 @@ function App() {
           setConnections(storedConnections);
           if (typeof saved.defaultConnectionId === "string" && (saved.defaultConnectionId === "siwc" || storedConnections.some(item => item.id === saved.defaultConnectionId && !item.deleted))) setConnectionId(saved.defaultConnectionId);
           if (typeof saved.defaultSubscriptionModel === "string") setModel(saved.defaultSubscriptionModel);
+          if (acquired && tokens.status().clientId) {
+            try { await loadModels(typeof saved.defaultSubscriptionModel === "string" ? saved.defaultSubscriptionModel : ""); }
+            catch (error) { reportError(safeError(error)); }
+            if (!closing) refreshScheduler.start();
+          }
         }
         if (inExtension) oauth = new OAuthClient({ onStage: stage => {
           diagnostics.record("authorization", "info", stage);
           if (stage === "remote_revocation_unconfirmed") setNotice(message("authorization_cleanup_unconfirmed"));
           notify();
         } });
+        if (credentialRecoveryError) reportError(credentialRecoveryError);
         setReady(true); notify();
       } catch (error) { reportError(safeError(error)); }
     })();
@@ -459,10 +496,10 @@ function App() {
   }
 
   /** Refresh the account catalog and retain the default model only while it remains available. */
-  async function loadModels() {
+  async function loadModels(preferred = model) {
     const catalog = await listModels(await tokens.accessToken());
     setModels(catalog);
-    selectDefaultModel(catalog.some(item => item.id === model) ? model : catalog[0]?.id ?? "");
+    selectDefaultModel(catalog.some(item => item.id === preferred) ? preferred : catalog[0]?.id ?? "");
     diagnostics.record("models", "pass", "account_catalog_loaded");
   }
 
@@ -472,17 +509,24 @@ function App() {
     await action("authorization", async () => {
       const result = await oauth!.signIn();
       let installed = false;
+      let attemptedInstallation = false;
       try {
         if (closing || !owner?.held) return;
         metadata = result.metadata;
         tokens.install(result.tokens, result.identity);
+        attemptedInstallation = true;
+        await tokens.save();
+        if (closing || !owner?.held) { installed = true; return; }
         refreshScheduler.manualReset(); refreshScheduler.start();
         installed = true;
       } finally {
         if (!installed) {
+          let cleanupFailed = false;
+          if (attemptedInstallation) { try { await tokens.forget(); } catch { cleanupFailed = true; } }
           const revoked = await revokeUnclaimedSession(result.tokens, result.identity, result.metadata);
           diagnostics.record("revocation", revoked.remoteRevoked ? "pass" : "fail", revoked.remoteRevoked ? "unclaimed_session_revoked" : "remote_revocation_unconfirmed");
           if (!revoked.remoteRevoked) throw new ProtocolError("authorization_cleanup_unconfirmed");
+          if (cleanupFailed) throw new TokenSessionError("credential_storage_failed");
         }
       }
       diagnostics.record("authorization", "pass", "identity_and_grant_validated");
@@ -742,7 +786,12 @@ function App() {
           {running && <div className="notice running-notice" role="status"><span>回答仍在继续，随时可以返回查看。</span><button className="text-button" onClick={() => { runner?.cancel(); notify(); }}>停止生成</button></div>}
           {notice && <div className="notice" role="status"><span>{notice}</span><button className="text-button" aria-label="关闭操作提示" onClick={() => setNotice("")}>关闭</button></div>}
           {!inExtension && <p className="notice">此页面仅作界面预览，请加载扩展后使用。</p>}
-          {ready && !active && <div className="notice"><p>另一页面正在使用连接。此页可查看历史；关闭原执行页后可以重新检查。</p><button onClick={() => void claim().then(value => { setActive(value); notify(); }).catch(error => reportError(safeError(error)))}>重新检查连接</button></div>}
+          {ready && !active && <div className="notice"><p>另一页面正在使用连接。此页可查看历史；关闭原执行页后可以重新检查。</p><button onClick={() => void claim().then(async value => {
+            setActive(value); setRememberDevice(credentialVault.rememberDevice);
+            if (value && tokens.status().clientId) { refreshScheduler.start(); await loadModels(); }
+            if (credentialRecoveryError) reportError(credentialRecoveryError);
+            notify();
+          }).catch(error => reportError(safeError(error)))}>重新检查连接</button></div>}
           <div hidden={settingsPage !== "home"}>
             <div className="settings-overview"><span className="overview-icon" aria-hidden="true">✳</span><div><small>新对话默认连接</small><strong>{defaultConnectionName}</strong><span>{connectionId === "siwc" ? model || "登录后选择模型" : defaultConnection?.modelId || "添加或恢复连接"}</span></div><button className="text-button" onClick={() => openConnection(connectionId)}>管理</button></div>
             <nav className="settings-categories" aria-label="设置分类">
@@ -754,6 +803,11 @@ function App() {
             <p className="settings-footnote">对话与草稿保存在本机。连接变更用于新对话。</p>
           </div>
           <div hidden={settingsPage !== "connections"}>
+            <CredentialSettings rememberDevice={rememberDevice} busy={pending || running || status.state === "refreshing" || !active || !ready}
+              onChange={value => action("storage", async () => {
+                await credentialVault.setRememberDevice(value); setRememberDevice(value);
+                setNotice(value ? "已在这台设备保存登录、模型和搜索凭据。" : "已移除本机保存的凭据，本次浏览器会话仍可继续使用。");
+              })} />
             <ConnectionsSettings connections={connections} selected={connectionId} currentConnectionId={session ? selectedConnectionId : undefined} focusConnection={focusConnection}
               busy={pending || running || !active || !ready} onSelect={selectDefaultConnection} onNotice={setNotice}
               onSaved={async () => { setConnections(await connectionStore.list()); notify(); }}
@@ -773,7 +827,7 @@ function App() {
               })}>退出并撤销会话</button>}
               {hasTokens && !models.length && <button disabled={pending || !active} onClick={() => void action("models", loadModels)}>重新加载模型</button>}
             </div>
-            <p className="hint">关闭或刷新后可能需要重新登录，对话与草稿保存在本机。授权完成后可关闭登录标签页。</p>
+            <p className="hint">关闭侧栏后保持连接。{rememberDevice ? "已记住这台设备，重启浏览器后可恢复有效登录。" : "本次浏览器会话内记住登录；重启浏览器后需重新登录。"}授权完成后可关闭登录标签页。</p>
             {refreshStatus.state === "paused" && <p className="inline-warning">自动续期已暂停，可在帮助与高级中排查，或退出后重新登录。</p>}
           </section>
 
@@ -823,7 +877,7 @@ function App() {
             <summary>高级诊断</summary>
             <div className="advanced-content">
               <h2>令牌与续期</h2>
-              <p className="hint">令牌仅保留在此执行页内存。切换设置不会重新加载页面；关闭或重载会丢失令牌。</p>
+              <p className="hint">登录按「记住这台设备」的选择保存；关闭侧栏保留登录，退出时清除并撤销。</p>
               <dl className="token-times"><div><dt>访问令牌到期</dt><dd>{time(status.expiresAt)}</dd></div><div><dt>下次允许续期</dt><dd>{time(status.nextRefreshAt)}</dd></div><div><dt>已完成续期</dt><dd>{status.refreshCount} 次</dd></div></dl>
               {refreshStatus.state === "paused" && <p className="inline-warning">自动续期暂停：{refreshStatus.pauseReason === "retry_budget_exhausted" ? "本轮重试次数已用完" : refreshStatus.pauseReason === "refresh_timing_invalid" ? "令牌刷新时间异常" : "连接需要修复"}。</p>}
               <p className="hint">到允许时点后自动续期。续期成功后再完成一次推理，才能记录完整验证结果；重新登录不能替代续期。</p>
@@ -872,17 +926,17 @@ function App() {
   </main>;
 }
 
-// Teardown clears memory-only credentials and releases ownership after best-effort cancellation.
+// Teardown drops page copies only. Saved credentials are removed by logout/explicit key removal.
 window.addEventListener("pagehide", () => {
   closing = true; refreshScheduler.dispose(); oauth?.dispose(); tokens.clear(); credentials.clear();
   // Best effort: the next owner recovers any transaction that could not commit.
-  void (runner?.dispose() ?? Promise.resolve()).finally(() => owner?.release());
+  void Promise.allSettled([runner?.dispose(), credentialVault.flush()]).finally(() => { credentialVault.dispose(); void owner?.release(); });
 });
 // Foregrounding may reveal a refresh deadline missed while browser timers were suspended.
 document.addEventListener("visibilitychange", () => { if (owner?.held && !closing) refreshScheduler.tick(); });
-// Warn before discarding a live request or the only in-memory subscription session.
+// Closing during a live answer still interrupts it; saved login alone does not require a warning.
 window.addEventListener("beforeunload", event => {
-  if (runner?.busy || tokens.status().state !== "signed_out") { event.preventDefault(); event.returnValue = ""; }
+  if (runner?.busy) { event.preventDefault(); event.returnValue = ""; }
 });
 // The static extension document supplies one React mount point.
 createRoot(document.getElementById("root")!).render(<App />);

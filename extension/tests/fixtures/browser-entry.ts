@@ -25,30 +25,33 @@ window.__page2modelsFixture = fixture;
 document.title = "Page2Models · OFFLINE UI FIXTURE";
 document.documentElement.dataset.fixture = "offline-synthetic-data";
 
-// Persist only nonsecret UI selection. Native IndexedDB and Web Locks remain real.
-// Same localhost origin survives a reload; no production extension data is used.
-const storageKey = "page2models-ui-fixture-nonsecret-selection";
+// Synthetic fixture storage only: separate areas model extension local/session retention.
+// Tests explicitly clear the session area to simulate restarting the browser.
+function fixtureArea(area: "local" | "session") {
+  const key = `page2models-ui-fixture-${area}-v2`;
+  return {
+    async get(keys: string | string[]) {
+      const saved = JSON.parse(localStorage.getItem(key) ?? "{}") as Record<string, unknown>;
+      return Object.fromEntries((typeof keys === "string" ? [keys] : keys).filter(name => name in saved).map(name => [name, saved[name]]));
+    },
+    async set(values: Record<string, unknown>) {
+      const saved = JSON.parse(localStorage.getItem(key) ?? "{}") as Record<string, unknown>;
+      Object.assign(saved, values); localStorage.setItem(key, JSON.stringify(saved));
+    },
+    async remove(name: string) {
+      const saved = JSON.parse(localStorage.getItem(key) ?? "{}") as Record<string, unknown>;
+      delete saved[name]; localStorage.setItem(key, JSON.stringify(saved));
+    },
+    async setAccessLevel() {},
+  };
+}
 Object.defineProperty(globalThis, "chrome", { configurable: true, value: {
   runtime: { id: "page2models-offline-ui-fixture", async sendMessage() { throw new Error("Offline page bridge must be aliased"); } },
   permissions: {
     async request() { fixture.externalPermission = true; return true; },
     async contains() { return fixture.externalPermission; },
   },
-  storage: { local: {
-    async get(keys: string | string[]) {
-      const saved = JSON.parse(sessionStorage.getItem(storageKey) ?? "{}") as Record<string, unknown>;
-      return Object.fromEntries((typeof keys === "string" ? [keys] : keys).filter(key => key in saved).map(key => [key, saved[key]]));
-    },
-    async set(values: Record<string, unknown>) {
-      const saved = JSON.parse(sessionStorage.getItem(storageKey) ?? "{}") as Record<string, unknown>;
-      for (const [key, value] of Object.entries(values)) {
-        if (!["activeSessionId", "externalReadingEnabled", "page2models.connectionRevisions", "defaultConnectionId", "defaultSubscriptionModel"].includes(key)) throw new Error("fixture_unexpected_storage_field");
-        saved[key] = value;
-      }
-      sessionStorage.setItem(storageKey, JSON.stringify(saved));
-    },
-    async setAccessLevel() {},
-  } },
+  storage: { local: fixtureArea("local"), session: fixtureArea("session") },
 } });
 
 /** Encode synthetic events in the same SSE framing consumed by provider adapters. */

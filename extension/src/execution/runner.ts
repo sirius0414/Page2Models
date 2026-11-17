@@ -18,6 +18,7 @@ function failureCategory(error: unknown): string {
   if (error instanceof ExecutionError && EXECUTION_FAILURE_CODES.includes(error.code as typeof EXECUTION_FAILURE_CODES[number])) return error.code;
   if (!(error instanceof ProtocolError) && !(error instanceof TokenSessionError)) return "execution_failed";
   const code = error.code;
+  if (["credential_storage_failed", "credential_restore_invalid", "credential_rotation_interrupted"].includes(code)) return code;
   if (["sign_in_required", "invalid_grant", "invalid_refresh_token", "token_expired", "refresh_token_expired", "refresh_token_invalidated", "refresh_token_reused", "id_token_invalid", "invalid_token_response", "session_changed", "subscription_sharing_invalid_user"].includes(code) || (error instanceof ProtocolError && error.status === 401)) return "auth_required";
   if (code === "subscription_sharing_usage_limit_exceeded" || (error instanceof ProtocolError && error.status === 429)) return "usage_limited";
   if (["refresh_network_error", "refresh_unavailable", "refresh_rate_limited", "refresh_not_due", "session_busy", "responses_network_or_timeout", "subscription_sharing_usage_unavailable", "subscription_sharing_user_unavailable"].includes(code) || (error instanceof ProtocolError && error.status !== undefined && error.status >= 500)) return "provider_unavailable";

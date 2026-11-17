@@ -1,6 +1,7 @@
-/** Stores non-secret provider revisions separately from ephemeral API credentials. */
+/** Stores non-secret provider revisions separately from privately retained API credentials. */
 
 import { ProtocolError } from "../auth/protocol";
+import { credentialVault, type CredentialVault } from "../auth/credential-vault";
 
 /** Wire formats supported by configurable API connections. */
 export type ApiProtocol = "responses" | "chat-completions";
@@ -112,6 +113,23 @@ export class ConnectionStore {
 /** Keys are deliberately absent from every serializable configuration record. */
 export class ExtensionCredentialStore {
   #values = new Map<string, string>();
+  constructor(private readonly vault?: CredentialVault) {}
+  restore(): void {
+    this.clear();
+    for (const [id, value] of this.vault?.entries() ?? []) {
+      if (id.startsWith("api:") && typeof value === "string") this.set(id.slice(4), value);
+    }
+  }
+  /** Publish credentials to the UI only after the selected storage has accepted them. */
+  async save(id: string, key: string): Promise<void> {
+    const validation = new ExtensionCredentialStore(); validation.set(id, key);
+    if (this.vault) await this.vault.set(`api:${id}`, validation.get(id));
+    this.set(id, key);
+  }
+  async remove(id: string): Promise<void> {
+    if (this.vault) await this.vault.remove(`api:${id}`);
+    this.delete(id);
+  }
   /** Keep keys in private memory after checking size, nonblank text, and CR/LF. */
   set(id: string, key: string): void {
     if (!string(id) || !string(key, 16_384) || /[\r\n]/.test(key)) throw new ProtocolError("invalid_api_key");
@@ -122,5 +140,5 @@ export class ExtensionCredentialStore {
   delete(id: string): void { this.#values.delete(id); }
   clear(): void { this.#values.clear(); }
 }
-// Shared only within the current extension page lifetime; reloads require credentials again.
-export const credentials = new ExtensionCredentialStore();
+// The execution owner restores these local copies from the private browser credential vault.
+export const credentials = new ExtensionCredentialStore(credentialVault);

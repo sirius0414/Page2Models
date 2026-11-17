@@ -1,4 +1,4 @@
-/** Owns in-memory credentials, single-flight rotation, cooldowns, and best-effort remote revocation. */
+/** Owns validated credentials, recoverable rotation state, cooldowns, and remote revocation. */
 
 import { AUTH_ORIGIN, RESOURCE, TOKEN } from "./protocol.js";
 import type { OAuthIdentity, OAuthTokenResponse } from "./protocol.js";
@@ -11,7 +11,8 @@ export type TokenErrorCode =
   | "refresh_rate_limited" | "refresh_rejected" | "invalid_revocation_endpoint"
   | "revocation_unconfirmed" | "invalid_grant" | "invalid_refresh_token"
   | "token_expired" | "refresh_token_expired" | "refresh_token_invalidated"
-  | "refresh_token_reused" | "invalid_client" | "refresh_timing_invalid";
+  | "refresh_token_reused" | "invalid_client" | "refresh_timing_invalid"
+  | "credential_storage_failed" | "credential_restore_invalid" | "credential_rotation_interrupted";
 
 /** Safe failure code plus an optional Unix-millisecond retry deadline. */
 export class TokenSessionError extends Error {
@@ -30,7 +31,7 @@ export interface TokenStatus {
   subject?: string;
 }
 
-/** Runtime dependencies and timing policy; tokens are never persisted by this module. */
+/** Runtime dependencies and timing policy; the injected vault owns credential retention. */
 export interface TokenSessionOptions {
   fetch?: typeof globalThis.fetch;
   now?: () => number;
@@ -39,6 +40,24 @@ export interface TokenSessionOptions {
   /** Verify signature, issuer, audience and subject. A refresh may omit nonce;
    * if present it must equal identity.nonce (OIDC Core 12.2). */
   verifyRefreshedIdToken?: (jwt: string, identity: Readonly<OAuthIdentity>) => Promise<unknown>;
+  storage?: TokenSessionStorage;
+}
+
+export interface TokenSessionStorage {
+  load(): Promise<unknown>;
+  save(value: SavedTokenSession): Promise<void>;
+  clear(): Promise<void>;
+}
+/** Secret-bearing schema: only the private credential vault may store this value. */
+export interface SavedTokenSession {
+  version: 1;
+  phase: "ready" | "refreshing" | "revoking";
+  credentials: Credentials;
+  refreshCount: number;
+  failures: number;
+  cooldownUntil: number;
+  blocked: boolean;
+  lastError?: TokenErrorCode;
 }
 
 /** Private validated token set with absolute Unix-millisecond scheduling timestamps. */
@@ -92,14 +111,15 @@ function terminalCode(body: unknown): TokenErrorCode | undefined {
 }
 
 /**
- * One instance per extension execution owner. No persistence, background timer,
- * model request, or inference retry is performed by this class.
+ * One instance per extension execution owner. Recovery writes use the injected
+ * store; background timers, model requests, and inference retries live elsewhere.
  */
 export class TokenSession {
   #credentials?: Credentials;
   #fetch: typeof globalThis.fetch;
   #now: () => number;
   #verify?: TokenSessionOptions["verifyRefreshedIdToken"];
+  #storage?: TokenSessionStorage;
   #skew: number;
   #timeout: number;
   // Every clear or installation invalidates async work belonging to the previous identity.
@@ -118,6 +138,7 @@ export class TokenSession {
     this.#fetch = options.fetch ?? globalThis.fetch.bind(globalThis);
     this.#now = options.now ?? Date.now;
     this.#verify = options.verifyRefreshedIdToken;
+    this.#storage = options.storage;
     this.#skew = options.refreshSkewMs ?? 60_000;
     this.#timeout = options.requestTimeoutMs ?? 25_000;
     if (!Number.isFinite(this.#skew) || this.#skew < 0 || !Number.isFinite(this.#timeout) || this.#timeout <= 0) {
@@ -135,6 +156,61 @@ export class TokenSession {
     const credentials = this.#parse(tokens, { ...identity });
     this.clear();
     this.#credentials = credentials;
+  }
+
+  /** Initial authorization is not ready for use until its recovery state is saved. */
+  async save(): Promise<void> { await this.#persist("ready"); }
+
+  /** Restore absolute deadlines, never feed saved expires_in back through install(). */
+  async restore(): Promise<boolean> {
+    if (!this.#storage) return false;
+    this.clear();
+    const generation = this.#generation;
+    let raw: unknown;
+    try { raw = await this.#storage.load(); }
+    catch (error) { throw error instanceof TokenSessionError ? error : new TokenSessionError("credential_storage_failed"); }
+    this.#assertGeneration(generation);
+    if (raw === undefined || raw === null) return false;
+    const value = record(raw), saved = record(value?.credentials), identity = record(saved?.identity);
+    const text = (input: unknown): input is string => typeof input === "string" && input.length > 0 && input.length <= 65_536 && !/[\r\n]/.test(input);
+    const natural = (input: unknown): input is number => Number.isSafeInteger(input) && Number(input) >= 0;
+    if (value?.version !== 1 || !["ready", "refreshing", "revoking"].includes(String(value.phase)) || !saved || !identity ||
+        ![saved.accessToken, saved.refreshToken, identity.clientId, identity.subject, identity.nonce].every(text) || identity.clientId === "dynamic_agent_client" ||
+        typeof saved.scope !== "string" || !REQUIRED_SCOPES.every(scope => (saved.scope as string).split(/\s+/).includes(scope)) ||
+        ![saved.expiresAt, saved.refreshAt, saved.earliestRefreshAt, value.refreshCount, value.failures, value.cooldownUntil].every(natural) ||
+        Number(saved.refreshAt) > Number(saved.expiresAt) || typeof value.blocked !== "boolean") {
+      await this.#erase(); throw new TokenSessionError("credential_restore_invalid");
+    }
+    // An interrupted exchange may have consumed its rotating refresh token remotely.
+    if (value.phase !== "ready") { await this.#erase(); throw new TokenSessionError("credential_rotation_interrupted"); }
+    this.clear();
+    this.#credentials = {
+      accessToken: saved.accessToken as string, refreshToken: saved.refreshToken as string,
+      identity: { clientId: identity.clientId as string, subject: identity.subject as string, nonce: identity.nonce as string },
+      scope: saved.scope, expiresAt: Number(saved.expiresAt), refreshAt: Number(saved.refreshAt), earliestRefreshAt: Number(saved.earliestRefreshAt),
+    };
+    this.#refreshCount = Number(value.refreshCount); this.#failures = Number(value.failures);
+    this.#cooldownUntil = Number(value.cooldownUntil); this.#blocked = value.blocked;
+    // Persisted strings do not get to introduce arbitrary diagnostics or error messages.
+    this.#lastError = this.#blocked ? "refresh_rejected" : this.#cooldownUntil > this.#now() ? "refresh_unavailable" : undefined;
+    return true;
+  }
+
+  async forget(): Promise<void> { this.clear(); await this.#erase(); }
+
+  async #erase(): Promise<void> {
+    try { await this.#storage?.clear(); } catch { throw new TokenSessionError("credential_storage_failed"); }
+  }
+
+  async #persist(phase: SavedTokenSession["phase"]): Promise<void> {
+    if (!this.#storage || !this.#credentials) return;
+    const credentials = this.#credentials;
+    try {
+      await this.#storage.save({ version: 1, phase: this.#revoking ? "revoking" : phase,
+        credentials: { ...credentials, identity: { ...credentials.identity } }, refreshCount: this.#refreshCount,
+        failures: this.#failures, cooldownUntil: this.#cooldownUntil, blocked: this.#blocked,
+        ...(this.#lastError ? { lastError: this.#lastError } : {}) });
+    } catch { throw new TokenSessionError("credential_storage_failed"); }
   }
 
   /** Derive current lifecycle state without refreshing or returning credential material. */
@@ -182,7 +258,16 @@ export class TokenSession {
       const next = this.#nextRefreshAt(credentials);
       if (this.#now() < next) throw new TokenSessionError("refresh_not_due", next);
       const generation = this.#generation;
-      const promise = this.#doRefresh(credentials, generation).finally(() => {
+      const promise = this.#doRefresh(credentials, generation).catch(async error => {
+        if (this.#storage && this.#generation === generation) {
+          if (error instanceof TokenSessionError && error.code === "credential_storage_failed") {
+            this.#blocked = true; this.#lastError = error.code;
+          } else if (this.#credentials && !(error instanceof TokenSessionError && error.code === "refresh_network_error")) {
+            await this.#persist("ready");
+          }
+        }
+        throw error;
+      }).finally(() => {
         if (this.#refreshPromise === promise) this.#refreshPromise = undefined;
       });
       this.#refreshPromise = promise;
@@ -207,6 +292,8 @@ export class TokenSession {
         this.#assertGeneration(generation);
         const credentials = this.#credentials;
         if (!credentials) return { remoteRevoked: false, error: "revocation_unconfirmed" as const };
+        // Forget before remote I/O: closing the page during logout cannot restore this session.
+        if (this.#storage) await this.#erase().catch(() => {});
         const { response } = await this.#request(endpoint.href, new URLSearchParams({
           token: credentials.refreshToken, token_type_hint: "refresh_token", client_id: credentials.identity.clientId,
         }));
@@ -217,11 +304,11 @@ export class TokenSession {
         return { remoteRevoked: false, error: error instanceof TokenSessionError && error.code === "session_changed"
           ? "session_changed" as const : "revocation_unconfirmed" as const };
       } finally {
-        if (this.#generation === generation) this.clear();
+        if (this.#generation === generation) { this.clear(); if (this.#storage) await this.#erase(); }
       }
     })();
     this.#revokePromise = promise;
-    void promise.finally(() => { if (this.#revokePromise === promise) this.#revokePromise = undefined; });
+    void promise.finally(() => { if (this.#revokePromise === promise) this.#revokePromise = undefined; }).catch(() => {});
     return promise;
   }
 
@@ -318,6 +405,7 @@ export class TokenSession {
 
   /** Install a verified replacement atomically, provided the originating session still owns it. */
   async #doRefresh(credentials: Credentials, generation: number): Promise<TokenStatus> {
+    if (this.#storage) { await this.#persist("refreshing"); this.#assertGeneration(generation); }
     let response: Response;
     let body: unknown;
     try {
@@ -334,6 +422,7 @@ export class TokenSession {
       const terminal = terminalCode(body);
       if (terminal) {
         this.clear(); this.#lastError = terminal;
+        if (this.#storage) await this.#erase();
         throw new TokenSessionError(terminal);
       }
       if (response.status === 429) this.#temporary("refresh_rate_limited", response, body);
@@ -361,6 +450,7 @@ export class TokenSession {
       // A successful HTTP exchange may already have consumed the rotating token.
       // Never retain/retry the old token after an invalid replacement response.
       this.clear(); this.#lastError = code;
+      if (this.#storage) await this.#erase();
       throw new TokenSessionError(code);
     }
     this.#assertGeneration(generation);
@@ -369,6 +459,7 @@ export class TokenSession {
     this.#failures = 0;
     this.#cooldownUntil = 0;
     this.#lastError = undefined;
+    if (this.#storage) { await this.#persist("ready"); this.#assertGeneration(generation); }
     return { ...this.status(), state: this.#revoking ? "revoking" : "ready" };
   }
 }

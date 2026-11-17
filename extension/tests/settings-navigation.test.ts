@@ -5,6 +5,9 @@ import React, { act } from "react";
 import { parseHTML } from "linkedom";
 import { createConnectionRevision, credentials, type ConnectionRevision } from "../src/providers/connections";
 import { settingsForError } from "../src/ui/settings-navigation";
+import { credentialVault } from "../src/auth/credential-vault";
+import { CredentialSettings } from "../src/ui/credential-settings";
+import { MemoryCredentialStorage } from "./fixtures/credential-storage";
 
 // A small DOM harness exercises the real components and their public callbacks.
 // Requests and Chrome permissions/storage are isolated; no service is contacted.
@@ -24,6 +27,7 @@ let permissionRequests: chrome.permissions.Permissions[];
 let storageWrites: number;
 let root: ReturnType<typeof createRoot>;
 const container = document.getElementById("root")!;
+const sessionStorage = new MemoryCredentialStorage();
 Object.defineProperty(globalThis, "chrome", { configurable: true, value: {
   permissions: {
     async request(request: chrome.permissions.Permissions) { permissionRequests.push(request); return allowPermission; },
@@ -32,17 +36,21 @@ Object.defineProperty(globalThis, "chrome", { configurable: true, value: {
   storage: { local: {
     async get() { return structuredClone(saved); },
     async set(value: Record<string, unknown>) { saved = { ...saved, ...structuredClone(value) }; storageWrites++; },
-  } },
+    async remove(key: string) { delete saved[key]; },
+    async setAccessLevel() {},
+  }, session: sessionStorage },
 } });
 globalThis.fetch = async () => { throw new Error("Network is forbidden in settings UI tests"); };
 
 // Isolate persistent configuration, permission observations, and memory-only keys for every scenario.
-beforeEach(() => {
+beforeEach(async () => {
+  await credentialVault.flush().catch(() => {}); credentialVault.dispose(); sessionStorage.values = {}; sessionStorage.failWrites = false;
   saved = {}; allowPermission = true; permissionRequests = []; storageWrites = 0;
+  await credentialVault.open(); storageWrites = 0;
   credentials.clear();
   root = createRoot(container);
 });
-afterEach(async () => { await act(async () => root.unmount()); credentials.clear(); });
+afterEach(async () => { await act(async () => root.unmount()); credentials.clear(); await credentialVault.flush().catch(() => {}); credentialVault.dispose(); });
 
 /** Hidden parent panels must exclude controls from user-facing queries. */
 function visible(element: Element): boolean { return !element.closest("[hidden]"); }
@@ -281,4 +289,44 @@ test("search configuration is independent, requires permission and clears its ke
   assert.deepEqual(changes, [true, false]);
   assert.deepEqual(permissionRequests.map(request => request.origins), [["https://*/*"], ["https://*/*"]]);
   assert.doesNotMatch(JSON.stringify(saved), /synthetic-search-key/);
+});
+
+test("remember-device control migrates current credentials and removing an API key survives restoration", async () => {
+  const original = connection(); await connectionStore.save(original);
+  await credentials.save(original.id, "synthetic-retained-key");
+  function Manager() {
+    const [rememberDevice, setRemember] = React.useState(false);
+    return React.createElement(React.Fragment, null,
+      React.createElement(CredentialSettings, { rememberDevice, busy: false, onChange: async value => {
+        await credentialVault.setRememberDevice(value); setRemember(value);
+      } }),
+      React.createElement(ConnectionsSettings, { ...props([original]), focusConnection: { id: original.id, request: 1 } }));
+  }
+  await act(async () => root.render(React.createElement(Manager)));
+  assert.equal(JSON.stringify(saved).includes("synthetic-retained-key"), false);
+  await setChecked("记住这台设备", true);
+  assert.equal(credentialVault.rememberDevice, true);
+  assert.equal(JSON.stringify(saved).includes("synthetic-retained-key"), true);
+  await setChecked("记住这台设备", false);
+  assert.equal(JSON.stringify(saved).includes("synthetic-retained-key"), false);
+  assert.equal(credentials.has(original.id), true);
+  await click("清除此连接密钥");
+  credentials.clear(); await credentialVault.open(); credentials.restore();
+  assert.equal(credentials.has(original.id), false);
+  assert.equal((await connectionStore.list())[0]!.id, original.id);
+});
+
+test("credential storage failure leaves the connection key form available and does not claim success", async () => {
+  const original = connection(); await connectionStore.save(original);
+  const notices: string[] = [];
+  await act(async () => root.render(React.createElement(ConnectionsSettings, {
+    ...props([original]), focusConnection: { id: original.id, request: 1 }, onNotice: text => notices.push(text),
+  })));
+  await fill("#restore-api-key", "synthetic-unsaved-key");
+  sessionStorage.failWrites = true;
+  await click("保存密钥并恢复权限");
+  assert.equal(credentials.has(original.id), false);
+  assert.equal(notices.length, 0);
+  assert.equal(container.querySelector<HTMLInputElement>("#restore-api-key")?.value, "synthetic-unsaved-key");
+  assert.match(container.textContent ?? "", /失败/);
 });

@@ -1,4 +1,4 @@
-/** Connection and search settings separate durable configuration from document-local credentials. */
+/** Connection and search settings separate durable configuration from privately stored credentials. */
 import React, { useEffect, useRef, useState } from "react";
 import { ConnectionStore, ExtensionCredentialStore, createConnectionRevision, connectionEndpoint, credentials, normalizeBaseUrl, type ConnectionRevision } from "../providers/connections";
 
@@ -90,7 +90,7 @@ export function ConnectionsSettings({ connections, selected, busy, onSelect, onS
     }
     navigate({ type: "form" });
   }
-  /** Validate, obtain host access, persist configuration, and retain the key only in memory. */
+  /** Validate, obtain host access, persist configuration, and save the key using the selected retention policy. */
   function saveConnection(event: React.FormEvent) {
     event.preventDefault();
     if (disabled) return;
@@ -114,7 +114,7 @@ export function ConnectionsSettings({ connections, selected, busy, onSelect, onS
       if (!granted) { setError("未授予 API 地址访问权限，连接尚未保存。"); return; }
       // Persist the non-secret revision first; its new ID leaves historical bindings intact.
       await connectionStore.save(revision);
-      credentials.set(revision.id, key.trim());
+      await credentials.save(revision.id, key.trim());
       await onSaved(revision);
       if (makeDefault) onSelect(revision.id);
       setLabel(""); setBaseUrl(""); setModelId(""); setKey(""); setToolsEnabled(false); setFormSource(undefined); setProtocol("responses");
@@ -135,8 +135,8 @@ export function ConnectionsSettings({ connections, selected, busy, onSelect, onS
     setSaving(true);
     void permission.then(async granted => {
       if (!granted) { setError("未授予原 API 地址访问权限，连接仍需恢复。"); return; }
-      credentials.set(current.id, restoreKey.trim()); setRestoreKey(""); await onSaved();
-      onNotice("本次密钥与访问权限已更新，尚未验证服务可用性。会话绑定保持不变。");
+      await credentials.save(current.id, restoreKey.trim()); setRestoreKey(""); await onSaved();
+      onNotice("密钥与访问权限已更新，尚未验证服务可用性。会话绑定保持不变。");
     }).catch(() => setError("密钥恢复或授权失败，请检查浏览器权限后重试。"))
       .finally(() => setSaving(false));
   }
@@ -192,12 +192,17 @@ export function ConnectionsSettings({ connections, selected, busy, onSelect, onS
         <div className="connection-detail-flags">{flags(current.id)}</div>
         <dl className="connection-facts"><div><dt>协议</dt><dd>{protocolLabel(current.protocol)}</dd></div><div><dt>模型</dt><dd>{current.modelId}</dd></div><div><dt>API 根地址</dt><dd>{current.baseUrl}</dd></div><div><dt>工具能力</dt><dd>{current.toolsEnabled ? "已声明支持工具调用" : "仅 Fast"}</dd></div></dl>
         {!current.deleted ? <form className="settings-card connection-credential-form" onSubmit={restoreCredentials}>
-          <h3>{credentials.has(current.id) ? "更新本次密钥" : "恢复连接密钥"}</h3>
+          <h3>{credentials.has(current.id) ? "更新密钥" : "恢复连接密钥"}</h3>
           <label htmlFor="restore-api-key">API Key</label><input id="restore-api-key" type="password" autoComplete="off" value={restoreKey} onChange={event => setRestoreKey(event.target.value)} disabled={disabled} aria-describedby="restore-key-hint" />
-          <p className="hint" id="restore-key-hint">仅在当前页面内存中使用，关闭或重载后需重新填写。</p>
+          <p className="hint" id="restore-key-hint">关闭侧栏后保留。保存期限由「连接与模型 → 记住这台设备」控制。</p>
           {error && <p className="connection-local-error" role="alert">{error}</p>}
           <button className="compact-button" type="submit" disabled={disabled || !restoreKey.trim()}>{saving ? "正在保存…" : "保存密钥并恢复权限"}</button>
         </form> : <p className="connection-local-error">此连接已删除。已有对话保留原绑定，其他连接无法替代它。</p>}
+        {credentials.has(current.id) && <button className="text-button" disabled={disabled} onClick={() => {
+          setSaving(true); setError("");
+          void credentials.remove(current.id).then(async () => { await onSaved(); onNotice("已清除此连接保存的密钥，配置和历史仍保留。"); })
+            .catch(() => setError("密钥清除失败，请检查浏览器存储后重试。")).finally(() => setSaving(false));
+        }}>清除此连接密钥</button>}
         <div className="connection-detail-actions">{defaultAction(current.id, !!current.deleted)}<button className="compact-button" disabled={disabled} onClick={() => openForm(current)}>修改并另存连接</button></div>
         <p className="hint">修改配置将另存为新连接，原连接与已有对话保留。工具调用仍需配置搜索与读取，实际能力以执行结果为准。</p>
       </> : <><h2 ref={titleRef} tabIndex={-1} className="connection-page-title">连接配置缺失</h2><p className="hint">原连接配置不在本机记录中。新连接可用于新对话，不会改写已有对话的绑定。</p></>)}
@@ -212,7 +217,7 @@ export function ConnectionsSettings({ connections, selected, busy, onSelect, onS
         <label htmlFor="api-model">模型 ID</label><input id="api-model" value={modelId} onChange={event => setModelId(event.target.value)} placeholder="填写服务提供的模型 ID" disabled={disabled} maxLength={200} aria-invalid={!!fieldErrors.modelId} aria-describedby={fieldErrors.modelId ? "api-model-error" : undefined} />
         {fieldErrors.modelId && <p id="api-model-error" className="connection-field-error">{fieldErrors.modelId}</p>}
         <label htmlFor="api-key">API Key</label><input id="api-key" type="password" autoComplete="off" value={key} onChange={event => setKey(event.target.value)} disabled={disabled} aria-invalid={!!fieldErrors.key} aria-describedby={fieldErrors.key ? "api-key-error" : "api-key-hint"} />
-        {fieldErrors.key ? <p id="api-key-error" className="connection-field-error">{fieldErrors.key}</p> : <p id="api-key-hint" className="hint">密钥仅在当前页面内存中使用，关闭或重载后需恢复。</p>}
+        {fieldErrors.key ? <p id="api-key-error" className="connection-field-error">{fieldErrors.key}</p> : <p id="api-key-hint" className="hint">关闭侧栏后保留；可在连接设置中选择「记住这台设备」。</p>}
         <details className="connection-advanced"><summary>工具能力与请求地址</summary><label className="check-label"><input type="checkbox" checked={toolsEnabled} onChange={event => setToolsEnabled(event.target.checked)} disabled={disabled} />此服务与模型支持工具调用</label><p className="hint">开启后可使用 Think；还需在「搜索与工具」配置搜索和公开资料读取。</p><p className="hint endpoint-preview">最终请求：{baseUrl.trim().replace(/\/+$/, "") || "API 根地址"}/{protocol === "responses" ? "responses" : "chat/completions"}</p></details>
         <label className="check-label connection-default-check"><input type="checkbox" checked={makeDefault} onChange={event => setMakeDefault(event.target.checked)} disabled={disabled} />设为新对话默认连接</label>
         {Object.keys(fieldErrors).length > 0 && <p className="connection-local-error" role="alert">请修正上方标出的连接信息。</p>}
@@ -246,7 +251,7 @@ export function SearchSettings({ busy, onNotice, externalEnabled, onExternalChan
     setSaving(true);
     void permission.then(async granted => {
       if (!granted) { setError("未授予外部资料访问权限，Think 仍不可用。"); return; }
-      if (searchKey.trim()) credentials.set(SEARCH_CREDENTIAL_ID, searchKey.trim());
+      if (searchKey.trim()) await credentials.save(SEARCH_CREDENTIAL_ID, searchKey.trim());
       await onExternalChange(true);
       setSearchKey(""); onNotice("已配置搜索与公开资料读取，每次使用时会重新检查浏览器权限。");
     }).catch(() => setError("外部读取配置失败，请检查浏览器权限与存储。"))
@@ -255,7 +260,7 @@ export function SearchSettings({ busy, onNotice, externalEnabled, onExternalChan
   /** Disable external tools and erase the search key after the preference write succeeds. */
   async function disableSearch() {
     setSaving(true); setError("");
-    try { await onExternalChange(false); credentials.delete(SEARCH_CREDENTIAL_ID); setSearchKey(""); onNotice("已停用外部工具并清除本次搜索密钥。"); }
+    try { await onExternalChange(false); await credentials.remove(SEARCH_CREDENTIAL_ID); setSearchKey(""); onNotice("已停用外部工具并清除保存的搜索密钥。"); }
     catch { setError("停用状态保存失败，请重试。"); }
     finally { setSaving(false); }
   }
@@ -268,8 +273,8 @@ export function SearchSettings({ busy, onNotice, externalEnabled, onExternalChan
     <form className="settings-card search-service-form" onSubmit={enableSearch}>
       <div className="section-heading"><h2>Brave Search</h2><span className="connection-kind">搜索服务</span></div>
       <p className="hint">使用你自己的搜索密钥，费用独立于模型订阅或 API 费用。</p>
-      <label htmlFor="search-key">{hasSearchKey ? "替换本次 API Key（可留空）" : "Brave Search API Key"}</label><input id="search-key" type="password" autoComplete="off" value={searchKey} onChange={event => setSearchKey(event.target.value)} disabled={disabled} aria-describedby="search-key-hint" />
-      <p className="hint" id="search-key-hint">仅在当前页面内存中使用，关闭或重载后需重新填写。</p>
+      <label htmlFor="search-key">{hasSearchKey ? "替换 API Key（可留空）" : "Brave Search API Key"}</label><input id="search-key" type="password" autoComplete="off" value={searchKey} onChange={event => setSearchKey(event.target.value)} disabled={disabled} aria-describedby="search-key-hint" />
+      <p className="hint" id="search-key-hint">关闭侧栏后保留。保存期限由「连接与模型 → 记住这台设备」控制。</p>
       {error && <p className="connection-local-error" role="alert">{error}</p>}
       <div className="connection-form-actions"><button className="compact-button primary" type="submit" disabled={disabled}>{saving ? "正在保存…" : configured ? "更新配置与访问权限" : "启用搜索与公开资料读取"}</button>{(externalEnabled || hasSearchKey) && <button className="text-button" type="button" disabled={disabled} onClick={() => void disableSearch()}>停用并清除搜索密钥</button>}</div>
       <p className="hint">搜索查询发送至 Brave，读取的资料发送至当前对话的模型；公开资料读取不携带网页登录信息。网页文档授权在「网页权限」单独管理。</p>
