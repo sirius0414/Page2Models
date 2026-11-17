@@ -1,3 +1,4 @@
+/** Verify bounded DOM extraction, literal selections, and exact source relocation. */
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -8,6 +9,7 @@ import { pageDocumentAction, type CapturedDocument, type PageDocumentAction, typ
 
 const url = "https://docs.example.test/guide";
 const scope = { kind: "selection" as const, complete: true, description: "saved selection" };
+/** Supply only the browser primitives used by the serialized injection and inspect its effects. */
 function dom(body: string) {
   const { document } = parseHTML(`<html><head><title>Guide v2</title></head><body>${body}</body></html>`);
   Object.defineProperties(document, { contentType: { value: "text/html", configurable: true }, readyState: { value: "complete", configurable: true } });
@@ -45,10 +47,12 @@ function dom(body: string) {
   Object.assign(globalThis, { document, location: globals.location, getComputedStyle: globals.getComputedStyle, getSelection: globals.getSelection, Highlight: globals.Highlight, CSS: globals.CSS, MutationObserver: globals.MutationObserver });
   return { document, globals, highlights, observers, scrolled: () => scrolled };
 }
+/** Narrow successful capture results while surfacing unexpected error details in assertions. */
 function capture(result: PageDocumentResult): CapturedDocument {
   assert.ok(result.ok && "text" in result, JSON.stringify(result));
   return result as CapturedDocument;
 }
+/** Model a precise Range so whitespace preservation is checked independently of menu hints. */
 function selectSingleNode(fixture: ReturnType<typeof dom>, selector: string, start = 0, end?: number) {
   const node = fixture.document.querySelector(selector)!.firstChild as unknown as Text;
   const finish = end ?? node.length;
@@ -141,6 +145,7 @@ test("changed page snapshot falls back without highlighting, while unchanged sna
   assert.equal(fixture.highlights.size, 0);
 });
 
+// Execute the built function in a separate VM to detect accidental module-closure dependencies.
 test("production bundled injection works after serialization with no module closure", async () => {
   const fixture = dom("<main><h1>Standalone</h1><pre>  code();</pre></main>");
   const bundled = await build({ entryPoints: ["extension/src/pages/extract.ts"], bundle: true, format: "iife", globalName: "Extractor", target: "chrome120", write: false });
@@ -151,6 +156,7 @@ test("production bundled injection works after serialization with no module clos
   assert.ok(value.text.includes("  code();"));
 });
 
+// Hashing is an asynchronous boundary where navigation or page edits can invalidate a snapshot.
 test("capture rechecks document URL and body after asynchronous hashing", async () => {
   const originalDigest = crypto.subtle.digest.bind(crypto.subtle);
   try {
@@ -225,6 +231,7 @@ test("context-menu whitespace hint accepts the same code Range without changing 
   assert.deepEqual(await pageDocumentAction({ action: "capture", mode: "selection", expectedUrl: url, expectedSelection: "if (fd == -1) { return +1; }" }), { ok: false, error: "selection_changed" });
 });
 
+// Equal quote text is insufficient when the selected DOM boundaries change during hashing.
 test("a same-text Range change during hashing is rejected instead of using the event hint to guess", async () => {
   const fixture = dom("<main><pre id='first'>  same code</pre><pre id='second'>  same code</pre></main>");
   selectSingleNode(fixture, "#first");

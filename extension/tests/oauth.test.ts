@@ -1,3 +1,5 @@
+/** Exercises OAuth trust boundaries, browser lifecycle races, and bounded streaming with local fixtures. */
+
 import test from "node:test";
 import assert from "node:assert/strict";
 import { OAuthClient, type AuthBrowser } from "../src/auth/oauth";
@@ -9,20 +11,24 @@ import {
 
 const metadata = { issuer: AUTH_ORIGIN, authorization_endpoint: AUTHORIZE, token_endpoint: TOKEN,
   jwks_uri: `${AUTH_ORIGIN}/jwks`, revocation_endpoint: `${AUTH_ORIGIN}/revoke` };
+// Sign fixture tokens with real Web Crypto keys so claim tests still exercise signature verification.
 const keyPromise = crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048,
   publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"]);
 const encode = (value: unknown) => base64url(new TextEncoder().encode(JSON.stringify(value)));
+/** Produce a valid RS256 token whose claims can be selectively corrupted by a test. */
 async function signed(claims: Record<string, unknown>) {
   const keys = await keyPromise;
   const content = `${encode({ alg: "RS256", kid: "fixture-key" })}.${encode(claims)}`;
   const bytes = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", keys.privateKey, new TextEncoder().encode(content));
   return `${content}.${base64url(new Uint8Array(bytes))}`;
 }
+/** Expose the matching public key through the same JWKS shape used by discovery. */
 async function jwks(): Promise<Jwks> {
   return { keys: [{ ...await crypto.subtle.exportKey("jwk", (await keyPromise).publicKey), kid: "fixture-key" }] };
 }
 const claims = { iss: AUTH_ORIGIN, aud: "issued-client", sub: "subject", nonce: "nonce", iat: 900, exp: 2000 };
 function json(value: unknown, status = 200) { return new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } }); }
+/** Split encoded bytes at arbitrary boundaries and optionally leave the stream open after completion. */
 function stream(text: string, close = true, width = 5) {
   const bytes = new TextEncoder().encode(text);
   let cancelled = false;
@@ -34,6 +40,7 @@ function stream(text: string, close = true, width = 5) {
     cancel() { cancelled = true; },
   }), cancelled: () => cancelled };
 }
+/** Yield bounded event-loop turns while waiting for the fake browser to reach a specific stage. */
 async function until(condition: () => boolean) {
   for (let i = 0; i < 1000; i++) {
     if (condition()) return;
@@ -212,6 +219,7 @@ test("unclaimed-session cleanup has a hard deadline even if fetch ignores cancel
   assert.equal(signal?.aborted, true);
 });
 
+/** Capture storage writes, navigation, and request listeners without opening a real login window. */
 function browserFixture() {
   const values: Record<string, unknown> = {};
   const writes: Record<string, unknown>[] = [];
@@ -241,16 +249,19 @@ function browserFixture() {
       finally { inCallback = false; }
     } };
 }
+/** Enforce user ownership of the authorization tab after success, cancellation, or teardown. */
 function assertTabsRetained(b: ReturnType<typeof browserFixture>, navigationCount = 1) {
   assert.deepEqual(b.removed, [], "OAuth must never automatically close a browser tab");
   assert.equal(b.navigations.length, navigationCount, "only the initial authorization navigation is allowed");
 }
+/** Echo the actual attempt state and redirect so callback tests stay bound to the generated attempt. */
 function callbackUrl(authorization: string): string {
   const auth = new URL(authorization);
   const url = new URL(auth.searchParams.get("redirect_uri")!);
   url.search = new URLSearchParams({ state: auth.searchParams.get("state")!, code: "synthetic-code", client_id: "issued-client" }).toString();
   return url.href;
 }
+/** Bind the fixture ID token to the authorization request nonce while using synthetic credentials. */
 async function tokenResponse(authorization: string) {
   const auth = new URL(authorization);
   return { access_token: "synthetic-access", refresh_token: "synthetic-refresh", token_type: "Bearer", expires_in: 3600,
@@ -401,6 +412,7 @@ test("reauthorization reuses the saved client and refuses a different subject wi
   assertTabsRetained(b);
 });
 
+// Delayed fetch completion simulates a server minting tokens despite local cancellation.
 test("cancel or dispose during token exchange rejects immediately and revokes late minted credentials", async (t) => {
   for (const stop of ["cancel", "dispose"] as const) await t.test(stop, async () => {
   const b = browserFixture();
@@ -468,6 +480,7 @@ test("authorization timeout retains its tab and settles without browser page mut
   assertTabsRetained(b);
 });
 
+// Browser API teardown failures must not reopen an already consumed authorization callback.
 test("throwing listener removal cannot block success or duplicate a consumed exchange", async () => {
   const b = browserFixture();
   b.browser.webRequest.onBeforeRequest.removeListener = () => { throw new Error("Extension context invalidated"); };

@@ -6,6 +6,7 @@ import type { SelectionInbox, SourceLocationResult } from "../../src/pages/bridg
 export type { PageInfo } from "../../src/pages/policy";
 export type { SelectionInbox, SourceLocationResult } from "../../src/pages/bridge";
 
+/** Three synthetic pages provide public/private and multi-document UI scenarios. */
 type PageKey = "A" | "B" | "C";
 type SyntheticPage = { identity: DocumentIdentity; title: string; content: string; public: boolean; browserPermission: boolean; closed: boolean };
 type NavigateOptions = { public?: boolean; tabId?: number };
@@ -17,6 +18,7 @@ let pending: { identity: DocumentIdentity; text: string } | undefined;
 let inboxError: string | undefined;
 let active: PageKey = "A";
 let epoch = 1;
+/** Each synthetic navigation receives a new document identity and a monotonically growing epoch. */
 const newIdentity = (url: string, tabId: number): DocumentIdentity => ({
   url, tabId, frameId: 0, documentId: `synthetic-${crypto.randomUUID()}`, navigationEpoch: epoch++, documentKey: url,
 });
@@ -26,26 +28,31 @@ const pages: Record<PageKey, SyntheticPage> = {
   C: { identity: newIdentity("https://docs.fixture.test/c", 103), title: "合成文档 C · 类型", content: "SYNTHETIC_DOCUMENT_C\n\ntype Name = string;\nfunction describe(name: Name): string {\n    return name;\n}\n\nA type annotates an argument.", public: true, browserPermission: true, closed: false },
 };
 const emit = () => { for (const listener of listeners) listener(); };
+/** Reject stale identities even when a synthetic tab still exists. */
 function find(identity: DocumentIdentity): SyntheticPage {
   const page = Object.values(pages).find(item => item.identity.tabId === identity.tabId && !item.closed);
   if (!page || !sameDocument(page.identity, identity)) throw new ExecutionError("page_document_changed");
   return page;
 }
+/** Mirror the production distinction between product consent and browser permission. */
 function info(page: SyntheticPage): PageInfo {
   const origin = new URL(page.identity.url).origin;
   const grant = grants.get(page.identity.tabId);
   return { identity: structuredClone(page.identity), title: page.title, origin, browserPermission: page.browserPermission,
     permission: sites.has(origin) && page.browserPermission ? "site" : grant && sameDocument(grant, page.identity) ? "document" : page.public ? "public" : "required" };
 }
+/** Apply both permission layers before exposing synthetic page contents. */
 function readable(identity: DocumentIdentity): SyntheticPage {
   const page = find(identity); const value = info(page);
   if (value.permission === "required") throw new ExecutionError("page_permission_required");
   if (!value.browserPermission) throw new ExecutionError("page_permission_revoked");
   return page;
 }
+/** Record compact scenario evidence for browser automation without invoking the real bridge. */
 function event(type: string, page?: SyntheticPage, status?: string) {
   fixture.events.push({ type, ...(page ? { url: page.identity.url } : {}), ...(status ? { status } : {}) });
 }
+/** Build real material snapshots from synthetic content, including exact selection anchors. */
 async function capture(identity: DocumentIdentity, kind: "page" | "selection", selection?: string): Promise<MaterialSnapshot> {
   const page = readable(identity);
   if (fixture.nextCaptureError) {
@@ -62,22 +69,26 @@ async function capture(identity: DocumentIdentity, kind: "page" | "selection", s
     scope: { kind: kind === "selection" ? "selection" : "main", complete: true, description: kind === "selection" ? "合成页面中的选区" : "合成页面的可见主内容（离线 fixture）" },
     ...(kind === "selection" ? { anchor: { exact: text, prefix: page.content.slice(Math.max(0, start - 64), start), suffix: page.content.slice(start + text.length, start + text.length + 64), start, end: start + text.length } } : {}),
   });
+  // Snapshot hashing is asynchronous, so navigation or revoked consent must be checked again.
   readable(identity);
   fixture.captures.push({ kind, url: identity.url, documentId: identity.documentId, text });
   event("capture", page, kind);
   return snapshot;
 }
+/** Keep a captured selection available until the UI acknowledges its saved draft. */
 async function enqueue(identity: DocumentIdentity, text: string) {
   const material = await capture(identity, "selection", text);
   selections.push({ deliveryId: crypto.randomUUID(), material });
   emit();
 }
+/** Complete deferred consent only for the document that supplied the selection. */
 async function resolvePending(identity: DocumentIdentity) {
   if (!pending || !sameDocument(pending.identity, identity)) return;
   const value = pending; pending = undefined;
   await enqueue(identity, value.text);
 }
 
+/** Expose scenario controls and observations to the browser harness through a dedicated global. */
 const fixture = {
   evidence: "offline_synthetic_pages_not_real_extension_permissions_or_document_capture" as const,
   nextPermission: "allow" as "allow" | "deny",
@@ -90,6 +101,7 @@ const fixture = {
   get pages() { return structuredClone(pages); },
   get pendingSelection() { return pending ? { identity: structuredClone(pending.identity) } : null; },
   usePage(key: PageKey) { active = key; event("activate", pages[key]); emit(); },
+  /** Simulate navigation by clearing document consent and replacing the active page identity. */
   navigate(url: string, title: string, content: string, options: NavigateOptions = {}) {
     const page = pages[active];
     grants.delete(page.identity.tabId);
@@ -99,6 +111,7 @@ const fixture = {
     page.browserPermission = sites.has(new URL(url).origin); page.closed = false;
     event("navigate", page); emit();
   },
+  /** Model a user gesture that either queues a selection or waits for document consent. */
   async requestSelection(text: string, key: PageKey = active) {
     const page = pages[key]; if (page.closed) throw new ExecutionError("page_unavailable");
     // A synthetic gesture grants browser access, exactly as a test input, never a
@@ -110,13 +123,17 @@ const fixture = {
     }
     await enqueue(structuredClone(page.identity), text);
   },
+  /** Queue another selection using existing consent without simulating a fresh gesture. */
   async appendAuthorizedSelection(text: string, key: PageKey = active) { await enqueue(structuredClone(pages[key].identity), text); },
+  /** Change text in place so source-relocation tests can distinguish edits from navigation. */
   setContent(text: string, key: PageKey = active) { pages[key].content = text; event("edit", pages[key]); emit(); },
+  /** Remove the synthetic tab from lookup and clear its document-specific state. */
   closePage(key: PageKey = active) {
     const page = pages[key]; page.closed = true; grants.delete(page.identity.tabId);
     if (pending?.identity.tabId === page.identity.tabId) pending = undefined;
     event("close", page); emit();
   },
+  /** Simulate a browser-level revocation across every synthetic page on the same origin. */
   revokeBrowserPermission(origin = new URL(pages[active].identity.url).origin) {
     sites.delete(origin);
     for (const page of Object.values(pages)) if (new URL(page.identity.url).origin === origin) { page.browserPermission = false; grants.delete(page.identity.tabId); }
@@ -127,9 +144,13 @@ const fixture = {
 declare global { interface Window { __page2modelsPagesFixture: typeof fixture } }
 window.__page2modelsPagesFixture = fixture;
 
+/** Return detached metadata for the selected synthetic page, or null after it closes. */
 export async function getCurrentPage(): Promise<PageInfo | null> { return fixture.currentPage; }
+/** Resolve metadata only when the caller still references the current document. */
 export async function getPage(identity: DocumentIdentity): Promise<PageInfo> { return info(find(identity)); }
+/** Use the same capture path as fixture selections, with whole-page content. */
 export async function capturePage(identity: DocumentIdentity): Promise<MaterialSnapshot> { return capture(identity, "page"); }
+/** Consume the next consent decision once and finish any matching pending selection. */
 export async function grantCurrentDocument(page: PageInfo): Promise<PageInfo> {
   const current = find(page.identity);
   const decision = fixture.nextPermission; fixture.nextPermission = "allow";
@@ -137,28 +158,39 @@ export async function grantCurrentDocument(page: PageInfo): Promise<PageInfo> {
   current.browserPermission = true; grants.set(page.identity.tabId, structuredClone(page.identity));
   await resolvePending(page.identity); event("consent", current, "document"); emit(); return info(current);
 }
+/** Promote synthetic document consent into a remembered exact-origin grant. */
 export async function rememberSite(page: PageInfo): Promise<PageInfo> {
   const result = await grantCurrentDocument(page);
   sites.add(result.origin); event("consent", find(page.identity), "site"); emit(); return info(find(page.identity));
 }
+/** Return a copy so callers cannot mutate the remembered-origin set. */
 export async function listSites(): Promise<string[]> { return [...sites]; }
+/** Reuse the synthetic browser-revocation path to remove all consent for the origin. */
 export async function revokeSite(origin: string): Promise<void> { fixture.revokeBrowserPermission(origin); }
+/** Drop document consent while preserving access supplied by a remembered site. */
 export async function revokeDocument(identity: DocumentIdentity): Promise<void> {
   const page = find(identity); grants.delete(identity.tabId); page.browserPermission = sites.has(new URL(identity.url).origin);
   if (pending && sameDocument(pending.identity, identity)) pending = undefined;
   event("document_permission_revoked", page); emit();
 }
+/** Read detached inbox deliveries without consuming them. */
 export async function peekSelections(): Promise<SelectionInbox> {
   return { items: structuredClone(selections), ...(pending ? { pending: info(find(pending.identity)) } : {}), ...(inboxError ? { error: inboxError } : {}) };
 }
+/** Keep the production compatibility alias non-destructive until explicit acknowledgment. */
 export const drainSelections = peekSelections;
+/** Remove only delivery IDs whose draft persistence has been acknowledged by the UI. */
 export async function acknowledgeSelections(ids: string[]): Promise<void> { selections = selections.filter(item => !ids.includes(item.deliveryId)); }
+/** Dismiss the waiting selection while retaining already captured inbox deliveries. */
 export async function discardPendingSelection(): Promise<void> { pending = undefined; inboxError = undefined; event("selection_discarded"); emit(); }
+/** Match the bridge subscription contract, including listener cleanup on unmount. */
 export function subscribePageChanges(callback: () => void): () => void { listeners.add(callback); return () => { listeners.delete(callback); }; }
 
+/** Simulate source-location outcomes using identity and quote checks, without DOM highlighting. */
 export async function returnToSource(raw: MaterialSnapshot): Promise<SourceLocationResult> {
   const material = snapshotMaterial(raw);
   const page = Object.values(pages).find(value => value.identity.tabId === material.source.tabId && !value.closed);
+  // Tests can force a one-shot outcome; otherwise infer it from the current synthetic page.
   let status = fixture.nextLocateStatus;
   fixture.nextLocateStatus = undefined;
   if (!status) {

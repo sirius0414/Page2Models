@@ -1,8 +1,11 @@
+/** Verifies renewal budgets and lifecycle behavior with an explicit clock instead of wall-clock delays. */
+
 import test from "node:test";
 import assert from "node:assert/strict";
 import { RefreshScheduler, type RefreshSession, type RefreshSchedulerEvent } from "../src/auth/refresh-scheduler";
 import { TokenSession, TokenSessionError, type TokenStatus } from "../src/auth/token-session";
 
+/** Run only timers already due at the requested instant, then settle queued promise callbacks. */
 class Clock {
   now = 1_000;
   nextId = 0;
@@ -20,12 +23,15 @@ class Clock {
     await settle();
   }
 }
+/** Drain the scheduler promise chain without advancing the fake clock. */
 async function settle() { for (let i = 0; i < 6; i++) await Promise.resolve(); }
+/** Keep an attempt unresolved to test stop/dispose handling of late completions. */
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>(res => { resolve = res; });
   return { promise, resolve };
 }
+/** Connect a mutable status fixture to the scheduler and record observable renewal events. */
 function setup(outcome: (attempt: number, state: TokenStatus, clock: Clock) => Promise<TokenStatus>) {
   const clock = new Clock();
   let calls = 0;
@@ -35,10 +41,12 @@ function setup(outcome: (attempt: number, state: TokenStatus, clock: Clock) => P
   const scheduler = new RefreshScheduler(session, { ...clock.options(), onEvent: event => events.push(event) });
   return { scheduler, clock, state, session, events, calls: () => calls };
 }
+/** Model a recoverable failure that publishes a one-second session cooldown. */
 function transient(_attempt: number, state: TokenStatus, clock: Clock): Promise<TokenStatus> {
   state.state = "cooldown"; state.nextRefreshAt = clock.now + 1_000;
   return Promise.reject(new TokenSessionError("refresh_network_error", state.nextRefreshAt));
 }
+/** Model a successful hour-long rotation with the usual one-minute early refresh point. */
 function success(_attempt: number, state: TokenStatus, clock: Clock): Promise<TokenStatus> {
   state.state = "ready"; state.refreshCount++; state.expiresAt = clock.now + 3_600_000;
   state.nextRefreshAt = clock.now + 3_540_000;
@@ -172,6 +180,7 @@ test("signed-out, revoking, and externally-refreshing sessions cannot schedule t
   assert.equal(f.calls(), 1);
 });
 
+// Integration with real token parsing catches successful-refresh loops hidden by simple session mocks.
 test("real TokenSession short-TTL rotations schedule in the future instead of a successful refresh loop", async () => {
   const clock = new Clock();
   let requests = 0;
@@ -198,6 +207,7 @@ test("real TokenSession short-TTL rotations schedule in the future instead of a 
   scheduler.dispose(); session.clear();
 });
 
+/** Advance time during real TokenSession verification to expose expiry and scheduling edge cases. */
 function realSessionWithSlowVerifier(lifetimeSeconds: number, verificationMs: number) {
   const clock = new Clock();
   let requests = 0;

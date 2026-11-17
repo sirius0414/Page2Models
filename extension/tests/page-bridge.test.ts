@@ -1,15 +1,18 @@
+/** Exercise page-worker consent, document identity, selection delivery, and restart behavior. */
 import test from "node:test";
 import assert from "node:assert/strict";
 import { isKnownPublicDocument, isTrustedPageSender, pageUrl, permissionPattern, sameDocument } from "../src/pages/policy";
 import type { PageInfo } from "../src/pages/policy";
 import type { DocumentIdentity } from "../src/materials/types";
 
+/** Minimal event bus lets tests inject browser lifecycle events in a controlled order. */
 function event() {
   const listeners: ((...args: any[]) => any)[] = [];
   return { addListener: (fn: (...args: any[]) => any) => listeners.push(fn), removeListener: (fn: (...args: any[]) => any) => { const i = listeners.indexOf(fn); if (i >= 0) listeners.splice(i, 1); }, emit: (...args: any[]) => listeners.map(fn => fn(...args)), listeners };
 }
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 let harnessSequence = 0;
+/** Create isolated browser/storage doubles and load a fresh worker module per scenario. */
 async function harness(seed: { session?: Record<string, any>; local?: Record<string, any>; origins?: string[]; selectionText?: string } = {}) {
   const session: Record<string, any> = structuredClone(seed.session ?? {});
   const local: Record<string, any> = structuredClone(seed.local ?? {});
@@ -50,6 +53,7 @@ async function harness(seed: { session?: Record<string, any>; local?: Record<str
   (globalThis as any).chrome = api;
   const { installPageWorker } = await import(`../src/pages/worker.ts?test=${++harnessSequence}`);
   installPageWorker();
+  // Use the same versioned request envelope and trusted sender shape as the real UI.
   async function request(type: string, data: Record<string, unknown> = {}, sender: any = { id: api.runtime.id, url: api.runtime.getURL("index.html") }): Promise<any> {
     return new Promise((resolve, reject) => {
       const handled = onMessage.listeners[0]({ channel: "page2models.pages", version: 1, type, ...data }, sender, (response: any) => response.ok ? resolve(response.value) : reject(new Error(response.error)));
@@ -105,6 +109,7 @@ test("unknown document metadata does not read body; grant is exact and survives 
   assert.equal(sameDocument(page.identity, revisited.identity), false, "A→B→A cannot reuse old authorization");
 });
 
+// Race coverage: an equal final URL must not revive a capture from an earlier navigation.
 test("capture rejects a document which navigates away and back while injection is pending", async () => {
   const h = await harness();
   h.origins.add("https://private.example/*");
@@ -215,6 +220,7 @@ test("temporary host cleanup does not revoke another document on a different por
   assert.equal(h.origins.has("https://private.example/*"), false, "last same-pattern document releases temporary host access");
 });
 
+// Worker suspension preserves session consent; a browser restart intentionally resets it.
 test("worker reclamation restores exact temporary document grant; browser startup clears it", async () => {
   const first = await harness(); first.origins.add("https://private.example/*");
   const page = await first.request("current");
@@ -351,6 +357,7 @@ test("tracked document navigation to SIWC callback stores only an empty epoch to
   assert.equal(sameDocument(restored.identity, page.identity), false);
 });
 
+// Seed legacy persisted metadata to verify cleanup runs before page state is exposed.
 test("worker startup scrubs old callback metadata while preserving unrelated page state", async () => {
   const callback = "http://127.0.0.1:45678/auth/callback?code=synthetic-old-secret&state=synthetic";
   const callbackIdentity = { url: callback, tabId: 1, frameId: 0, documentId: "old-callback", navigationEpoch: 123, documentKey: callback };

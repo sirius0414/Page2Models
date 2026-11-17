@@ -1,3 +1,5 @@
+/** Tests credential isolation, rotating-token concurrency, refresh timing, and logout races offline. */
+
 import test from "node:test";
 import assert from "node:assert/strict";
 import { TokenSession, TokenSessionError } from "../src/auth/token-session.js";
@@ -9,24 +11,28 @@ const identity = { clientId: "issued-client", subject: "account-subject", nonce:
 const scope = "openid offline_access resource.invoke chatgpt.tokens.use.direct";
 const revokeEndpoint = `${AUTH_ORIGIN}/api/accounts/oauth/revoke`;
 const initialTime = 1_790_000_000_000;
+/** Synthetic token sets use distinct suffixes to reveal accidental reuse after rotation. */
 function tokens(suffix = "1", patch: Partial<OAuthTokenResponse> = {}): OAuthTokenResponse {
   return { access_token: `access-secret-${suffix}`, refresh_token: `refresh-secret-${suffix}`, token_type: "Bearer", expires_in: 120, scope, ...patch };
 }
 function response(body: unknown, status = 200, headers: HeadersInit = {}): Response {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...headers } });
 }
+/** Hold network or verification completion until a lifecycle race has been arranged. */
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (reason?: unknown) => void;
   const promise = new Promise<T>((a, b) => { resolve = a; reject = b; });
   return { promise, resolve, reject };
 }
+/** Install a known identity with a controllable clock and no live network dependency. */
 function fixture(fetcher: typeof fetch, options: Partial<TokenSessionOptions> = {}) {
   let now = initialTime;
   const session = new TokenSession({ fetch: fetcher, now: () => now, refreshSkewMs: 1_000, ...options });
   session.install(tokens(), identity);
   return { session, time: () => now, setTime: (value: number) => { now = value; }, due: () => { now = session.status().nextRefreshAt!; } };
 }
+/** Verify the public error surface contains only the expected stable machine code. */
 function rejectsCode(promise: Promise<unknown>, code: TokenErrorCode) {
   return assert.rejects(promise, (error: unknown) => error instanceof TokenSessionError && error.code === code && error.message === code);
 }
@@ -64,6 +70,7 @@ test("refresh skew preserves a future refresh time for short TTLs and the 60-sec
   assert.throws(() => session.install(tokens("unrepresentable", { expires_in: Number.MIN_VALUE }), identity), /invalid_token_response/);
 });
 
+// Rotating refresh tokens must be consumed by one shared exchange even with concurrent callers.
 test("concurrent refreshes and access requests consume one rotating token and atomically install its replacement", async () => {
   const pending = deferred<Response>();
   const calls: { url: string; init: RequestInit }[] = [];
@@ -168,6 +175,7 @@ test("unknown error bodies are redacted and rejected without a blind refresh loo
   assert.ok(!JSON.stringify(session.status()).includes("attacker"));
 });
 
+// HTTP success can consume the old rotating token before the replacement fails local validation.
 test("successful but malformed or downgraded rotation cannot leave an old refresh token usable", async (t) => {
   const fixtures: [unknown, TokenErrorCode][] = [
     [null, "invalid_token_response"],
@@ -207,6 +215,7 @@ test("refreshed ID tokens need a verifier bound to the original identity and non
   assert.equal(third.session.status().state, "signed_out");
 });
 
+// Each race below crosses a session generation boundary while earlier async work is unresolved.
 test("clear aborts pending refresh and late success cannot resurrect credentials", async () => {
   const pending = deferred<Response>();
   let signal: AbortSignal | undefined;
@@ -278,6 +287,7 @@ test("a replacement that expires during ID verification is discarded without reu
   assert.equal(calls, 1);
 });
 
+// Logout waits for rotation so revocation targets the latest token issued by the server.
 test("revoke waits for an in-flight rotation, blocks use, and revokes exactly the replacement token", async () => {
   const pending = deferred<Response>();
   const calls: { url: string; body: URLSearchParams }[] = [];

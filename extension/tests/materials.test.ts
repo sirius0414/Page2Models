@@ -1,3 +1,4 @@
+/** Offline coverage for immutable captures, citation transactions, draft isolation, and upgrades. */
 import test from "node:test";
 import assert from "node:assert/strict";
 import { IDBFactory, IDBObjectStore } from "fake-indexeddb";
@@ -10,9 +11,11 @@ import type { TurnInput } from "../src/execution/types";
 
 const registrationId = "registered-account";
 const binding = { connectionRevisionId: `siwc:${registrationId}`, accountRegistrationId: registrationId, modelId: "test-model" };
+// Vary navigation identity with the page so cross-document provenance checks are meaningful.
 const identity = (page = "a"): DocumentIdentity => ({
   url: `https://example.com/docs/${page}`, tabId: 17, frameId: 0, documentId: `document-${page}`, navigationEpoch: 3, documentKey: `/docs/${page}`,
 });
+/** Build a valid hashed capture with optional quote anchoring for reuse across scenarios. */
 async function material(page = "a", text = `Actually read ${page}`, kind: "page" | "selection" = "page"): Promise<MaterialSnapshot> {
   return createMaterialSnapshot({ kind, source: { ...identity(page), title: `Document ${page}` }, capturedAt: 1000,
     text, scope: { kind: kind === "selection" ? "selection" : "main", complete: true, description: kind === "selection" ? "Exact user selection" : "Rendered main article; excludes navigation" },
@@ -23,7 +26,9 @@ const input = (materials: MaterialSnapshot[] = [], sessionId = "session"): TurnI
   requestId: crypto.randomUUID(), sessionId, prompt: "Explain this material", binding, materials,
   pageIdentity: materials.find(item => item.kind === "page")?.source,
 });
+/** Use a fresh database factory so source versions cannot leak between tests. */
 async function repository() { return TurnRepository.open({ name: crypto.randomUUID(), indexedDB: new IDBFactory() }); }
+/** Commit a completed turn directly when the test concerns history rather than provider I/O. */
 async function complete(repo: TurnRepository, request: TurnInput) {
   let turn = (await repo.startTurn(request)).turn;
   for (const type of ["started", "completed"] as const) turn = await repo.appendEvent({ protocolVersion: 1, requestId: turn.requestId,
@@ -82,6 +87,7 @@ test("page, source, citations and turn commit atomically before provider executi
 
 test("a citation-store quota failure rolls back all source and turn records", async () => {
   const repo = await repository(); const page = await material();
+  // Citation creation occurs after material/source writes; failure must undo them all.
   const original = IDBObjectStore.prototype.add;
   IDBObjectStore.prototype.add = function (...args) {
     if (this.name === "citations") throw new DOMException("Quota", "QuotaExceededError");
@@ -148,6 +154,7 @@ test("A selection is distinct from current B and asynchronous document identity 
 test("preparation freezes material bytes and identity before its asynchronous repository reads", async () => {
   const repo = await repository(); const page = await material("a", "FROZEN_TEXT");
   const pending = prepareContext(repo, { sessionId: "session", registrationId, modelId: binding.modelId, prompt: "Question", materials: [page], pageIdentity: page.source });
+  // Mutate immediately while repository reads are pending to verify eager deep projection.
   page.text = "LATE_TEXT"; page.source.url = "https://example.com/changed";
   const prepared = await pending;
   assert.ok(prepared.messages[0].content.includes("FROZEN_TEXT"));
@@ -232,6 +239,7 @@ test("material normalization cannot borrow a version from another session or rep
 
 test("schema v1 upgrades preserve original history and legacy text drafts", async () => {
   const factory = new IDBFactory(); const name = crypto.randomUUID();
+  // Recreate the historical schema explicitly so opening the current repository runs migration.
   const old = await new Promise<IDBDatabase>((resolve, reject) => {
     const request = factory.open(name, 1);
     request.onupgradeneeded = () => {

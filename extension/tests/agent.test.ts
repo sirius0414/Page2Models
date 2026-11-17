@@ -1,3 +1,4 @@
+/** Offline coverage for mode switching, tool provenance, continuation budgets, and cancellation. */
 import test from "node:test";
 import assert from "node:assert/strict";
 import { IDBFactory, IDBObjectStore } from "fake-indexeddb";
@@ -13,7 +14,9 @@ import { TaskRunner } from "../src/execution/runner";
 import { ExecutionError, type SessionBinding, type TurnInput, type TurnMode } from "../src/execution/types";
 import { createMaterialSnapshot } from "../src/materials/types";
 
+// Explicit gates make tool completion and cancellation order deterministic.
 const deferred = () => { let resolve!: () => void; const promise = new Promise<void>(yes => { resolve = yes; }); return { promise, resolve }; };
+/** Give each scenario independent history and an acquired execution owner. */
 async function setup(timeoutMs = 120_000) {
   const repository = await TurnRepository.open({ name: crypto.randomUUID(), indexedDB: new IDBFactory() });
   const locks = { request: async (_name: string, _options: unknown, callback: (lock: object) => Promise<unknown>) => callback({}) } as Pick<LockManager, "request">;
@@ -22,13 +25,16 @@ async function setup(timeoutMs = 120_000) {
 }
 const binding: SessionBinding = { connectionRevisionId: "connection:v1", accountRegistrationId: "account", modelId: "fixture-model" };
 const input = (mode: TurnMode = "think", prompt = "Explain the API"): TurnInput => ({ requestId: crypto.randomUUID(), sessionId: "session", binding, prompt, mode });
+/** Encode provider events locally, optionally adding the Chat Completions terminator. */
 function sse(values: unknown[], done = false): Response {
   return new Response(values.map(value => `data: ${JSON.stringify(value)}\n\n`).join("") + (done ? "data: [DONE]\n\n" : ""), { headers: { "Content-Type": "text/event-stream" } });
 }
+/** Express the same completed answer in each supported streaming protocol. */
 function answer(protocol: ProviderProtocol, text: string): Response {
   return protocol === "chat-completions" ? sse([{ choices: [{ index: 0, delta: { content: text }, finish_reason: "stop" }] }], true) :
     sse([{ type: "response.output_text.delta", delta: text }, { type: "response.completed", response: { status: "completed", output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text }] }] } }]);
 }
+/** Split arguments across events so tests exercise incremental tool-call assembly. */
 function call(protocol: ProviderProtocol, value: ToolCall): Response {
   if (protocol === "chat-completions") return sse([
     { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: value.id, type: "function", function: { name: value.name, arguments: value.arguments.slice(0, 10) } }] } }] },
@@ -42,6 +48,8 @@ function call(protocol: ProviderProtocol, value: ToolCall): Response {
 }
 const searchCall: ToolCall = { id: "search-1", name: "web_search", arguments: JSON.stringify({ query: "API cancellation", product: "ExampleSDK", version: "2", domains: [] }) };
 
+// Run the full conversation across protocols to verify that semantic evidence is portable
+// while provider-specific tool transcripts remain confined to the Think turn.
 for (const protocol of ["siwc", "responses", "chat-completions"] as const) test(`${protocol}: Fast → Think search/read/answer → Fast shares actual evidence with no tool replay`, async () => {
   const { repository, owner, runner } = await setup();
   const page = await createMaterialSnapshot({ kind: "page", source: { url: "https://docs.example.com/v2/intro", title: "Current page", tabId: 1, frameId: 0, documentId: "doc", navigationEpoch: 0, documentKey: "doc" },
@@ -148,6 +156,7 @@ test("cancelling a pending tool closes its persisted status and prevents late co
   await started.promise; runner.cancel(); const turn = await task;
   assert.equal(turn.status, "cancelled");
   assert.equal((await repository.getAgentState(turn.id))!.tools[0].status, "cancelled");
+  // Let the ignored-abort tool resolve after cancellation to expose late continuation bugs.
   release.resolve(); await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal(requests, 1); assert.equal((await repository.getAgentState(turn.id))!.tools[0].output, undefined);
   const next = await prepareContext(repository, { sessionId: "session", binding, prompt: "Next", mode: "fast" });
@@ -158,6 +167,7 @@ test("cancelling a pending tool closes its persisted status and prevents late co
 test("tool result persistence failure prevents model continuation and keeps failed state", async () => {
   const { repository, owner, runner } = await setup(); let requests = 0;
   const adapter = createProviderAdapter({ protocol: "responses", baseUrl: "https://api.example.com/v1", getCredential: () => "SECRET", fetch: async () => { requests++; return call("responses", searchCall); } });
+  // Fail the result write, after the tool has already started, at the persistence boundary.
   const original = IDBObjectStore.prototype.put;
   IDBObjectStore.prototype.put = function (value, ...rest) {
     if (this.name === "agentStates" && value.tools?.some((tool: { output?: string }) => tool.output)) throw new DOMException("Quota", "QuotaExceededError");
@@ -183,6 +193,7 @@ test("Think can answer directly without forcing search", async () => {
 });
 
 test("round and total-call budgets remain cumulative across model continuation", async () => {
+  // Small batches exhaust rounds; a larger batch exhausts the independent total-call cap.
   for (const batch of [1, 7]) {
     const { repository, owner, runner } = await setup(); let requests = 0, executed = 0;
     const adapter: ProviderAdapter = {
@@ -205,6 +216,7 @@ test("round and total-call budgets remain cumulative across model continuation",
 });
 
 test("tool output and growing input budgets stop before another model request", async () => {
+  // The Unicode case distinguishes UTF-8 output bytes from JavaScript character counts.
   for (const { output, question, error } of [
     { output: "x".repeat(12_001), question: "Question", error: "tool_output_budget_exceeded" },
     { output: "汉".repeat(4001), question: "Question", error: "tool_output_budget_exceeded" },
@@ -253,6 +265,7 @@ test("tool failure is preserved while Think may answer the supported portion", a
 });
 
 test("replayed call IDs return the persisted result without new tool I/O", async () => {
+  // Cached successes and saved failures must both avoid repeating external tool I/O.
   for (const failed of [false, true]) {
     const { repository, owner, runner } = await setup(); let requests = 0, tools = 0;
     const adapter = createProviderAdapter({ protocol: "responses", baseUrl: "https://api.example.com/v1", getCredential: () => "SECRET", fetch: async (_url, init) => {

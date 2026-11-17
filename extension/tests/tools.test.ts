@@ -1,3 +1,4 @@
+/** Cover evidence provenance, public-input restrictions, budgets, caching, and cancellation. */
 import test from "node:test";
 import assert from "node:assert/strict";
 import { ToolRunner, BRAVE_SEARCH_ENDPOINT, ToolError } from "../src/tools/runner";
@@ -8,10 +9,12 @@ import { createMaterialSnapshot, hashText } from "../src/materials/types";
 import { utf8Bytes, utf8Prefix } from "../src/tools/text-budget";
 
 const signal = () => new AbortController().signal;
+// Build the same serialized argument envelope emitted by provider tool calls.
 const call = (name: string, args: Record<string, unknown>, id: string = crypto.randomUUID()) => ({ id, name, arguments: JSON.stringify(args) });
 const searchCall = (id: string = crypto.randomUUID()) => call("web_search", { query: "React server component behavior", product: "React", version: "19", domains: ["react.dev"] }, id);
 const html = '<html><head><title>React reference</title></head><body><main><h1>Version 19</h1><p>Server components run before bundling and require compatible framework support.</p><pre>const result = read();\n  return result;</pre></main></body></html>';
 const searchResponse = (url = "https://react.dev/reference/v19/server-components") => Response.json({ web: { results: [{ title: "React reference", url, description: "Summary of server component behavior." }] } });
+/** Record network attempts while returning deterministic search and document fixtures. */
 const setup = (override: Partial<ConstructorParameters<typeof ToolRunner>[0]> = {}) => {
   const requests: { url: string; init?: RequestInit }[] = [];
   const runner = new ToolRunner({ turnId: "turn-one", searchKey: "TEST_SEARCH_KEY", materials: [], hasPermission: async () => true,
@@ -133,6 +136,7 @@ test("permission revoked after search blocks reading and cached reads", async ()
   assert.equal(requests.length, 2);
 });
 
+// Call-result reuse and fetched-body reuse have different identities and evidence behavior.
 test("call replay returns cached result, conflicts reject, body cache does not refetch", async () => {
   const { runner, requests } = setup();
   const firstCall = searchCall("search-1");
@@ -185,6 +189,7 @@ test("dynamic context allowance shrinks read ranges and cannot reset accumulated
   assert.throws(() => runner.restrictRemainingText(-1), /invalid_tool_arguments/);
 });
 
+// Allowance changes during awaits must take effect before any new evidence is recorded.
 test("shrinking context allowance while fetching applies before evidence is recorded", async () => {
   let finish!: (value: Response) => void;
   let pendingRead = false;
@@ -204,6 +209,7 @@ test("shrinking context allowance while fetching applies before evidence is reco
   assert.equal(result.status, "truncated");
 });
 
+// Multibyte and supplementary characters expose byte/UTF-16 offset mixups.
 test("UTF-8 budgets count Chinese and emoji bytes without splitting code points", async () => {
   assert.equal(utf8Bytes("中文😀"), 10);
   assert.equal(utf8Prefix("中文😀", 9), "中文");
@@ -270,6 +276,7 @@ test("parser executes no scripts and triggers no network or image side effects",
   delete target.toolParserRan;
 });
 
+// Delayed responses must not revive canceled work or release queued network requests.
 test("cancel propagates and ignores late fetch responses without starting queued work", async () => {
   let resolve!: (value: Response) => void;
   let calls = 0;

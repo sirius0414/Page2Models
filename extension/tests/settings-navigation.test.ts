@@ -1,3 +1,4 @@
+/** DOM-level regressions for connection recovery, form preservation, and independent search permissions. */
 import test, { afterEach, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import React, { act } from "react";
@@ -12,6 +13,7 @@ Object.assign(globalThis, {
   window, document, HTMLElement: window.HTMLElement, Node: window.Node,
   IS_REACT_ACT_ENVIRONMENT: true,
 });
+// Advertise input-event support before importing ReactDOM so it selects the normal event path.
 document.oninput = null;
 const { createRoot } = await import("react-dom/client");
 const { ConnectionsSettings, SearchSettings, connectionStore, SEARCH_CREDENTIAL_ID } = await import("../src/ui/connections");
@@ -34,6 +36,7 @@ Object.defineProperty(globalThis, "chrome", { configurable: true, value: {
 } });
 globalThis.fetch = async () => { throw new Error("Network is forbidden in settings UI tests"); };
 
+// Isolate persistent configuration, permission observations, and memory-only keys for every scenario.
 beforeEach(() => {
   saved = {}; allowPermission = true; permissionRequests = []; storageWrites = 0;
   credentials.clear();
@@ -41,7 +44,9 @@ beforeEach(() => {
 });
 afterEach(async () => { await act(async () => root.unmount()); credentials.clear(); });
 
+/** Hidden parent panels must exclude controls from user-facing queries. */
 function visible(element: Element): boolean { return !element.closest("[hidden]"); }
+/** Match one visible button by its accessible text, excluding decorative glyphs. */
 function control(name: string | RegExp): HTMLButtonElement {
   const matches = [...container.querySelectorAll<HTMLButtonElement>("button")].filter(element => {
     const copy = element.cloneNode(true) as Element;
@@ -52,6 +57,7 @@ function control(name: string | RegExp): HTMLButtonElement {
   assert.equal(matches.length, 1, `Expected one visible button ${String(name)}, found ${matches.length}`);
   return matches[0]!;
 }
+/** Dispatch a user-like click and flush React work, emulating submission missing from Linkedom. */
 async function click(name: string | RegExp) {
   const element = control(name);
   assert.equal(element.disabled, false, `${String(name)} should be enabled`);
@@ -62,6 +68,7 @@ async function click(name: string | RegExp) {
     await new Promise<void>(resolve => setImmediate(resolve));
   });
 }
+/** Update through the native input setter so React observes a genuine value change. */
 async function fill(selector: string, value: string) {
   const element = container.querySelector<HTMLInputElement>(selector);
   assert.ok(element && visible(element), `Missing visible input ${selector}`);
@@ -74,6 +81,7 @@ async function fill(selector: string, value: string) {
     element.dispatchEvent(new window.Event("input", { bubbles: true }));
   });
 }
+/** Apply the selected option before dispatching the change event consumed by React. */
 async function select(selector: string, value: string) {
   const element = container.querySelector<HTMLSelectElement>(selector);
   assert.ok(element && visible(element), `Missing visible select ${selector}`);
@@ -85,6 +93,7 @@ async function select(selector: string, value: string) {
     element.dispatchEvent(new window.Event("change", { bubbles: true }));
   });
 }
+/** Resolve a checkbox from its visible label and dispatch the event used by React change tracking. */
 async function setChecked(label: string, checked: boolean) {
   const wrapper = [...container.querySelectorAll("label")].find(item => item.textContent?.trim() === label);
   const element = wrapper?.querySelector<HTMLInputElement>('input[type="checkbox"]');
@@ -94,9 +103,11 @@ async function setChecked(label: string, checked: boolean) {
     element.dispatchEvent(new window.Event("click", { bubbles: true }));
   });
 }
+/** Create a synthetic immutable connection without real credentials or reachable service URLs. */
 function connection(label = "工作 API"): ConnectionRevision {
   return createConnectionRevision({ label, protocol: "responses", baseUrl: "https://models.example.test/v1", modelId: "original-model", toolsEnabled: true });
 }
+/** Supply inert parent callbacks; individual cases replace only the behavior they need to observe. */
 function props(connections: ConnectionRevision[] = []): React.ComponentProps<typeof ConnectionsSettings> {
   return {
     connections, selected: "siwc", busy: false,
@@ -157,6 +168,7 @@ test("denied API permission keeps the draft; retry saves a new revision without 
   const storedBefore = structuredClone(original);
   const choices: string[] = [];
   const created: ConnectionRevision[] = [];
+  // Model the parent catalog/default refresh while leaving the active conversation bound to the original revision.
   function Manager() {
     const [connections, setConnections] = React.useState([original]);
     const [selected, setSelected] = React.useState(original.id);
@@ -238,6 +250,7 @@ test("restoring a key requires permission and preserves the original connection 
 
 test("search configuration is independent, requires permission and clears its key when disabled", async () => {
   const changes: boolean[] = [];
+  // Persist enabled state through the public callback, independently of model connection settings.
   function SearchPanel() {
     const [enabled, setEnabled] = React.useState(false);
     return React.createElement(SearchSettings, {

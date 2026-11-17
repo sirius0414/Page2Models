@@ -2,7 +2,9 @@
 import { AUTH_ORIGIN, RESOURCE, TOKEN } from "../../src/auth/protocol";
 import { fixtureTokens } from "./oauth";
 
+/** One-shot response modes expose progress, interruption, and HTTP error states in the UI. */
 type ResponseMode = "complete" | "slow" | "incomplete" | "http429" | "http401";
+/** Browser automation can configure the next scenario and inspect synthetic request evidence. */
 type FixtureState = {
   evidence: "offline_browser_fixture_not_real_authorization_or_inference";
   nextResponse: ResponseMode;
@@ -49,15 +51,18 @@ Object.defineProperty(globalThis, "chrome", { configurable: true, value: {
   } },
 } });
 
+/** Encode synthetic events in the same SSE framing consumed by provider adapters. */
 function eventsResponse(events: unknown[]): Response {
   return new Response(events.map(event => `data: ${typeof event === "string" ? event : JSON.stringify(event)}\n\n`).join(""), { headers: { "content-type": "text/event-stream" } });
 }
 
+/** Advance a deterministic search, read, and final-answer cycle from the submitted transcript. */
 function agentResponse(body: { input?: unknown[]; messages?: unknown[] }, chat: boolean): Response {
   const transcript = (body.input ?? body.messages ?? []) as Record<string, unknown>[];
   const results = transcript.filter(item => item.type === "function_call_output" || item.role === "tool").map(item => JSON.parse(String(item.output ?? item.content)) as Record<string, unknown>);
   const summary = results.find(item => Array.isArray(item.sources));
   const read = results.find(item => item.source);
+  // A completed read or explicit tool failure ends the cycle instead of issuing more tools.
   if (read || results.some(item => item.ok === false)) {
     const source = read?.source as { label?: string } | undefined;
     const text = source ? `已完成搜索并读取公开资料。保存的正文说明了 React 19 use API [${source.label}]。这是离线工具闭环测试。` : "本轮工具受限，依据已有材料回答；没有读取新的正文。";
@@ -74,6 +79,7 @@ function agentResponse(body: { input?: unknown[]; messages?: unknown[] }, chat: 
     : eventsResponse([{ type: "response.completed", response: { status: "completed", output: [{ type: "function_call", call_id: id, name, arguments: argumentsText }] } }]);
 }
 
+// Exercise Markdown rendering, overflow, copying, and scroll behavior with varied synthetic content.
 const answer = [
   "## 一份便于阅读的回答\n\n这是**离线合成数据**，用于验证聊天界面，并未调用真实模型。\n\n",
   "可以保留 `sessionId`，并在同一执行页中切换设置：\n\n```typescript\n",
@@ -86,6 +92,7 @@ const answer = [
   "### 更长的正文\n\n" + Array.from({ length: 8 }, (_, index) => `第 ${index + 1} 段：消息区域应独立滚动。阅读上方内容时，新到达的内容不应强行改变阅读位置；输入框仍固定在底部。\n\n`).join(""),
 ];
 
+/** Emit delayed text chunks while supporting both AbortSignal and stream-reader cancellation. */
 function responseStream(mode: ResponseMode, signal?: AbortSignal | null): ReadableStream<Uint8Array> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stopped = false;
@@ -110,6 +117,7 @@ function responseStream(mode: ResponseMode, signal?: AbortSignal | null): Readab
           timer = setTimeout(next, mode === "slow" ? 2000 : 450);
           return;
         }
+        // An incomplete stream closes normally but omits the completion event on purpose.
         if (mode !== "incomplete") {
           controller.enqueue(encoder.encode('data: {"type":"response.completed"}\n\n'));
           fixture.completedStreams++;
@@ -144,6 +152,7 @@ globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise
     // real network fallback and this module is excluded from extension/dist.
     const chat = url.endsWith("chat/completions");
     fixture.requests.push({ kind: "response", model: body.model, input: structuredClone(body.input ?? body.messages), tools: body.tools, protocol: chat ? "chat-completions" : "responses" });
+    // Consume the requested failure/latency mode once so later requests return to the default.
     const mode = fixture.nextResponse;
     fixture.nextResponse = "complete";
     if (mode === "http429" || mode === "http401") {
@@ -155,6 +164,7 @@ globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise
   }
   if (url.startsWith("https://api.search.brave.com/res/v1/web/search?")) {
     fixture.requests.push({ kind: "search" });
+    // A configurable delay makes pending-tool cancellation observable without real network work.
     if (fixture.toolDelayMs) await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(resolve, fixture.toolDelayMs);
       signal?.addEventListener("abort", () => { clearTimeout(timer); reject(new DOMException("Aborted", "AbortError")); }, { once: true });

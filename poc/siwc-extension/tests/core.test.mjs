@@ -1,7 +1,10 @@
+/** Offline regression coverage for the experimental PKCE, callback, ID-token, and SSE helpers. */
+
 import test from "node:test";
 import assert from "node:assert/strict";
 import { AUTH_ORIGIN, RESOURCE, challenge, makeAttempt, authorizeUrl, inspectCallback, tokenBody, base64url, verifyIdToken, consumeResponseStream, validateMetadata } from "../core.mjs";
 
+// Use the published vector to catch encoding or digest errors independently of random attempt generation.
 test("PKCE matches RFC 7636 S256 test vector", async () => {
   assert.equal(await challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"), "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
 });
@@ -21,6 +24,7 @@ test("new and returning registrations use correct client and exact redirect URI"
   assert.notEqual(first.verifier, again.verifier);
 });
 
+// Mutate one callback binding at a time while keeping the remaining attempt fields valid.
 test("callback rejects foreign tabs, ports, paths, frames, states, duplicated params and replay", async () => {
   const attempt = await makeAttempt("urn:uuid:test", null);
   attempt.tabId = 17;
@@ -55,11 +59,13 @@ test("callback requires issued client and cannot replace a returning registratio
 });
 
 test("ID token requires genuine signature and matching identity, nonce, audience and expiry", async () => {
+  // Real signatures distinguish claim validation failures from a parser that merely trusts decoded JSON.
   const pair = await crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"]);
   const jwk = await crypto.subtle.exportKey("jwk", pair.publicKey);
   const jwks = { keys: [{ ...jwk, kid: "test-key", alg: "RS256", use: "sig" }] };
   const encode = (v) => base64url(new TextEncoder().encode(JSON.stringify(v)));
   const claims = { iss: AUTH_ORIGIN, aud: "issued", sub: "subject", exp: 2000, iat: 900, nonce: "nonce" };
+  /** Sign each altered payload so individual claim checks are exercised after signature verification. */
   async function sign(payload) {
     const input = `${encode({ alg: "RS256", kid: "test-key" })}.${encode(payload)}`;
     const signature = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", pair.privateKey, new TextEncoder().encode(input));
@@ -77,6 +83,7 @@ test("ID token requires genuine signature and matching identity, nonce, audience
   await assert.rejects(verifyIdToken(none, jwks, expected, 1000), /unsupported/);
 });
 
+/** Fragment bytes rather than characters to exercise UTF-8 decoding across chunk boundaries. */
 function stream(text, width = 7) {
   const bytes = new TextEncoder().encode(text);
   return new ReadableStream({ start(controller) {
@@ -84,6 +91,7 @@ function stream(text, width = 7) {
     controller.close();
   } });
 }
+// Visible output alone is insufficient: the stream must also carry its trusted completion event.
 test("SSE handles split UTF-8 and CRLF; only response.completed is success", async () => {
   let output = "";
   await consumeResponseStream(stream('data: {"type":"response.output_text.delta","delta":"你好"}\r\n\r\ndata: {"type":"response.completed"}\r\n\r\n', 1), (s) => { output += s; });
@@ -94,6 +102,7 @@ test("SSE handles split UTF-8 and CRLF; only response.completed is success", asy
   }
 });
 
+// Discovery is untrusted input until all credential/key destinations satisfy the pinned origin policy.
 test("discovery cannot redirect credentials or JWKS to another origin", () => {
   const metadata = { issuer: AUTH_ORIGIN, token_endpoint: `${AUTH_ORIGIN}/api/accounts/oauth/token`, authorization_endpoint: `${AUTH_ORIGIN}/api/accounts/authorize`, jwks_uri: `${AUTH_ORIGIN}/.well-known/jwks.json`, revocation_endpoint: `${AUTH_ORIGIN}/api/accounts/oauth/revoke` };
   assert.equal(validateMetadata(metadata), metadata);

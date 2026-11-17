@@ -1,3 +1,4 @@
+/** Offline integration of credential renewal, response streaming, history, and context isolation. */
 import test from "node:test";
 import assert from "node:assert/strict";
 import { IDBFactory } from "fake-indexeddb";
@@ -9,6 +10,7 @@ import { TokenSession } from "../src/auth/token-session";
 import { executeResponse, RESOURCE, TOKEN } from "../src/auth/protocol";
 import { Diagnostics } from "../src/diagnostics";
 
+/** Simulate one exclusive origin owner across page teardown and reacquisition. */
 function locks(): Pick<LockManager, "request"> {
   let occupied = false;
   return { async request(_name: string, _options: unknown, callback: (lock: object | null) => Promise<void>) {
@@ -24,6 +26,7 @@ const tokenResponse = {
   access_token: "fixture-access-original", refresh_token: "fixture-refresh-original", token_type: "Bearer", expires_in: 3600,
   scope: "resource.invoke chatgpt.tokens.use.direct",
 };
+/** Feed protocol events without closing the connection to test terminal-event handling. */
 function sse(events: object[]): ReadableStream<Uint8Array> {
   return new ReadableStream({ start(controller) {
     for (const event of events) controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`));
@@ -53,6 +56,7 @@ test("offline integration: refresh replacement authenticates inference; reload r
   };
   const credentials = new TokenSession({ now: () => now, fetch: fetcher });
   credentials.install(tokenResponse, identity);
+  // Advance into the refresh window so inference must use the replacement access token.
   now += 3_540_000;
   let repository = await TurnRepository.open({ indexedDB: factory, name });
   let owner = (await ExecutionOwner.acquire({ locks: manager }))!;
@@ -67,6 +71,7 @@ test("offline integration: refresh replacement authenticates inference; reload r
   const saved = JSON.stringify({ turns: await repository.listTurns(), events: await repository.listEvents(turn.id), sessions: await repository.listSessions() });
   for (const secret of [tokenResponse.access_token, tokenResponse.refresh_token, "fixture-access-replacement", "fixture-refresh-replacement", identity.nonce]) assert.equal(saved.includes(secret), false);
   await runner.dispose(); credentials.clear(); repository.close(); await owner.release();
+  // Model a new page instance: durable history survives, but credential memory does not.
   repository = await TurnRepository.open({ indexedDB: factory, name });
   owner = (await ExecutionOwner.acquire({ locks: manager }))!;
   const restored = new TaskRunner({ repository, owner });
@@ -91,6 +96,7 @@ test("offline integration: destroying an execution context cancels SSE and prese
       cancel() { streamCancelled = true; },
     }), { headers: { "content-type": "text/event-stream" } }); },
   }));
+  // Tear down only after the partial answer is durable, while its network stream stays open.
   await partialSaved;
   await runner.dispose();
   assert.equal((await promise).status, "interrupted"); assert.equal(streamCancelled, true);

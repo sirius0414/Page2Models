@@ -1,3 +1,6 @@
+/** Standalone OAuth/OIDC and response-stream helpers for the browser-only subscription experiment. */
+
+// Keep the authorization service and subscription resource endpoints explicit for the experiment.
 export const AUTH_ORIGIN = "https://auth.openai.com";
 export const RESOURCE = "https://api.openai.com/v1";
 export const AUTHORIZE = `${AUTH_ORIGIN}/api/accounts/authorize`;
@@ -5,22 +8,28 @@ export const TOKEN = `${AUTH_ORIGIN}/api/accounts/oauth/token`;
 export const SCOPE = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
 export const APP_NAME = "Page2Models SIWC PoC";
 
+/** Carry a diagnostic stage code without retaining raw network or provider error details. */
 export class PocError extends Error {
   constructor(code) { super(code); this.name = "PocError"; this.code = code; }
 }
 
+/** Encode bytes in the unpadded URL-safe format used by PKCE and JWT. */
 export function base64url(bytes) {
   return btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
 }
+/** Validate the URL-safe alphabet before restoring padding for the browser decoder. */
 function decode64(value) {
   if (!/^[A-Za-z0-9_-]+$/.test(value)) throw new PocError("invalid_base64url");
   const padded = value.replaceAll("-", "+").replaceAll("_", "/");
   return Uint8Array.from(atob(padded.padEnd(Math.ceil(padded.length / 4) * 4, "=")), (x) => x.charCodeAt(0));
 }
+/** Generate independent 256-bit random values for state, nonce, and the PKCE verifier. */
 export function randomValue() { return base64url(crypto.getRandomValues(new Uint8Array(32))); }
+/** Derive the S256 challenge so the authorization URL never contains the verifier itself. */
 export async function challenge(verifier) {
   return base64url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))));
 }
+/** Allocate per-attempt callback state and optionally reuse a previously issued client/account binding. */
 export async function makeAttempt(hostId, registration, demo = false) {
   const port = 49152 + crypto.getRandomValues(new Uint16Array(1))[0] % 16384;
   const verifier = randomValue();
@@ -33,6 +42,7 @@ export async function makeAttempt(hostId, registration, demo = false) {
     tabId: null, demo, consumed: false,
   };
 }
+/** Serialize the public authorization parameters, including the app hint for first-time registration. */
 export function authorizeUrl(attempt) {
   const url = new URL(AUTHORIZE);
   const params = {
@@ -70,6 +80,7 @@ export function inspectCallback(details, attempt, now = Date.now()) {
   return { code, clientId };
 }
 
+/** Exchange a code using the same redirect URI and secret verifier that created its authorization. */
 export function tokenBody(attempt, callback) {
   return new URLSearchParams({
     grant_type: "authorization_code", client_id: callback.clientId,
@@ -78,6 +89,7 @@ export function tokenBody(attempt, callback) {
   });
 }
 
+/** Request JSON with browser-safe defaults and report failures through stage-specific codes. */
 export async function requestJson(url, init = {}, stage = "request") {
   let response;
   try {
@@ -91,6 +103,7 @@ export async function requestJson(url, init = {}, stage = "request") {
   catch { throw new PocError(`${stage}_invalid_json`); }
 }
 
+/** Pin issuer and primary endpoints, then reject cross-origin signing-key or revocation endpoints. */
 export function validateMetadata(metadata) {
   if (metadata.issuer !== AUTH_ORIGIN || metadata.token_endpoint !== TOKEN || metadata.authorization_endpoint !== AUTHORIZE) {
     throw new PocError("unexpected_oidc_metadata");
@@ -102,6 +115,7 @@ export function validateMetadata(metadata) {
   return metadata;
 }
 
+/** Verify the RS256 signature and required identity claims against Unix-second time. */
 export async function verifyIdToken(jwt, jwks, expected, now = Date.now() / 1000) {
   if (typeof jwt !== "string") throw new PocError("missing_id_token");
   const parts = jwt.split(".");
@@ -129,11 +143,13 @@ export async function verifyIdToken(jwt, jwks, expected, now = Date.now() / 1000
   return claims;
 }
 
+/** Collect text through EOF and require an explicit response.completed event before reporting success. */
 export async function consumeResponseStream(stream, onDelta = () => {}) {
   if (!stream) throw new PocError("missing_response_stream");
   const reader = stream.getReader();
   const decoder = new TextDecoder();
   let buffer = "", completed = false;
+  // Join SSE data lines before parsing; DONE alone is not proof that the model response completed.
   function event(block) {
     const data = block.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trimStart()).join("\n");
     if (!data || data === "[DONE]") return;

@@ -1,18 +1,24 @@
+/** Wires the experimental authorization page to browser callbacks, one inference request, and redacted logs. */
+
 import { AUTH_ORIGIN, RESOURCE, TOKEN, PocError, makeAttempt, authorizeUrl, inspectCallback, tokenBody, requestJson, validateMetadata, verifyIdToken, consumeResponseStream } from "./core.mjs";
 
 const $ = (id) => document.getElementById(id);
 const records = [];
+// Attempts, credentials, and request controllers belong to this page and are never serialized.
 let pending = null, session = null, metadata = null, busy = false, controller = null;
 let expiryTimer = null;
 
+/** Render only structured stage results that are also safe to include in the exported report. */
 function log(stage, result, detail = "") {
   records.push({ at: new Date().toISOString(), stage, result, detail });
   $("log").textContent = records.map((r) => `${r.at} | ${r.stage} | ${r.result}${r.detail ? ` | ${r.detail}` : ""}`).join("\n");
 }
+/** Collapse unexpected failures to a generic code before sending them to the visible log. */
 function report(stage, error) {
   // Never log raw fetch errors, server response bodies, JWTs or callback URLs.
   log(stage, "FAIL", error instanceof PocError ? error.code : "unexpected_error_redacted");
 }
+/** Gate controls on the current attempt/session so interactive steps cannot overlap. */
 function render() {
   for (const id of ["callback-test", "preflight", "login"]) $(id).disabled = busy || !!pending || !!session;
   $("cancel").disabled = !pending;
@@ -20,13 +26,16 @@ function render() {
   $("model").disabled = busy || !session?.validated;
   $("revoke").disabled = busy || !session;
 }
+/** Discover and validate trusted endpoints before using them for keys or token revocation. */
 async function oidc() {
   metadata = validateMetadata(await requestJson(`${AUTH_ORIGIN}/.well-known/openid-configuration`, {}, "oidc"));
   return metadata;
 }
+/** Close the temporary tab created by this experimental flow, tolerating an already-closed tab. */
 async function closeAuthTab(attempt) {
   if (attempt?.tabId != null) await chrome.tabs.remove(attempt.tabId).catch(() => {});
 }
+/** Clear pending callback state and its deadline before closing the temporary authorization tab. */
 async function cancelAttempt(reason) {
   const attempt = pending;
   pending = null;
@@ -35,6 +44,7 @@ async function cancelAttempt(reason) {
   log("authorization", "STOP", reason);
   render();
 }
+/** Attempt remote refresh-token revocation and always clear the local session afterward. */
 async function revoke() {
   if (!session) return;
   const current = session;
@@ -59,6 +69,7 @@ async function revoke() {
   }
 }
 
+/** Exchange and verify credentials, persist registration metadata, then load visible account models. */
 async function completeAuthorization(attempt, callback) {
   busy = true; render();
   try {
@@ -66,6 +77,7 @@ async function completeAuthorization(attempt, callback) {
       method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: tokenBody(attempt, callback),
     }, "token_exchange");
+    // Keep the new tokens available for cleanup, but block inference until identity and scope checks pass.
     session = { tokens, clientId: callback.clientId, validated: false };
     log("token_exchange", "PASS", "HTTP_200");
     if (!tokens.access_token || tokens.token_type?.toLowerCase() !== "bearer") throw new PocError("unexpected_token_response");
@@ -111,6 +123,7 @@ chrome.webRequest.onBeforeRequest.addListener((details) => {
   void completeAuthorization(attempt, callback);
 }, { urls: ["http://127.0.0.1/*"], types: ["main_frame"] });
 
+/** Start either a synthetic browser callback probe or a real authorization attempt. */
 async function begin(demo) {
   let startedAttempt;
   busy = true; render();
@@ -124,6 +137,7 @@ async function begin(demo) {
     pending.tabId = tab.id;
     expiryTimer = setTimeout(() => void cancelAttempt("timeout"), demo ? 15000 : 600000);
     let target;
+    // Demo navigation tests webRequest capture only; its synthetic code is never exchanged for tokens.
     if (demo) {
       const url = new URL(pending.redirectUri);
       url.search = new URLSearchParams({ state: pending.state, code: "poc-synthetic-code", client_id: "poc-synthetic-client" }).toString();
@@ -143,9 +157,11 @@ async function begin(demo) {
   }
 }
 
+// Button handlers share the same state renderer so each stage exposes only its available actions.
 $("callback-test").addEventListener("click", () => void begin(true));
 $("login").addEventListener("click", () => void begin(false));
 $("cancel").addEventListener("click", () => void cancelAttempt("user_cancelled"));
+// Preflight verifies discovery and public-key reachability without creating an authenticated session.
 $("preflight").addEventListener("click", async () => {
   busy = true; render();
   try {
@@ -160,6 +176,7 @@ $("preflight").addEventListener("click", async () => {
 $("revoke").addEventListener("click", async () => {
   busy = true; render(); await revoke(); busy = false; render();
 });
+// A single bounded request proves subscription inference; the terminal event determines success.
 $("infer").addEventListener("click", async () => {
   if (!session?.validated) return;
   busy = true; render(); $("output").textContent = "";
@@ -182,6 +199,7 @@ $("infer").addEventListener("click", async () => {
     busy = false; render();
   }
 });
+// Export the redacted stage records, then release the temporary download URL.
 $("export").addEventListener("click", () => {
   const report = { version: "0.1.0", officialSupport: "not_established_for_browser_only_flow", records };
   const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: "application/json" }));
@@ -189,6 +207,7 @@ $("export").addEventListener("click", () => {
   link.href = url; link.download = "siwc-poc-redacted-results.json"; link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 });
+// Warn before navigation discards a live attempt or the page-owned credential session.
 window.addEventListener("beforeunload", (event) => {
   if (session || pending) { event.preventDefault(); event.returnValue = ""; }
 });

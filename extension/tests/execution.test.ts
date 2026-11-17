@@ -1,3 +1,4 @@
+/** Offline state-machine coverage for ownership, durable events, cancellation races, and failures. */
 import test from "node:test";
 import assert from "node:assert/strict";
 import { IDBFactory, IDBObjectStore } from "fake-indexeddb";
@@ -10,6 +11,7 @@ import { TokenSessionError } from "../src/auth/token-session";
 
 const binding = { connectionRevisionId: "siwc:one:v1", modelId: "model-one", accountRegistrationId: "registration-one" };
 const input = (requestId = crypto.randomUUID(), sessionId = "session-one"): TurnInput => ({ requestId, sessionId, binding: { ...binding }, prompt: "Explain the selected text." });
+/** Pause a specific asynchronous boundary without depending on arbitrary timing. */
 const deferred = <T = void>() => {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>(yes => { resolve = yes; });
@@ -28,11 +30,13 @@ function lockManager(): Pick<LockManager, "request"> {
     },
   } as Pick<LockManager, "request">;
 }
+/** Isolate each runner with a fresh database and deterministic lock manager. */
 async function setup() {
   const repository = await TurnRepository.open({ name: crypto.randomUUID(), indexedDB: new IDBFactory() });
   const owner = (await ExecutionOwner.acquire({ locks: lockManager() }))!;
   return { repository, owner, runner: new TaskRunner({ repository, owner, flushMs: 5 }) };
 }
+/** Construct the next valid transition, allowing tests to override one invariant at a time. */
 function event(turn: TurnRecord, type: TurnEvent["type"], extra: Partial<TurnEvent> = {}): TurnEvent {
   return { protocolVersion: 1, requestId: turn.requestId, sessionId: turn.sessionId, turnId: turn.id, eventSeq: turn.eventSeq + 1, type, at: Date.now(), ...extra };
 }
@@ -60,6 +64,7 @@ test("commits frozen binding, prompt and turn before calling a provider", async 
     assert.equal(turn.prompt, "Explain the selected text.");
     onDelta("你好"); onDelta(" world"); seen.resolve();
   });
+  // Caller mutations after run() must not alter the input snapshot or durable binding.
   request.binding.modelId = "replaced-after-send";
   request.prompt = "mutated";
   await seen.promise;
@@ -103,6 +108,7 @@ test("another model, revision or registration cannot silently replace a session 
 
 test("quota failure aborts session and turn transaction and prevents a network call", async () => {
   const { repository, owner, runner } = await setup(); let calls = 0;
+  // Inject quota failure inside the transaction so session and turn writes must roll back.
   const original = IDBObjectStore.prototype.add;
   IDBObjectStore.prototype.add = function (...args) {
     if (this.name === "turns") throw new DOMException("Quota exceeded", "QuotaExceededError");
@@ -158,6 +164,7 @@ test("executor output is sealed before the final database writes finish", async 
   const { repository, owner, runner } = await setup();
   const flushing = deferred(); const releaseWrite = deferred(); let emit!: (text: string) => void;
   const original = repository.appendEvent.bind(repository);
+  // Hold the final delta write after the executor settles, then attempt another callback.
   repository.appendEvent = async event => {
     if (event.type === "delta") { flushing.resolve(); await releaseWrite.promise; }
     return original(event);
@@ -171,6 +178,7 @@ test("executor output is sealed before the final database writes finish", async 
 
 test("Stop during the success transaction rolls it back and commits cancelled instead", async () => {
   const { repository, owner, runner } = await setup();
+  // Cancel during the uncommitted success write to test rollback rather than a late Stop.
   const original = IDBObjectStore.prototype.put;
   IDBObjectStore.prototype.put = function (...args) {
     const request = original.apply(this, args);
@@ -280,6 +288,7 @@ test("real response parsing persists format, server failure and transport failur
     controller.close();
   } });
   const sse = (body: ReadableStream<Uint8Array> | null) => new Response(body, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+  // Exercise real parsing, including malformed UTF-8 and transport loss after partial text.
   const fixtures: { response: () => Response; code: string; output: string }[] = [
     { response: () => new Response('{"private":"Bearer fixture-secret"}', { status: 200, headers: { "Content-Type": "application/json" } }), code: "responses_unexpected_content_type", output: "" },
     { response: () => sse(null), code: "missing_response_stream", output: "" },

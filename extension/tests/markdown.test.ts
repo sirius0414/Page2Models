@@ -1,9 +1,11 @@
+/** Static-render regressions for Markdown fidelity, safe navigation, citation verification, and accessibility. */
 import test from "node:test";
 import assert from "node:assert/strict";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MarkdownAnswer, CopyButton, safeMarkdownUrl } from "../src/ui/markdown";
 
+// Exercise the production Markdown component without mounting a browser or loading remote assets.
 const render = (text: string) => renderToStaticMarkup(React.createElement(MarkdownAnswer, { text }));
 
 test("source-shaped links require the actual turn-scoped label and URL, ordinary links stay navigable", () => {
@@ -24,6 +26,7 @@ test("Markdown renders headings, emphasis, lists, links and GFM tables", () => {
   assert.match(html, /class="markdown-table-scroll"[^>]*tabindex="0"/);
 });
 
+// Adversarial markup is intentionally literal code and must remain escaped in the rendered output.
 test("fenced and indented code preserve literal text and supply accessible copy controls", () => {
   const html = render("```typescript\nconst html = '<img src=x onerror=alert(1)>';\n  // 缩进\n```\n\n    indented();");
   assert.equal((html.match(/class="code-block"/g) ?? []).length, 2);
@@ -36,6 +39,7 @@ test("fenced and indented code preserve literal text and supply accessible copy 
   assert.ok(html.includes("<code>indented();</code>"));
 });
 
+// Real streams may stop mid-fence; the partial answer must remain readable and copyable.
 test("partially streamed Markdown keeps visible content without requiring a closing fence", () => {
   const html = render("答案如下。\n\n```js\nconst count = 1;\nconsole.log(");
   assert.ok(html.includes("答案如下。"));
@@ -64,6 +68,7 @@ test("link policy rejects encoded scheme confusion and extension navigation", ()
   for (const link of ["https://example.com/a?b=c#d", "http://localhost:3000", "mailto:hello@example.com", "#answer-a-fn-1"]) assert.equal(safeMarkdownUrl(link), link);
 });
 
+// Repeated footnote numbers in different answers must resolve to different DOM targets.
 test("footnotes stay unique across answers and remain local links", () => {
   const html = renderToStaticMarkup(React.createElement(React.Fragment, null,
     React.createElement(MarkdownAnswer, { text: "第一条[^1]\n\n[^1]: 注释一" }),

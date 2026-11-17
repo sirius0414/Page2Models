@@ -1,3 +1,5 @@
+/** Covers protocol normalization, tool-call pairing, sanitized transcripts, and custom connection storage. */
+
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createProviderAdapter, snapshotProviderTranscript, type ToolDefinition, type ProviderTranscript } from "../src/providers/adapter";
@@ -6,12 +8,14 @@ import { consumeResponseStream } from "../src/auth/protocol";
 
 const tools: ToolDefinition[] = ["web_search", "read_source"].map(name => ({ name, description: name, parameters: { type: "object", properties: {}, additionalProperties: false } }));
 const controller = () => new AbortController();
+/** Encode provider events as a deliberately fragmented stream; Chat Completions can add DONE. */
 function sse(events: unknown[], done = false): Response {
   const body = events.map(event => `data: ${JSON.stringify(event)}\n\n`).join("") + (done ? "data: [DONE]\n\n" : "");
   // Split inside JSON and UTF-8 code points, exercising the stream accumulator.
   const bytes = new TextEncoder().encode(body);
   return new Response(new ReadableStream({ start(stream) { for (let i = 0; i < bytes.length; i += 7) stream.enqueue(bytes.slice(i, i + 7)); stream.close(); } }), { headers: { "content-type": "text/event-stream" } });
 }
+/** Model Responses arguments appearing incrementally and again in authoritative completed output. */
 function responseTool(id: string, name: string, args = "{}", namespace?: string): Response {
   const item = { type: "function_call", id: `fc_${id}`, call_id: id, name, arguments: "", ...(namespace ? { namespace } : {}) };
   const complete = { ...item, arguments: args };
@@ -26,6 +30,7 @@ function responseTool(id: string, name: string, args = "{}", namespace?: string)
     ] } },
   ]);
 }
+/** Model a Chat Completions tool call split across deltas before its required finish marker. */
 function chatTool(id: string, name: string, args = "{}"): Response {
   return sse([
     { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id, type: "function", function: { name, arguments: args.slice(0, 1) } }] }, finish_reason: null }] },
@@ -33,6 +38,7 @@ function chatTool(id: string, name: string, args = "{}"): Response {
     { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
   ], true);
 }
+/** Emit the same visible text using each protocol's own completion conventions. */
 function answer(protocol: ProviderProtocol, text = "正文核对完成。"): Response {
   return protocol === "chat-completions" ? sse([
     { choices: [{ index: 0, delta: { content: text }, finish_reason: null }] },
@@ -42,6 +48,7 @@ function answer(protocol: ProviderProtocol, text = "正文核对完成。"): Res
 }
 
 for (const protocol of ["siwc", "responses", "chat-completions"] as const) {
+  // Exercise full continuation requests so wire-format differences are checked beyond parser unit cases.
   test(`${protocol}: real adapter completes search → read → answer with paired outputs and unchanged model`, async () => {
     const requests: { url: string; body: any; init: RequestInit }[] = [];
     const responses = [
@@ -92,6 +99,7 @@ for (const protocol of ["siwc", "responses", "chat-completions"] as const) {
   });
 }
 
+// Invalid pairing must fail before any incomplete continuation is sent or persisted.
 test("tool results require complete unique call pairing; caller fields cannot enter transcript", async () => {
   const adapter = createProviderAdapter({ protocol: "responses", baseUrl: "https://model.example/v1", getCredential: () => "key", fetch: async () => responseTool("1", "web_search") });
   const { transcript } = await adapter.request({ model: "same", messages: [], tools, signal: controller().signal, onDelta: () => {} });
@@ -127,6 +135,7 @@ test("transcript rejects orphaned results and incomplete pending-call metadata",
 });
 
 for (const protocol of ["siwc", "responses", "chat-completions"] as const) {
+  // A repeated call may reuse evidence, but the next request should contain only one matching pair.
   test(`${protocol}: replayed call ID uses one continuation pair and rejects empty final output`, async () => {
     const responses = [
       protocol === "chat-completions" ? chatTool("replay", "web_search") : responseTool("replay", "web_search"),
@@ -172,6 +181,7 @@ test("legacy Fast SSE refuses tool calls only present in completed response", as
   await assert.rejects(consumeResponseStream(response.body), { code: "fast_tool_call_received" });
 });
 
+// Persistent revisions retain history while actual credential values remain in private memory.
 test("custom connection URL rules, immutable revisions, tombstones and memory-only credentials", async () => {
   assert.equal(normalizeBaseUrl("http://localhost:1234/v1/"), "http://localhost:1234/v1");
   for (const url of ["http://example.com/v1", "https://user:pass@example.com/v1", "https://example.com/v1?key=secret", "file:///tmp/model"]) assert.throws(() => normalizeBaseUrl(url));
