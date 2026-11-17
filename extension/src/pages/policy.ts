@@ -1,6 +1,9 @@
+/** Shared URL, document identity, and sender rules for browser page access. */
 import type { DocumentIdentity } from "../materials/types";
 
+/** Product authorization is separate from Chrome's host or activeTab permission. */
 export type PagePermission = "public" | "document" | "site" | "required";
+/** Metadata safe to inspect before any page body is read. */
 export interface PageInfo {
   identity: DocumentIdentity;
   title: string;
@@ -18,6 +21,7 @@ export function isSiwcCallbackUrl(value: unknown): boolean {
   } catch { return false; }
 }
 
+/** Accept ordinary HTTP(S) documents, excluding credentials and the OAuth callback. */
 export function pageUrl(value: unknown): URL | null {
   if (typeof value !== "string" || value.length > 8192 || isSiwcCallbackUrl(value)) return null;
   try {
@@ -28,10 +32,12 @@ export function pageUrl(value: unknown): URL | null {
 
 /** Product authorization uses the complete route, including query and fragment. */
 export function documentKey(url: string): string { return pageUrl(url)?.href ?? ""; }
+/** Include the navigation epoch so leaving and returning to one URL invalidates access. */
 export function sameDocument(a: DocumentIdentity, b: DocumentIdentity): boolean {
   return a.tabId === b.tabId && a.frameId === b.frameId && a.documentId === b.documentId &&
     a.navigationEpoch === b.navigationEpoch && a.documentKey === b.documentKey && a.url === b.url;
 }
+/** Convert an exact product origin into Chrome's broader host match pattern. */
 export function permissionPattern(origin: string): string {
   const url = pageUrl(origin);
   if (!url || url.origin !== origin) throw new Error("invalid_page_origin");

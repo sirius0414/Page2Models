@@ -1,9 +1,13 @@
+/** Drives bounded background renewal while delegating credential ownership to TokenSession. */
+
 import { TokenSessionError, type TokenErrorCode, type TokenStatus } from "./token-session";
 
+/** Narrow session contract keeps scheduling independent of network and credential storage. */
 export interface RefreshSession {
   status(): TokenStatus;
   refresh(): Promise<TokenStatus>;
 }
+/** Secret-free scheduler snapshot; all timestamps are Unix milliseconds. */
 export interface RefreshSchedulerStatus {
   state: "idle" | "scheduled" | "refreshing" | "paused" | "stopped" | "disposed";
   attemptsUsed: number;
@@ -12,11 +16,13 @@ export interface RefreshSchedulerStatus {
   pauseReason?: "retry_budget_exhausted" | "terminal_error" | "refresh_timing_invalid";
   lastError?: TokenErrorCode;
 }
+/** Observational events for diagnostics, emitted without token or provider response data. */
 export type RefreshSchedulerEvent =
   | { type: "attempt"; attempt: number }
   | { type: "refreshed" }
   | { type: "failed"; code: TokenErrorCode; retrying: boolean };
 
+/** Injectable clock, timers, and observers support browser lifecycle handling and deterministic tests. */
 export interface RefreshSchedulerOptions {
   now?: () => number;
   setTimer?: (callback: () => void, delayMs: number) => unknown;
@@ -40,6 +46,7 @@ export class RefreshScheduler {
   #timer?: unknown;
   #enabled = false;
   #disposed = false;
+  // Clearing the scheduler invalidates completion handlers from earlier runs.
   #generation = 0;
   #inFlight = false;
   #attempts = 0;
@@ -53,6 +60,7 @@ export class RefreshScheduler {
     this.#clearTimer = options.clearTimer ?? (timer => clearTimeout(timer as ReturnType<typeof setTimeout>));
   }
 
+  /** Enable scheduling without resetting an exhausted retry budget. */
   start(): void {
     if (this.#disposed) return;
     this.#enabled = true;
@@ -102,6 +110,7 @@ export class RefreshScheduler {
     this.#changed();
   }
 
+  /** Stop timers and ignore pending results; the session controls actual network cancellation. */
   clear(): void {
     this.#enabled = false;
     this.#generation += 1;
@@ -110,6 +119,7 @@ export class RefreshScheduler {
     this.#changed();
   }
 
+  /** Permanently stop scheduling when the execution owner is destroyed. */
   dispose(): void {
     this.#disposed = true;
     this.clear();
@@ -128,6 +138,7 @@ export class RefreshScheduler {
     try { this.options.onChange?.(this.status()); } catch { /* Rendering is optional. */ }
   }
 
+  /** Spend one attempt and resume only after a valid future schedule or retry delay is available. */
   #run(): void {
     if (this.#attempts >= MAX_ATTEMPTS) {
       this.#pause = "retry_budget_exhausted"; this.#changed(); return;

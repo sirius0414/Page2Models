@@ -1,9 +1,14 @@
+/** Normalizes SIWC, Responses, and Chat Completions into validated text/tool continuation turns. */
+
 import { abortCheck, object, ProtocolError, providerErrorCode, RESOURCE, type Fetcher, type InputMessage } from "../auth/protocol";
 import { connectionEndpoint, type ProviderProtocol } from "./connections";
 
+/** Provider call identity with bounded, object-shaped JSON arguments preserved for replay checks. */
 export interface ToolCall { id: string; name: string; arguments: string }
+/** Function schema advertised to the provider for the current request. */
 export interface ToolDefinition { name: string; description: string; parameters: Record<string, unknown> }
 type OutputContent = { type: "output_text"; text: string; annotations: [] } | { type: "refusal"; refusal: string };
+/** Closed set of provider continuation records that may cross the persistence boundary. */
 export type TranscriptItem =
   | { type: "message"; role: "assistant"; content: OutputContent[]; id?: string; status?: "completed"; phase?: "commentary" | "final_answer" }
   | { type: "function_call"; call_id: string; name: string; arguments: string; id?: string; namespace?: string }
@@ -11,11 +16,14 @@ export type TranscriptItem =
   | { type: "reasoning"; id: string; summary: { type: "summary_text"; text: string }[]; encrypted_content?: string }
   | { type: "chat_message"; role: "assistant"; content: string | null; tool_calls?: { id: string; type: "function"; function: { name: string; arguments: string } }[] }
   | { type: "chat_message"; role: "tool"; tool_call_id: string; content: string };
+/** Protocol-bound history; pending calls must exactly match unresolved calls in its items. */
 export interface ProviderTranscript { protocol: ProviderProtocol; items: TranscriptItem[]; pendingCalls: ToolCall[] }
+/** A single model turn with optional paired continuation history and incremental text delivery. */
 export interface ProviderRequest {
   model: string; messages: InputMessage[]; transcript?: ProviderTranscript; tools?: ToolDefinition[];
   signal: AbortSignal; onDelta: (text: string) => void | Promise<void>;
 }
+/** Common turn/continuation API used by the execution engine regardless of wire protocol. */
 export interface ProviderAdapter {
   request(request: ProviderRequest): Promise<{ calls: ToolCall[]; transcript: ProviderTranscript }>;
   appendToolResults(transcript: ProviderTranscript, results: { callId: string; output: string }[]): ProviderTranscript;
@@ -23,10 +31,12 @@ export interface ProviderAdapter {
 const NAMESPACE = "page2models";
 const MAX_TRANSCRIPT = 2_000_000;
 const isString = (value: unknown, max = MAX_TRANSCRIPT, empty = true): value is string => typeof value === "string" && value.length <= max && (empty || !!value.length);
+/** Enforce field size/type bounds before copying data into a transcript. */
 function requiredString(value: unknown, max = MAX_TRANSCRIPT, empty = false): string {
   if (!isString(value, max, empty)) throw new ProtocolError("invalid_provider_transcript");
   return value;
 }
+/** Validate a complete tool call without interpreting or executing its JSON arguments. */
 function callSnapshot(raw: unknown): ToolCall {
   const value = object(raw);
   const call = { id: requiredString(value.id, 200), name: requiredString(value.name, 200), arguments: requiredString(value.arguments, 32_000, true) };
@@ -35,6 +45,7 @@ function callSnapshot(raw: unknown): ToolCall {
   return call;
 }
 
+/** Rebuild supported output records field by field, discarding incidental provider metadata. */
 function snapshotItem(raw: unknown): TranscriptItem {
   const value = object(raw);
   const id = value.id === undefined ? {} : { id: requiredString(value.id, 200) };
@@ -86,6 +97,7 @@ export function snapshotProviderTranscript(raw: ProviderTranscript): ProviderTra
   const transcript = { protocol: raw.protocol, items: raw.items.map(snapshotItem), pendingCalls: raw.pendingCalls.map(callSnapshot) };
   if (transcript.items.some(item => (raw.protocol === "chat-completions") !== (item.type === "chat_message")) ||
       new Set(transcript.pendingCalls.map(call => call.id)).size !== transcript.pendingCalls.length || JSON.stringify(transcript).length > MAX_TRANSCRIPT) throw new ProtocolError("invalid_provider_transcript");
+  // Reconstruct unresolved calls from history instead of trusting separately stored pending metadata.
   const pending = new Map<string, ToolCall>();
   const addCall = (call: ToolCall) => {
     if (pending.has(call.id)) throw new ProtocolError("unpaired_tool_calls");
@@ -142,11 +154,13 @@ async function consumeSse(stream: ReadableStream<Uint8Array> | null, signal: Abo
   } finally { signal.removeEventListener("abort", cancel); cancel(); reader.releaseLock(); }
 }
 
+/** Parse an SSE payload as an object and expose a stable code for malformed provider data. */
 function jsonEvent(data: string): Record<string, unknown> {
   try { const result = JSON.parse(data); if (!result || typeof result !== "object" || Array.isArray(result)) throw new Error(); return result; }
   catch { throw new ProtocolError("invalid_sse_json"); }
 }
 
+/** Tool calls must be unique, within budget, and limited to functions advertised on this turn. */
 function checkCalls(calls: ToolCall[], tools?: ToolDefinition[]): void {
   if (calls.length && !tools?.length) throw new ProtocolError("fast_tool_call_received");
   if (calls.length > 12 || new Set(calls.map(call => call.id)).size !== calls.length) throw new ProtocolError("invalid_tool_call");
@@ -198,6 +212,7 @@ function deduplicateCompletedCalls(items: TranscriptItem[]): TranscriptItem[] {
   });
 }
 
+/** Reconcile Responses deltas with authoritative completed items before exposing executable calls. */
 async function consumeResponses(response: Response, request: ProviderRequest): Promise<{ calls: ToolCall[]; items: TranscriptItem[] }> {
   const output = new Map<number, Record<string, unknown>>();
   const doneItems = new Set<number>();
@@ -263,6 +278,7 @@ async function consumeResponses(response: Response, request: ProviderRequest): P
   return { calls, items };
 }
 
+/** Assemble indexed Chat Completions fragments and require both a valid finish reason and DONE. */
 async function consumeChat(response: Response, request: ProviderRequest): Promise<{ calls: ToolCall[]; items: TranscriptItem[] }> {
   const fragments = new Map<number, { id: string; name: string; arguments: string }>();
   let text = "", finish: string | undefined;
@@ -321,6 +337,7 @@ async function consumeChat(response: Response, request: ProviderRequest): Promis
     ...(calls.length ? { tool_calls: calls.map(call => ({ id: call.id, type: "function" as const, function: { name: call.name, arguments: call.arguments } })) } : {}) }] };
 }
 
+/** Bind one protocol/endpoint while acquiring credentials only when an actual request is ready. */
 export function createProviderAdapter(options: {
   protocol: ProviderProtocol; baseUrl?: string; getCredential: () => Promise<string> | string; fetch?: Fetcher;
 }): ProviderAdapter {
@@ -337,6 +354,7 @@ export function createProviderAdapter(options: {
         if (!["user", "assistant", "system", "developer"].includes(message.role) || !isString(message.content, 100_000, true)) throw new ProtocolError("invalid_provider_request");
         return { role: options.protocol === "siwc" && message.role === "system" ? "developer" : message.role, content: message.content };
       });
+      // Responses and Chat Completions encode the same function schemas differently; SIWC adds a namespace.
       const functions = request.tools?.map(tool => ({ type: "function", name: tool.name, description: tool.description, parameters: tool.parameters, strict: true }));
       const body = options.protocol === "chat-completions"
         ? { model: request.model, messages: [...messages, ...prior.items.map(item => { const { type: _type, ...message } = item; return message; })], stream: true,
@@ -369,6 +387,7 @@ export function createProviderAdapter(options: {
       abortCheck(request.signal);
       return { calls: result.calls, transcript: snapshotProviderTranscript({ protocol: options.protocol, items: [...prior.items, ...result.items], pendingCalls: result.calls }) };
     },
+    /** Pair every pending call exactly once before a continuation can be sent. */
     appendToolResults(raw, results) {
       const transcript = snapshotProviderTranscript(raw);
       if (transcript.protocol !== options.protocol || results.length !== transcript.pendingCalls.length || new Set(results.map(result => result.callId)).size !== results.length ||

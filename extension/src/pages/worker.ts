@@ -1,3 +1,4 @@
+/** Trusted service-worker coordinator for document grants, capture, and selection delivery. */
 import { createMaterialSnapshot, snapshotDocumentIdentity, snapshotMaterial, type DocumentIdentity, type MaterialSnapshot } from "../materials/types";
 import { pageDocumentAction } from "./extract";
 import { documentKey, isKnownPublicDocument, isSiwcCallbackUrl, isTrustedPageSender, pageUrl, permissionPattern, permissionPatternCovers, sameDocument, type PageInfo } from "./policy";
@@ -7,7 +8,9 @@ const SESSION_KEY = "pageAccessSessionV1";
 const SITE_KEY = "pageRememberedOriginsV1";
 const TEMP_HOST_KEY = "pageTemporaryHostOriginsV1";
 const MENU = "page2models-add-selection";
+/** Epochs distinguish repeated visits even when Chrome reuses a document ID for a route. */
 interface Navigation { url: string; documentId: string; epoch: number }
+/** Session state survives worker suspension, but document grants expire at browser restart. */
 interface PageState {
   navigation: Record<string, Navigation>;
   grants: Record<string, DocumentIdentity>;
@@ -18,13 +21,16 @@ interface PageState {
 const emptyState = (): PageState => ({ navigation: {}, grants: {}, gestures: {}, temporaryOrigins: [], selections: [] });
 let state = emptyState();
 let sites: string[] = [];
+// Keep pre-approval selection hints in memory; only captured, authorized material is persisted.
 let pendingSelection: { identity: DocumentIdentity; text?: string } | undefined;
 let selectionError: string | undefined;
 const selectionEntryNavigations = new Map<number, { readers: number; revision: number }>();
 let writes = Promise.resolve();
 let initialized = false;
+// A revoke/regrant cycle must still invalidate captures started under the earlier permission.
 const permissionRevisions = new Map<string, number>();
 const bumpPermission = (origin: string) => permissionRevisions.set(origin, (permissionRevisions.get(origin) ?? 0) + 1);
+// Restore trusted state before handling events or exposing page metadata.
 const ready = (async () => {
   await chrome.storage.session.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
   const [session, local, temporary] = await Promise.all([chrome.storage.session.get(SESSION_KEY), chrome.storage.local.get(SITE_KEY), chrome.storage.local.get(TEMP_HOST_KEY)]);
@@ -56,6 +62,7 @@ const ready = (async () => {
   }
   initialized = true;
 })();
+/** Queue immutable snapshots so slower storage writes cannot overwrite newer state. */
 function save(): Promise<void> {
   const snapshot = structuredClone(state);
   writes = writes.catch(() => {}).then(async () => {
@@ -64,6 +71,7 @@ function save(): Promise<void> {
   });
   return writes;
 }
+/** Notify any mounted extension UI; no receiver is a normal background-worker state. */
 function changed(): void {
   void chrome.runtime.sendMessage({ channel: "page2models.pages.changed" }).catch(() => {});
 }
@@ -77,8 +85,10 @@ const safeCodes = new Set([
   "selection_lost", "selection_unsupported", "selection_changed", "page_budget_exceeded", "page_node_budget_exceeded",
   "page_incomplete", "page_empty", "page_changed",
 ]);
+/** Hide arbitrary exception details behind the fixed page error vocabulary. */
 function errorCode(error: unknown): string { return error instanceof Error && safeCodes.has(error.message) ? error.message : "page_read_failed"; }
 
+/** Release only temporary host access that no surviving document or site still needs. */
 async function releaseUnusedOrigin(origin: string): Promise<void> {
   if (!state.temporaryOrigins.some(item => permissionPattern(item) === permissionPattern(origin)) || sites.some(site => permissionPattern(site) === permissionPattern(origin))) return;
   if (Object.values(state.grants).some(item => permissionPattern(pageUrl(item.url)!.origin) === permissionPattern(origin))) return;
@@ -86,6 +96,7 @@ async function releaseUnusedOrigin(origin: string): Promise<void> {
   // Only remove a permission this document flow added, never pre-existing host grants.
   await chrome.permissions.remove({ origins: [permissionPattern(origin)] }).catch(() => false);
 }
+/** Advance identity and clear document-scoped authorization after navigation. */
 function invalidate(tabId: number, url?: string, documentId?: string): void {
   const key = String(tabId);
   const previous = state.navigation[key];
@@ -101,6 +112,7 @@ function invalidate(tabId: number, url?: string, documentId?: string): void {
   changed();
 }
 
+/** Resolve the active top frame and reconcile missed navigation events after suspension. */
 async function identityFor(tabId: number): Promise<DocumentIdentity> {
   await ready;
   const frame = await chrome.webNavigation.getFrame({ tabId, frameId: 0 }).catch(() => undefined);
@@ -112,11 +124,13 @@ async function identityFor(tabId: number): Promise<DocumentIdentity> {
   const current = state.navigation[String(tabId)];
   return { url: frame.url, tabId, frameId: 0, documentId: frame.documentId, navigationEpoch: current.epoch, documentKey: documentKey(frame.url) };
 }
+/** Re-read browser identity rather than trusting a document reference from the UI. */
 async function assertIdentity(expected: DocumentIdentity): Promise<DocumentIdentity> {
   const current = await identityFor(expected.tabId);
   if (!sameDocument(expected, current)) fail("page_document_changed");
   return current;
 }
+/** Combine product consent with current browser permission without touching the DOM. */
 async function info(identity: DocumentIdentity): Promise<PageInfo> {
   await assertIdentity(identity);
   const tab = await chrome.tabs.get(identity.tabId).catch(() => undefined);
@@ -129,11 +143,13 @@ async function info(identity: DocumentIdentity): Promise<PageInfo> {
   const permission = sites.includes(origin) && durable ? "site" : grant && sameDocument(grant, identity) ? "document" : isKnownPublicDocument(identity.url) ? "public" : "required";
   return { identity, title: (tab.title ?? origin).slice(0, 2000), origin, permission, browserPermission };
 }
+/** Ignore browser-internal tabs and unsupported URLs in the active window. */
 async function currentPage(): Promise<PageInfo | null> {
   const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   if (tab?.id === undefined || !pageUrl(tab.url)) return null;
   return info(await identityFor(tab.id));
 }
+/** Require both consent layers and a loaded tab before or after an asynchronous read. */
 async function readable(expected: DocumentIdentity): Promise<PageInfo> {
   const page = await info(expected);
   if (page.permission === "required") fail("page_permission_required");
@@ -142,6 +158,7 @@ async function readable(expected: DocumentIdentity): Promise<PageInfo> {
   if (tab.status === "loading") fail("page_loading");
   return page;
 }
+/** Bind the injection result to one document and permission revision across every await. */
 async function capture(expected: DocumentIdentity, kind: "page" | "selection", expectedText?: string): Promise<MaterialSnapshot> {
   const origin = pageUrl(expected.url)!.origin;
   const permissionRevision = permissionRevisions.get(origin) ?? 0;
@@ -170,6 +187,7 @@ async function capture(expected: DocumentIdentity, kind: "page" | "selection", e
   await readable(expected); assertPermissionRevision();
   return material;
 }
+/** Persist a bounded inbox entry before notifying the UI that a delivery is ready. */
 async function enqueueSelection(expected: DocumentIdentity, text?: string): Promise<void> {
   const material = await capture(expected, "selection", text);
   if (state.selections.length >= 20 || state.selections.reduce((size, item) => size + item.material.text.length, 0) + material.text.length > 200_000) fail("page_selection_queue_full");
@@ -177,6 +195,7 @@ async function enqueueSelection(expected: DocumentIdentity, text?: string): Prom
   selectionError = undefined;
   await save(); changed();
 }
+/** Complete a deferred selection only when its exact document has been authorized. */
 async function finishPending(expected: DocumentIdentity): Promise<void> {
   const pending = pendingSelection;
   if (!pending || !sameDocument(pending.identity, expected)) return;
@@ -184,6 +203,7 @@ async function finishPending(expected: DocumentIdentity): Promise<void> {
   try { await enqueueSelection(expected, pending.text); }
   catch (error) { selectionError = errorCode(error); changed(); }
 }
+/** Translate a browser gesture into a selection capture or an in-memory consent prompt. */
 async function selectionEntry(tab: chrome.tabs.Tab | undefined, text?: string, frameId = 0, eventPageUrl?: string): Promise<void> {
   // Freeze browser-event provenance before the first await. The tab may navigate
   // while getFrame is pending; a later document must never inherit this gesture.
@@ -206,6 +226,7 @@ async function selectionEntry(tab: chrome.tabs.Tab | undefined, text?: string, f
   finally { if (--observation.readers === 0) selectionEntryNavigations.delete(tab.id); }
 }
 
+/** Reuse a saved source only when identity still matches; never guess a new highlight. */
 async function locate(raw: MaterialSnapshot): Promise<SourceLocationResult> {
   const material = snapshotMaterial(raw);
   const fallback = (status: SourceLocationResult["status"], message: string): SourceLocationResult => ({ status, message });
@@ -232,6 +253,7 @@ async function locate(raw: MaterialSnapshot): Promise<SourceLocationResult> {
   return fallback(status, messages[status]);
 }
 
+/** Dispatch requests after initialization, projecting identities at the trust boundary. */
 async function handle(message: Record<string, unknown>): Promise<unknown> {
   await ready;
   const expected = () => snapshotDocumentIdentity(message.identity as DocumentIdentity);
@@ -239,6 +261,7 @@ async function handle(message: Record<string, unknown>): Promise<unknown> {
     case "current": return currentPage();
     case "page": return info(expected());
     case "capture": return capture(expected(), "page");
+    // Roll back newly added host access if navigation or validation defeats the grant.
     case "grant": {
       const identity = expected();
       try {
@@ -293,6 +316,7 @@ async function handle(message: Record<string, unknown>): Promise<unknown> {
       }
       return { items: structuredClone(state.selections), ...(pending ? { pending } : {}), ...(selectionError ? { error: selectionError } : {}) } satisfies SelectionInbox;
     }
+    // Acknowledgment follows the UI's durable draft write, making retries non-destructive.
     case "ack_selections": {
       if (!Array.isArray(message.ids) || message.ids.length > 20 || message.ids.some(id => typeof id !== "string")) fail("page_invalid_message");
       state.selections = state.selections.filter(item => !(message.ids as string[]).includes(item.deliveryId)); await save(); return;
@@ -303,6 +327,7 @@ async function handle(message: Record<string, unknown>): Promise<unknown> {
   }
 }
 
+/** Install the trusted message boundary and browser events that keep grants current. */
 export function installPageWorker(): void {
   chrome.runtime.onMessage.addListener((message: unknown, sender, respond) => {
     if (!message || typeof message !== "object" || (message as { channel?: unknown }).channel !== "page2models.pages") return;
@@ -310,6 +335,7 @@ export function installPageWorker(): void {
       respond({ ok: false, error: "page_invalid_message" }); return;
     }
     void handle(message as Record<string, unknown>).then(value => respond({ ok: true, value }), error => respond({ ok: false, error: errorCode(error) }));
+    // Keep the runtime response channel open while the asynchronous handler completes.
     return true;
   });
   const navigation = (event: { tabId: number; frameId: number; url: string; documentId?: string }) => {
@@ -333,6 +359,7 @@ export function installPageWorker(): void {
   chrome.action.onClicked.addListener(tab => {
     if (tab.id !== undefined && pageUrl(tab.url)) void ready.then(async () => { const identity = await identityFor(tab.id!); state.gestures[String(tab.id!)] = identity; await save(); changed(); }).catch(() => {});
   });
+  // Open the panel inside the browser gesture, before selection handling reaches an await.
   chrome.contextMenus.onClicked.addListener((event, tab) => {
     if (event.menuItemId !== MENU) return;
     if (tab?.id !== undefined) void chrome.sidePanel.open({ tabId: tab.id }).catch(() => {});
@@ -364,6 +391,7 @@ export function installPageWorker(): void {
     chrome.contextMenus.create({ id: MENU, title: "引用到 Page2Models", contexts: ["selection"], documentUrlPatterns: ["https://*/*", "http://*/*"] }, () => { void chrome.runtime.lastError; });
   });
   chrome.runtime.onInstalled.addListener(createMenu);
+  // Startup resets document consent while retaining explicitly remembered sites.
   chrome.runtime.onStartup.addListener(() => { void ready.then(async () => {
     const temporary = [...state.temporaryOrigins];
     state = emptyState(); pendingSelection = undefined;

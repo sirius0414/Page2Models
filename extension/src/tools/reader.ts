@@ -5,6 +5,7 @@ import { ToolError } from "./errors";
 import { publicSourceUrl } from "./policy";
 import type { SourceVersion } from "./types";
 
+/** Convert supported public responses to bounded text without rendering their HTML. */
 export function extractPublicDocument(body: string, url: string, contentType: string): { title: string; text: string } {
   if (["text/plain", "text/markdown"].includes(contentType)) {
     const text = body.trim();
@@ -23,6 +24,7 @@ export function extractPublicDocument(body: string, url: string, contentType: st
   let text = "", nodes = 0;
   const add = (part: string) => { text += part; if (text.length > 1_000_000) throw new ToolError("source_parse_budget_exceeded"); };
   const line = () => { if (text && !text.endsWith("\n")) add("\n"); };
+  // Bound depth, node count, elapsed time, and output size independently.
   const walk = (node: Node, depth: number, pre: boolean) => {
     if (++nodes > 50_000 || depth > 200 || Date.now() - started > 2000) throw new ToolError("source_parse_budget_exceeded");
     if (node.nodeType === 3) { add(pre ? node.textContent ?? "" : (node.textContent ?? "").replace(/\s+/g, " ")); return; }
@@ -54,6 +56,7 @@ export function extractPublicDocument(body: string, url: string, contentType: st
   return { title: (document.querySelector("title")?.textContent ?? "").slice(0, 2000), text };
 }
 
+/** Report narrow version evidence; requested product metadata does not prove a match. */
 export function detectSourceVersion(url: string, text: string, product: string | null, requested: string | null): SourceVersion {
   // Dates, "latest" and arbitrary digits are deliberately not version evidence.
   const explicit = /\b(?:version|release)\s*[:=]?\s*v?(\d+(?:\.\d+){0,3}(?:[-+][\w.-]+)?)/i.exec(text.slice(0, 8000));

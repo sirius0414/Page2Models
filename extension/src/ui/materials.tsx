@@ -1,3 +1,4 @@
+/** Present immutable page and selection snapshots with navigation back to their captured source. */
 import React, { useState } from "react";
 import type { MaterialSnapshot } from "../materials/types";
 import { returnToSource } from "../pages/bridge";
@@ -9,6 +10,7 @@ export function MaterialCard({ material, label, onRemove }: {
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  /** Attempt source highlighting; expose the saved excerpt when exact relocation is unavailable. */
   async function locate() {
     if (busy) return;
     setBusy(true);
@@ -41,6 +43,7 @@ export function MaterialCard({ material, label, onRemove }: {
   </div>;
 }
 
+/** Assign S-labels in manifest order and explicitly show missing stored snapshots. */
 export function TurnMaterials({ ids, materials }: { ids: string[]; materials: MaterialSnapshot[] }) {
   if (!ids.length) return null;
   return <details className="turn-materials">

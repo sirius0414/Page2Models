@@ -1,3 +1,5 @@
+/** Owns in-memory credentials, single-flight rotation, cooldowns, and best-effort remote revocation. */
+
 import { AUTH_ORIGIN, RESOURCE, TOKEN } from "./protocol.js";
 import type { OAuthIdentity, OAuthTokenResponse } from "./protocol.js";
 
@@ -11,11 +13,13 @@ export type TokenErrorCode =
   | "token_expired" | "refresh_token_expired" | "refresh_token_invalidated"
   | "refresh_token_reused" | "invalid_client" | "refresh_timing_invalid";
 
+/** Safe failure code plus an optional Unix-millisecond retry deadline. */
 export class TokenSessionError extends Error {
   readonly name = "TokenSessionError";
   constructor(readonly code: TokenErrorCode, readonly retryAt?: number) { super(code); }
 }
 
+/** Public lifecycle snapshot intentionally excludes access tokens, refresh tokens, and the nonce. */
 export interface TokenStatus {
   state: "signed_out" | "ready" | "refreshing" | "cooldown" | "expired" | "revoking" | "blocked";
   expiresAt: number | null;
@@ -26,6 +30,7 @@ export interface TokenStatus {
   subject?: string;
 }
 
+/** Runtime dependencies and timing policy; tokens are never persisted by this module. */
 export interface TokenSessionOptions {
   fetch?: typeof globalThis.fetch;
   now?: () => number;
@@ -36,6 +41,7 @@ export interface TokenSessionOptions {
   verifyRefreshedIdToken?: (jwt: string, identity: Readonly<OAuthIdentity>) => Promise<unknown>;
 }
 
+/** Private validated token set with absolute Unix-millisecond scheduling timestamps. */
 interface Credentials {
   accessToken: string;
   refreshToken: string;
@@ -54,6 +60,7 @@ const REQUIRED_SCOPES = ["resource.invoke", "chatgpt.tokens.use.direct"];
 const BASE_BACKOFF_MS = 1_000;
 const MAX_BACKOFF_MS = 60_000;
 
+/** Narrow untrusted JSON without accepting arrays as token/error records. */
 function record(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown> : undefined;
@@ -69,6 +76,7 @@ function earliestTimestamp(value: unknown): number {
   return timestamp;
 }
 
+/** Accept Retry-After as delay seconds or an HTTP date, ignoring invalid or past deadlines. */
 function retryTimestamp(header: string | null, now: number): number {
   if (header === null) return 0;
   const seconds = /^\d+(?:\.\d+)?$/.test(header.trim()) ? Number(header) : NaN;
@@ -76,6 +84,7 @@ function retryTimestamp(header: string | null, now: number): number {
   return Number.isSafeInteger(result) && result > now ? result : 0;
 }
 
+/** Recognize only explicit token-invalidating failures; provider descriptions remain private. */
 function terminalCode(body: unknown): TokenErrorCode | undefined {
   const value = record(body)?.error;
   const code = typeof value === "string" ? value : record(value)?.code;
@@ -93,6 +102,7 @@ export class TokenSession {
   #verify?: TokenSessionOptions["verifyRefreshedIdToken"];
   #skew: number;
   #timeout: number;
+  // Every clear or installation invalidates async work belonging to the previous identity.
   #generation = 0;
   #refreshCount = 0;
   #failures = 0;
@@ -127,6 +137,7 @@ export class TokenSession {
     this.#credentials = credentials;
   }
 
+  /** Derive current lifecycle state without refreshing or returning credential material. */
   status(): TokenStatus {
     const credentials = this.#credentials;
     const now = this.#now();
@@ -143,6 +154,7 @@ export class TokenSession {
     };
   }
 
+  /** Obtain usable credentials, joining or initiating a due rotation when necessary. */
   async accessToken(): Promise<string> {
     return (await this.accessGrant()).accessToken;
   }
@@ -229,6 +241,7 @@ export class TokenSession {
     this.#controllers.clear();
   }
 
+  /** Prevent inference and fresh rotation while logout or a terminal failure blocks the session. */
   #active(): Credentials {
     if (this.#revoking) throw new TokenSessionError("session_busy");
     if (!this.#credentials) throw new TokenSessionError("sign_in_required");
@@ -236,6 +249,7 @@ export class TokenSession {
     return this.#credentials;
   }
 
+  // The server timing hint and retry cooldown may both defer the local near-expiry schedule.
   #nextRefreshAt(credentials: Credentials): number {
     return Math.max(credentials.refreshAt, credentials.earliestRefreshAt, this.#cooldownUntil);
   }
@@ -244,6 +258,7 @@ export class TokenSession {
     if (this.#generation !== generation) throw new TokenSessionError("session_changed");
   }
 
+  /** Validate replacement fields, inherit an omitted scope, and calculate refresh timing. */
   #parse(value: unknown, identity: OAuthIdentity, previousScope?: string): Credentials {
     const tokens = record(value);
     if (!tokens || typeof tokens.access_token !== "string" || !tokens.access_token
@@ -271,6 +286,7 @@ export class TokenSession {
     };
   }
 
+  /** Track each request controller so clearing credentials also aborts outstanding token I/O. */
   async #request(url: string, body: URLSearchParams, readJson = false): Promise<{ response: Response; body?: unknown }> {
     const controller = new AbortController();
     this.#controllers.add(controller);
@@ -289,6 +305,7 @@ export class TokenSession {
     }
   }
 
+  /** Preserve credentials while combining bounded exponential backoff with provider retry hints. */
   #temporary(code: TokenErrorCode, response?: Response, body?: unknown): never {
     this.#failures = Math.min(this.#failures + 1, 7);
     const backoff = Math.min(BASE_BACKOFF_MS * 2 ** (this.#failures - 1), MAX_BACKOFF_MS);
@@ -299,6 +316,7 @@ export class TokenSession {
     throw new TokenSessionError(code, this.#cooldownUntil);
   }
 
+  /** Install a verified replacement atomically, provided the originating session still owns it. */
   async #doRefresh(credentials: Credentials, generation: number): Promise<TokenStatus> {
     let response: Response;
     let body: unknown;

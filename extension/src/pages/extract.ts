@@ -1,13 +1,17 @@
+/** Isolated DOM capture and exact source relocation, with bounded traversal and output. */
 /** These data-only types also describe the result of an isolated-world injection. */
 export interface ExtractScope {
   kind: "main" | "body" | "selection";
   complete: boolean;
   description: string;
 }
+/** Preserve the quote, neighboring text, and original UTF-16 offsets for relocation. */
 export interface TextAnchor { exact: string; prefix: string; suffix: string; start: number; end: number }
+/** The worker supplies the expected URL; injected code never chooses another document. */
 export type PageDocumentAction =
   | { action: "capture"; mode: "page" | "selection"; expectedUrl: string; maxChars?: number; expectedSelection?: string }
   | { action: "locate"; expectedUrl: string; text: string; scope: ExtractScope; anchor?: TextAnchor };
+/** Capture output contains text and provenance only, never executable page markup. */
 export interface CapturedDocument {
   ok: true; url: string; title: string; text: string; contentHash: string; scope: ExtractScope; anchor?: TextAnchor;
 }
@@ -36,6 +40,7 @@ export async function pageDocumentAction(input: PageDocumentAction): Promise<Pag
   if (location.href !== input.expectedUrl) return fail("document_changed");
   if (!/^https?:$/.test(location.protocol) || !["text/html", "application/xhtml+xml"].includes(document.contentType) || !document.body || document.querySelector('embed[type="application/pdf"],object[type="application/pdf"]')) return fail("page_unsupported");
   if (document.readyState === "loading") return fail("page_loading");
+  // Fail when content exceeds the allowance instead of labeling a partial capture complete.
   const maxChars = input.action === "capture" ? Math.min(Math.max(input.maxChars ?? 100_000, 1), 100_000) : 100_000;
   const excluded = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "NAV", "FORM", "INPUT", "TEXTAREA", "SELECT", "BUTTON", "IFRAME", "OBJECT", "EMBED", "SVG", "CANVAS"]);
   const blocks = new Set(["ADDRESS", "ARTICLE", "BLOCKQUOTE", "DD", "DIV", "DL", "DT", "FIGCAPTION", "FIGURE", "H1", "H2", "H3", "H4", "H5", "H6", "HR", "LI", "MAIN", "OL", "P", "SECTION", "TABLE", "TR", "UL"]);
@@ -55,6 +60,7 @@ export async function pageDocumentAction(input: PageDocumentAction): Promise<Pag
     element.matches('[contenteditable=""],[contenteditable="true"]');
   const root = document.querySelector("main") ?? document.querySelector('[role="main"]') ?? document.querySelector("article") ?? document.body;
   const scopeKind = root === document.body ? "body" as const : "main" as const;
+  // Reject known partial representations before promising a complete page snapshot.
   const hasMissingRegions = (): boolean => {
     visited = 0;
     const inspect = (element: Element, depth: number): boolean => {
@@ -73,6 +79,7 @@ export async function pageDocumentAction(input: PageDocumentAction): Promise<Pag
     };
     return inspect(root, 0);
   };
+  // Produce readable text with Markdown structure while preserving literal code blocks.
   const serialize = (): string => {
     visited = 0;
     let text = "";
@@ -115,6 +122,7 @@ export async function pageDocumentAction(input: PageDocumentAction): Promise<Pag
     return text.trim();
   };
   type Segment = { node: Text; start: number; end: number };
+  // Map visible text offsets back to DOM Text nodes without inserting formatting characters.
   const rawText = (): { text: string; segments: Segment[] } => {
     visited = 0;
     let text = "";
@@ -141,6 +149,7 @@ export async function pageDocumentAction(input: PageDocumentAction): Promise<Pag
     if (input.scope.kind === "selection") {
       if (!input.anchor || input.anchor.exact !== input.text || !input.text) return { ok: true, status: "not_found" };
       const raw = rawText();
+      // Require both neighboring contexts to match; offsets alone are unsafe after edits.
       const matches: number[] = [];
       let at = raw.text.indexOf(input.anchor.exact);
       while (at >= 0) {
@@ -222,6 +231,7 @@ export async function pageDocumentAction(input: PageDocumentAction): Promise<Pag
       if (!text) return fail("page_empty");
       scope = { kind: scopeKind, complete: true, description: scopeKind === "main" ? "当前已加载的主区域文本与代码；已排除表单、隐藏内容与可识别的导航" : "当前已加载的页面可见文本与代码；已排除表单、隐藏内容与可识别的导航" };
     }
+    // Hashing yields to the page, so revalidate both the URL and captured content afterward.
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
     if (location.href !== input.expectedUrl) return fail("document_changed");
     if (selectedBoundary) {

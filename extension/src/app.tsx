@@ -1,3 +1,4 @@
+/** Execution-page entry point: coordinates authentication, persisted conversations, page reads, and UI state. */
 import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { OAuthClient } from "./auth/oauth";
@@ -28,6 +29,7 @@ import "./app.css";
 import "./ui/connections.css";
 import { settingsPages, settingsForError, type SettingsPage } from "./ui/settings-navigation";
 
+// Services live for this document; changing the visible panel does not recreate credentials or execution state.
 const diagnostics = new Diagnostics();
 let metadata: OidcMetadata | undefined;
 const tokens = new TokenSession({ verifyRefreshedIdToken: async (jwt, identity) => {
@@ -50,15 +52,18 @@ const refreshScheduler = new RefreshScheduler(tokens, {
     else if (event.type === "failed") diagnostics.record("refresh", "fail", event.code);
   },
 });
+// Translate stable state codes at the UI boundary so persistence and diagnostics remain locale-independent.
 const statusText: Record<TokenStatus["state"], string> = {
   signed_out: "未连接", ready: "订阅已连接", refreshing: "正在续期", cooldown: "续期暂不可用，等待重试", expired: "登录已过期", revoking: "正在撤销会话", blocked: "连接需要修复",
 };
 const turnText: Record<TurnStatus, string> = {
   queued: "已保存，等待执行", running: "正在回答", completed: "已完成", cancelled: "已停止", failed: "请求失败", interrupted: "执行已中断，未自动重发",
 };
+/** Expose codes from typed application errors while redacting untyped exceptions. */
 function safeError(error: unknown): string {
   return error instanceof ProtocolError || error instanceof TokenSessionError || error instanceof ExecutionError || error instanceof MaterialError || error instanceof ToolError ? error.code : "unexpected_error_redacted";
 }
+/** Map recoverable failures to guidance while keeping diagnostic codes available for unknown cases. */
 function message(code: string): string {
   const messages: Record<string, string> = {
     think_tools_unavailable: "此连接未启用工具能力。请配置支持工具的连接，或手动选择 Fast；草稿已保留。",
@@ -151,9 +156,12 @@ function message(code: string): string {
   };
   return messages[code] ?? `操作未完成（${code}）。`;
 }
+// Token deadlines are absolute timestamps; format them only when presenting diagnostics.
 const time = (value: number | null) => value ? new Date(value).toLocaleTimeString("zh-CN", { hour12: false }) : "—";
 
+// Share one pending ownership attempt between initialization and manual recovery clicks.
 let claimPromise: Promise<boolean> | undefined;
+/** Acquire the exclusive execution lease and mark unfinished persisted turns as interrupted before accepting work. */
 function claim(): Promise<boolean> {
   if (owner?.held) return Promise.resolve(true);
   if (claimPromise) return claimPromise;
@@ -172,7 +180,9 @@ function claim(): Promise<boolean> {
   return claimPromise;
 }
 
+/** Keep chat, settings, and history in one mounted execution document. */
 function App() {
+  // Navigation and focus refs preserve keyboard access when switching between mounted panels.
   const [view, setView] = useState<"chat" | "settings" | "history" | "materials">("chat");
   const [settingsPage, setSettingsPage] = useState<SettingsPage>("home");
   const [focusConnection, setFocusConnection] = useState<{ id: string; request: number }>();
@@ -185,6 +195,7 @@ function App() {
   const stopButton = useRef<HTMLButtonElement>(null);
   const settingsTitle = useRef<HTMLHeadingElement>(null);
   const followLatest = useRef(true);
+  // Runtime readiness is separate from credentials and from the connection pinned to an existing session.
   const [ready, setReady] = useState(false);
   const [active, setActive] = useState(false);
   const [pending, setPending] = useState(false);
@@ -200,6 +211,7 @@ function App() {
   activeSession.current = sessionId;
   const [turns, setTurns] = useState<TurnRecord[]>([]);
   const [historySession, setHistorySession] = useState<string | null>(null);
+  // State drives rendering; refs expose the latest draft to asynchronous selection and storage callbacks.
   const [draft, setDraft] = useState("");
   const [mode, setMode] = useState<"fast" | "think">("fast");
   const [draftMaterials, setDraftMaterials] = useState<MaterialSnapshot[]>([]);
@@ -207,6 +219,7 @@ function App() {
   const [agentStates, setAgentStates] = useState<AgentState[]>([]);
   const draftValue = useRef<DraftState & { sessionId: string }>({ sessionId, text: "", materials: [] });
   const draftWrites = useRef<Promise<void>>(Promise.resolve());
+  // Page revisions discard late bridge responses after navigation or a newer refresh request.
   const [currentPage, setCurrentPage] = useState<PageInfo | null>(null);
   const [pendingSelection, setPendingSelection] = useState<PageInfo | null>(null);
   const [sites, setSites] = useState<string[]>([]);
@@ -226,6 +239,7 @@ function App() {
   const hasTokens = !["signed_out", "revoking", "blocked"].includes(status.state);
   const hasCredentials = !!status.clientId;
   const refreshStatus = refreshScheduler.status();
+  // Existing sessions resolve their original connection and model; defaults apply only to new sessions.
   const selectedConnectionId = session ? (session.binding.connectionRevisionId.startsWith("siwc:") ? "siwc" : session.binding.connectionRevisionId) : connectionId;
   const apiConnection = connections.find(item => item.id === selectedConnectionId && !item.deleted);
   const usesSubscription = selectedConnectionId === "siwc";
@@ -233,6 +247,7 @@ function App() {
   const modelAvailable = usesSubscription ? models.some(item => item.id === selectedModel) : !!apiConnection && apiConnection.modelId === selectedModel;
   const accountMatches = !session || (usesSubscription ? session.binding.accountRegistrationId === `${status.clientId}:${status.subject}` : session.binding.accountRegistrationId === apiConnection?.accountRegistrationId);
   const connectionReady = usesSubscription ? hasTokens : !!apiConnection && credentials.has(apiConnection.id);
+  // History and draft must both belong to this session before a send can consume either snapshot.
   const canSend = ready && active && !pending && !running && connectionReady && modelAvailable && accountMatches &&
     !pageBusy && draftSession === sessionId && historySession === sessionId;
   const connectionHint = !inExtension ? "当前为界面预览，请在扩展中使用。"
@@ -246,6 +261,7 @@ function App() {
     : refreshStatus.state === "paused" ? "自动续期已暂停，请前往设置。"
     : status.state === "cooldown" ? "连接暂时受限，请稍后重试。" : "";
 
+  /** Resume following streamed output after the user explicitly returns to the newest message. */
   function scrollToLatest() {
     const element = messageScroll.current;
     if (element) element.scrollTop = element.scrollHeight;
@@ -253,6 +269,7 @@ function App() {
     setShowLatest(false);
   }
 
+  // Focus the newly visible panel, falling back to usable controls when the composer is disabled.
   useEffect(() => {
     if (view === "settings") settingsTitle.current?.focus();
     else if (view !== "chat") auxiliaryTitle.current?.focus();
@@ -260,10 +277,12 @@ function App() {
     else (stopButton.current ?? settingsButton.current)?.focus();
   }, [view, settingsPage, draftSession]);
 
+  // Streaming must not pull a reader away from older messages they deliberately scrolled to.
   useEffect(() => {
     if (view === "chat" && followLatest.current) scrollToLatest();
   }, [turns, view]);
 
+  // Grow the composer with its draft, then scroll within the textarea at its height limit.
   useEffect(() => {
     const input = promptInput.current;
     if (input && view === "chat") {
@@ -272,6 +291,7 @@ function App() {
     }
   }, [draft, view]);
 
+  // Restore durable state before enabling actions; tokens are not restored from storage.
   useEffect(() => {
     let mounted = true;
     notify = () => { if (mounted) setRevision(value => value + 1); };
@@ -298,6 +318,7 @@ function App() {
         setReady(true); notify();
       } catch (error) { reportError(safeError(error)); }
     })();
+    // Only the owner advances refresh scheduling; all pages may update displayed runtime status.
     const interval = setInterval(() => {
       if (owner?.held && !closing) refreshScheduler.tick();
       setStatus(tokens.status());
@@ -306,6 +327,7 @@ function App() {
     return () => { mounted = false; clearInterval(interval); notify = () => {}; };
   }, []);
 
+  // Discard reads that finish after session navigation or a newer repository refresh.
   useEffect(() => {
     if (!ready) return;
     let cancelled = false;
@@ -320,6 +342,7 @@ function App() {
     if (!ready) return;
     let cancelled = false;
     setDraftSession(null);
+    // Restore after queued writes so switching sessions cannot resurrect an older draft.
     const writesBeforeRestore = draftWrites.current;
     void repository.getDraftState(sessionId, writesBeforeRestore).then(value => {
       if (!cancelled) { draftValue.current = { ...value, sessionId }; setDraft(value.text); setDraftMaterials(value.materials); setMode(value.mode ?? "fast"); setDraftSession(sessionId); }
@@ -328,6 +351,7 @@ function App() {
     return () => { cancelled = true; };
   }, [ready, sessionId, active]);
 
+  /** Snapshot and serialize draft writes so slow storage cannot overwrite newer typing or citations. */
   function persistDraft(value: DraftState, id = sessionId): Promise<void> {
     const frozen = { text: value.text, materials: snapshotMaterials(value.materials), mode: value.mode ?? "fast" as const };
     const write = draftWrites.current.catch(() => {}).then(() => repository.saveDraftState(id, frozen));
@@ -335,6 +359,7 @@ function App() {
     return write;
   }
 
+  /** Accept edits only after this session has restored its draft and acquired execution ownership. */
   function updateDraft(text: string, materials = draftValue.current.materials, selectedMode = draftValue.current.mode ?? "fast") {
     if (!active || !ready || draftSession !== sessionId) return;
     draftValue.current = { sessionId, text, materials, mode: selectedMode };
@@ -342,6 +367,7 @@ function App() {
     void persistDraft({ text, materials, mode: selectedMode }).catch(() => setNotice("草稿尚未保存，扩展存储写入失败。"));
   }
 
+  /** Refresh page identity and permissions without capturing page contents. */
   async function refreshPage() {
     if (!hasPageBridge) return;
     const request = ++pageRevision.current;
@@ -353,6 +379,7 @@ function App() {
     }
   }
 
+  /** Merge queued selections into the draft and acknowledge delivery only after durable storage. */
   async function receiveSelections() {
     if (!hasPageBridge || !active || !ready || draftSession !== sessionId || pending || running || actionInFlight || inboxBusy.current) return;
     inboxBusy.current = true;
@@ -371,12 +398,14 @@ function App() {
       draftValue.current = { sessionId: receivingSession, text: value.text, materials, mode: value.mode ?? "fast" };
       setDraftMaterials(materials);
       await persistDraft({ text: value.text, materials, mode: value.mode ?? "fast" }, receivingSession);
+      // Failed persistence leaves delivery pending; merging by material version ID makes a later retry safe.
       await acknowledgeSelections(inbox.items.map(item => item.deliveryId));
       setNotice("选区已加入草稿，尚未发送。");
     } catch (error) { reportError(safeError(error)); }
     finally { inboxBusy.current = false; }
   }
 
+  // Refresh on worker events and foreground transitions; remove listeners tied to stale session state.
   useEffect(() => {
     if (!hasPageBridge || !ready) return;
     const update = () => { void refreshPage(); void receiveSelections(); };
@@ -388,10 +417,12 @@ function App() {
     return () => { ++pageRevision.current; window.removeEventListener("focus", update); document.removeEventListener("visibilitychange", visible); unsubscribe(); };
   }, [ready, active, sessionId, draftSession, pending, running]);
 
+  // Reload remembered sites when entering a settings page.
   useEffect(() => {
     if (hasPageBridge && view === "settings") void listSites().then(setSites).catch(error => reportError(safeError(error)));
   }, [view, settingsPage]);
 
+  /** Grant document or site access, then retry citation delivery without sending the draft. */
   function authorizePage(page: PageInfo, remember = false) {
     if (pageBusy || pending || running || !active) return;
     // Call directly from the click handler: Chrome permission prompts require
@@ -406,6 +437,7 @@ function App() {
     }).catch(error => reportError(safeError(error))).finally(() => setPageBusy(false));
   }
 
+  /** Switch context only when no action or unsaved new-session draft would be displaced. */
   function openSession(id: string) {
     if (!ready || pending || running || pageBusy || actionInFlight || runner?.busy || (id !== sessionId && !session && (!!draft.trim() || !!draftMaterials.length))) return;
     if (!active && !sessions.some(item => item.id === id)) return;
@@ -416,6 +448,7 @@ function App() {
     setNotice(""); setView("chat");
   }
 
+  /** Serialize user actions and convert failures into redacted diagnostics and actionable notices. */
   async function action(stage: string, fn: () => Promise<void>) {
     if (!owner?.held || closing || actionInFlight) return;
     actionInFlight = true;
@@ -425,6 +458,7 @@ function App() {
     finally { actionInFlight = false; setPending(false); notify(); }
   }
 
+  /** Refresh the account catalog and retain the default model only while it remains available. */
   async function loadModels() {
     const catalog = await listModels(await tokens.accessToken());
     setModels(catalog);
@@ -432,6 +466,7 @@ function App() {
     diagnostics.record("models", "pass", "account_catalog_loaded");
   }
 
+  /** Install a validated session, or revoke the unclaimed grant if execution ownership disappeared. */
   async function signIn() {
     if (!oauth) return;
     await action("authorization", async () => {
@@ -455,9 +490,11 @@ function App() {
     });
   }
 
+  /** Freeze the send intent, validate access, persist a turn, and execute the chosen answer mode. */
   async function send(prompt = draft, consumeDraft = true) {
     if (!runner || !prompt.trim() || !canSend || runner.busy) return;
     followLatest.current = true; setShowLatest(false);
+    // Snapshot mutable selections before awaiting; later UI changes must not redirect this request.
     const frozenSessionId = sessionId;
     const frozenModelId = selectedModel;
     const frozenMode = consumeDraft ? draftValue.current.mode ?? "fast" : "fast";
@@ -493,6 +530,7 @@ function App() {
       frozenMaterials.push(await capturePage(frozenPageIdentity));
       const materials = [...new Map(frozenMaterials.map(item => [item.id, item])).values()];
       const pageIdentity = frozenPageIdentity;
+      // Wait for queued draft writes before preparing context from the frozen send snapshot.
       await draftWrites.current;
       const { binding, messages: input, materials: preparedMaterials, manifest } = await prepareContext(repository, {
         sessionId: frozenSessionId, registrationId: registration, modelId: chosen, prompt: prompt.trim(), materials, pageIdentity, mode: frozenMode,
@@ -502,6 +540,7 @@ function App() {
       const result = await runner!.run({ requestId: crypto.randomUUID(), sessionId: frozenSessionId, binding, mode: frozenMode, prompt: prompt.trim(), materials: preparedMaterials, pageIdentity }, async context => {
         const { signal } = context;
         signal.throwIfAborted();
+        // The runner persisted the turn before this callback, so clearing the draft cannot lose the question.
         if (consumeDraft) {
           await persistDraft({ text: "", materials: [], mode: frozenMode }, frozenSessionId);
           signal.throwIfAborted();
@@ -514,6 +553,7 @@ function App() {
         const adapter = createProviderAdapter({
           protocol: frozenSubscription ? "siwc" : frozenConnection!.protocol,
           ...(frozenConnection ? { baseUrl: frozenConnection.baseUrl } : {}),
+          // Resolve credentials and recheck API host access for each provider round.
           getCredential: async () => {
             if (frozenSubscription) {
               const grant = await tokens.accessGrant(); usedRefreshCount = grant.refreshCount; return grant.accessToken;
@@ -525,6 +565,7 @@ function App() {
             return key;
           },
         });
+        // Think receives current materials and completed history; unfinished turns do not expand its scope.
         let toolRunner: ToolRunner | undefined;
         if (frozenMode === "think") {
           const completed = (await repository.listTurns(frozenSessionId)).filter(turn => turn.status === "completed");
@@ -543,6 +584,7 @@ function App() {
     });
   }
 
+  /** Download the bounded stage log and release its object URL after the browser starts the download. */
   function exportDiagnostics() {
     const url = URL.createObjectURL(new Blob([diagnostics.export()], { type: "application/json" }));
     const link = document.createElement("a"); link.href = url; link.download = "page2models-lifecycle-results.json"; link.click();
@@ -555,27 +597,33 @@ function App() {
   const currentConnectionName = usesSubscription ? "ChatGPT 订阅" : apiConnection?.label ?? "原 API 连接";
   const searchConfigured = externalEnabled && credentials.has(SEARCH_CREDENTIAL_ID);
 
+  /** Navigate within the execution document and optionally reset connection-detail navigation. */
   function openSettings(page: SettingsPage = "home", resetConnection = true) {
     if (page === "connections" && resetConnection) setFocusConnection(current => ({ id: "", request: (current?.request ?? 0) + 1 }));
     setSettingsPage(page); setView("settings");
     settingsScroll.current?.scrollTo?.({ top: 0 });
   }
+  /** Increment the request counter so reopening the same connection still resets its detail view. */
   function openConnection(id = selectedConnectionId) {
     setFocusConnection(current => ({ id, request: (current?.request ?? 0) + 1 }));
     openSettings("connections", false);
   }
+  /** Route recovery to the relevant settings page and the original session-bound connection. */
   function openRecovery(page: Exclude<SettingsPage, "home">) {
     if (page === "connections") openConnection(); else openSettings(page);
   }
+  /** Persist a connection choice for future sessions without changing existing bindings. */
   function selectDefaultConnection(id: string) {
     setConnectionId(id);
     if (inExtension) void chrome.storage.local.set({ defaultConnectionId: id }).catch(() => setNotice("本次默认连接已更新，但未能保存到浏览器。"));
   }
+  /** Persist the model preference independently of models pinned to saved conversations. */
   function selectDefaultModel(id: string) {
     setModel(id);
     if (inExtension) void chrome.storage.local.set({ defaultSubscriptionModel: id }).catch(() => setNotice("本次默认模型已更新，但未能保存到浏览器。"));
   }
 
+  // Panels remain mounted; hiding settings or chat must not terminate the active request.
   return <main className="app-shell" onKeyDown={event => {
     if (event.key === "Escape" && view !== "chat") { event.preventDefault(); if (view === "settings" && settingsPage !== "home") openSettings(); else setView("chat"); }
   }}>
@@ -824,13 +872,17 @@ function App() {
   </main>;
 }
 
+// Teardown clears memory-only credentials and releases ownership after best-effort cancellation.
 window.addEventListener("pagehide", () => {
   closing = true; refreshScheduler.dispose(); oauth?.dispose(); tokens.clear(); credentials.clear();
   // Best effort: the next owner recovers any transaction that could not commit.
   void (runner?.dispose() ?? Promise.resolve()).finally(() => owner?.release());
 });
+// Foregrounding may reveal a refresh deadline missed while browser timers were suspended.
 document.addEventListener("visibilitychange", () => { if (owner?.held && !closing) refreshScheduler.tick(); });
+// Warn before discarding a live request or the only in-memory subscription session.
 window.addEventListener("beforeunload", event => {
   if (runner?.busy || tokens.status().state !== "signed_out") { event.preventDefault(); event.returnValue = ""; }
 });
+// The static extension document supplies one React mount point.
 createRoot(document.getElementById("root")!).render(<App />);

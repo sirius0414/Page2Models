@@ -1,3 +1,4 @@
+/** Reconstructs model-visible conversation and source manifests from committed history. */
 import type { InputMessage } from "../auth/protocol";
 import { ExecutionError, sameBinding, turnMode, type SessionBinding, type TurnMode } from "./types";
 import type { TurnRepository } from "./repository";
@@ -5,6 +6,7 @@ import { sameDocument, snapshotDocumentIdentity, snapshotMaterials, type Documen
 import type { ContextManifestEntry } from "./agent-state";
 import { TOOL_DEFINITIONS, type ExternalSource } from "../tools/types";
 
+/** Wrap source text with explicit attribution, reading scope, and the selected mode. */
 function withMaterials(prompt: string, materials: MaterialSnapshot[], pageIdentity?: DocumentIdentity,
   options: { mode?: TurnMode; turnId?: string; externalSources?: ExternalSource[] } = {}): string {
   const mode = turnMode(options.mode);
@@ -31,12 +33,14 @@ function withMaterials(prompt: string, materials: MaterialSnapshot[], pageIdenti
   })}`;
 }
 
+/** Preserve attachment order because S labels are local to each question. */
 function materialManifest(materials: MaterialSnapshot[], turnId: string): ContextManifestEntry[] {
   return materials.map((material, index) => ({ turnId, sourceId: material.id, materialVersionId: material.id,
     label: `S${index + 1}`, kind: material.kind, capturedAt: material.capturedAt, contentHash: material.contentHash,
     range: { start: 0, end: material.text.length, total: material.text.length } }));
 }
 
+/** Project a tool source into the same provenance schema as captured page materials. */
 export function externalManifest(source: ExternalSource): ContextManifestEntry {
   return { turnId: source.turnId, sourceId: source.id, label: source.label, kind: source.kind,
     capturedAt: source.capturedAt, contentHash: source.contentHash, range: { ...source.range },
@@ -63,6 +67,7 @@ export async function prepareContext(repository: TurnRepository, input: {
   const manifest: ContextManifestEntry[] = [];
   for (const turn of turns) {
     if (turn.sessionId !== frozen.sessionId || !sameBinding(turn.binding, binding)) throw new ExecutionError("session_binding_mismatch");
+    // Incomplete or cancelled answers never become conversational history for a retry.
     if (turn.status === "completed") {
       const materials = await repository.getMaterials(frozen.sessionId, turn.materialIds);
       const state = await repository.getAgentState(turn.id);
@@ -82,6 +87,7 @@ export async function prepareContext(repository: TurnRepository, input: {
   const materials = await repository.canonicalizeMaterials(frozen.sessionId, frozen.materials);
   messages.push({ role: "user", content: withMaterials(frozen.prompt, materials, frozen.pageIdentity, { mode: frozen.mode }) });
   manifest.push(...materialManifest(materials, "__current__"));
+  // Fail visibly rather than silently dropping sources or older conversation turns.
   if (messages.reduce((total, item) => total + item.content.length, 0) +
       (frozen.mode === "think" ? JSON.stringify(TOOL_DEFINITIONS).length : 0) > 100_000) throw new ExecutionError("input_budget_exceeded");
   return { binding, messages, materials, manifest };

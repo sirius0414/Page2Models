@@ -1,28 +1,36 @@
+/** Connection and search settings separate durable configuration from document-local credentials. */
 import React, { useEffect, useRef, useState } from "react";
 import { ConnectionStore, ExtensionCredentialStore, createConnectionRevision, connectionEndpoint, credentials, normalizeBaseUrl, type ConnectionRevision } from "../providers/connections";
 
+// Preview rendering reads an empty catalog without Chrome; writes require the extension environment.
 export const connectionStore = new ConnectionStore({ storage: {
   get: key => typeof chrome === "undefined" ? Promise.resolve({}) : chrome.storage.local.get(key),
   set: values => chrome.storage.local.set(values),
 } });
+/** Reserved credential slot for search, independent of model connection revisions. */
 export const SEARCH_CREDENTIAL_ID = "brave-search";
 
+// Internal navigation preserves forms while the execution page stays mounted.
 type ConnectionScreen = { type: "list" } | { type: "add" } | { type: "form" } | { type: "detail"; id: string };
 type FormErrors = Partial<Record<"label" | "baseUrl" | "modelId" | "key", string>>;
 const protocolLabel = (protocol: ConnectionRevision["protocol"]) => protocol === "responses" ? "Responses API" : "Chat Completions API";
 
+/** Reuse credential validation in a disposable store without modifying active credentials. */
 function keyError(value: string): string | undefined {
   try { const temporary = new ExtensionCredentialStore(); temporary.set("validation", value); temporary.clear(); }
   catch { return "请填写有效密钥，不能包含换行或超过长度限制。"; }
 }
+/** Request host access from a user gesture; reject environments without extension permissions. */
 function requestOrigins(origins: string[]): Promise<boolean> {
   if (typeof chrome === "undefined" || !chrome.permissions?.request) return Promise.reject(new Error("extension_required"));
   return chrome.permissions.request({ origins });
 }
+/** Decorative provider marker; adjacent text supplies the accessible label. */
 function ProviderIcon({ subscription = false }: { subscription?: boolean }) {
   return <span className={`connection-type-icon ${subscription ? "subscription" : ""}`} aria-hidden="true">{subscription ? "◎" : <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="m8 7-5 5 5 5m8-10 5 5-5 5m-3-13-2 18" /></svg>}</span>;
 }
 
+/** Manage new-session defaults, immutable API configurations, and restoration of existing keys. */
 export function ConnectionsSettings({ connections, selected, busy, onSelect, onSaved, onNotice, subscription, currentConnectionId, focusConnection }: {
   connections: ConnectionRevision[]; selected: string; busy: boolean;
   onSelect: (id: string) => void; onSaved: (connection?: ConnectionRevision) => Promise<void>; onNotice: (text: string) => void;
@@ -48,6 +56,7 @@ export function ConnectionsSettings({ connections, selected, busy, onSelect, onS
   const addButtonRef = useRef<HTMLButtonElement>(null);
   const previousScreen = useRef<ConnectionScreen["type"]>("list");
   const disabled = busy || saving;
+  // Keep deleted bindings visible when the active conversation or default choice still refers to them.
   const available = connections.filter(item => !item.deleted || item.id === currentConnectionId || item.id === selected);
   const current = screen.type === "detail" ? connections.find(item => item.id === screen.id) : undefined;
   const missingId = [currentConnectionId, selected].find(id => id && id !== "siwc" && !connections.some(item => item.id === id));
@@ -56,18 +65,22 @@ export function ConnectionsSettings({ connections, selected, busy, onSelect, onS
   const showSubscription = filter !== "api" && (!search || `ChatGPT 订阅 套餐 ${subscription.modelLabel ?? ""}`.toLocaleLowerCase().includes(search));
   const showApi = filter !== "subscription";
 
+  // The request counter lets repeated recovery links reopen the same connection detail.
   useEffect(() => {
     if (focusConnection) { setScreen(focusConnection.id ? { type: "detail", id: focusConnection.id } : { type: "list" }); setError(""); setRestoreKey(""); }
   }, [focusConnection?.id, focusConnection?.request]);
+  // Move focus into a detail/form or back to the list action after internal navigation.
   useEffect(() => {
     if (screen.type !== "list") titleRef.current?.focus();
     else if (previousScreen.current !== "list") addButtonRef.current?.focus();
     previousScreen.current = screen.type;
   }, [screen]);
 
+  /** Clear transient errors and restoration secrets when moving between screens. */
   function navigate(next: ConnectionScreen) {
     setScreen(next); setError(""); setFieldErrors({}); setRestoreKey("");
   }
+  /** Prepare a new revision or copy while retaining an unfinished draft for the same source. */
   function openForm(source?: ConnectionRevision) {
     // Keep a draft when returning to the same form; copying another connection starts a separate form.
     if (source?.id !== formSource?.id) {
@@ -77,6 +90,7 @@ export function ConnectionsSettings({ connections, selected, busy, onSelect, onS
     }
     navigate({ type: "form" });
   }
+  /** Validate, obtain host access, persist configuration, and retain the key only in memory. */
   function saveConnection(event: React.FormEvent) {
     event.preventDefault();
     if (disabled) return;
@@ -98,6 +112,7 @@ export function ConnectionsSettings({ connections, selected, busy, onSelect, onS
     setSaving(true);
     void permission.then(async granted => {
       if (!granted) { setError("未授予 API 地址访问权限，连接尚未保存。"); return; }
+      // Persist the non-secret revision first; its new ID leaves historical bindings intact.
       await connectionStore.save(revision);
       credentials.set(revision.id, key.trim());
       await onSaved(revision);
@@ -108,6 +123,7 @@ export function ConnectionsSettings({ connections, selected, busy, onSelect, onS
     }).catch(() => setError("连接保存或浏览器授权失败，请检查扩展权限与存储后重试。"))
       .finally(() => setSaving(false));
   }
+  /** Replenish a revision's key and host permission without replacing its identity. */
   function restoreCredentials(event: React.FormEvent) {
     event.preventDefault();
     if (!current || current.deleted || disabled) return;
@@ -124,9 +140,11 @@ export function ConnectionsSettings({ connections, selected, busy, onSelect, onS
     }).catch(() => setError("密钥恢复或授权失败，请检查浏览器权限后重试。"))
       .finally(() => setSaving(false));
   }
+  /** Distinguish the next-conversation default from the current conversation binding. */
   function flags(id: string) {
     return <>{selected === id && <span className="connection-tag default">新对话默认</span>}{currentConnectionId === id && <span className="connection-tag">当前对话</span>}</>;
   }
+  /** Offer default changes only for available connections; historical bindings are unaffected. */
   function defaultAction(id: string, unavailable = false) {
     return <button className={selected === id ? "compact-button" : "compact-button primary"} disabled={disabled || unavailable || selected === id} onClick={() => { onSelect(id); onNotice("已更新新对话的默认连接，当前对话保持原绑定。"); }}>{selected === id ? "已用于新对话" : "设为新对话默认"}</button>;
   }
@@ -205,6 +223,7 @@ export function ConnectionsSettings({ connections, selected, busy, onSelect, onS
   </section>;
 }
 
+/** Configure the separate search key and public-HTTPS access required by Think tools. */
 export function SearchSettings({ busy, onNotice, externalEnabled, onExternalChange, toolsAvailable }: {
   busy: boolean; onNotice: (text: string) => void; externalEnabled: boolean;
   onExternalChange: (enabled: boolean) => Promise<void>; toolsAvailable?: boolean;
@@ -215,6 +234,7 @@ export function SearchSettings({ busy, onNotice, externalEnabled, onExternalChan
   const disabled = busy || saving;
   const hasSearchKey = credentials.has(SEARCH_CREDENTIAL_ID);
   const configured = externalEnabled && hasSearchKey;
+  /** Request access in the submit gesture and save the enabled preference after permission is granted. */
   function enableSearch(event: React.FormEvent) {
     event.preventDefault();
     if (disabled) return;
@@ -232,6 +252,7 @@ export function SearchSettings({ busy, onNotice, externalEnabled, onExternalChan
     }).catch(() => setError("外部读取配置失败，请检查浏览器权限与存储。"))
       .finally(() => setSaving(false));
   }
+  /** Disable external tools and erase the search key after the preference write succeeds. */
   async function disableSearch() {
     setSaving(true); setError("");
     try { await onExternalChange(false); credentials.delete(SEARCH_CREDENTIAL_ID); setSearchKey(""); onNotice("已停用外部工具并清除本次搜索密钥。"); }

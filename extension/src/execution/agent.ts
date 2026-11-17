@@ -1,3 +1,4 @@
+/** Runs Fast answers and bounded Think continuations with durable evidence before I/O. */
 import type { InputMessage } from "../auth/protocol";
 import { snapshotProviderTranscript, type ProviderAdapter, type ToolCall } from "../providers/adapter";
 import { TOOL_DEFINITIONS, ToolError, TOOL_ERROR_CODES, type ToolResult } from "../tools/types";
@@ -7,12 +8,14 @@ import type { TurnRepository } from "./repository";
 import type { ExecuteContext } from "./runner";
 import { ExecutionError, turnMode } from "./types";
 
+/** Reject unavailable Think capabilities before the caller starts a tool-enabled turn. */
 export function assertThinkAvailable(config: { toolCapability: boolean; searchConfigured: boolean; readPermission: boolean }): void {
   if (!config.toolCapability) throw new ExecutionError("think_tools_unavailable");
   if (!config.searchConfigured) throw new ExecutionError("think_search_unconfigured");
   if (!config.readPermission) throw new ExecutionError("think_read_permission_required");
 }
 
+/** Narrow execution boundary: tools may read evidence and share a remaining text budget. */
 export interface ReadOnlyToolExecutor {
   execute(call: ToolCall, signal: AbortSignal): Promise<ToolResult>;
   restrictRemainingText?(bytes: number): void;
@@ -35,6 +38,7 @@ export async function executeMode(options: {
   const mode = turnMode(turn.mode), now = options.clock ?? Date.now;
   if (mode === "think" && !toolRunner) throw new ExecutionError("think_tools_unavailable");
   const messages = options.messages.map(message => ({ role: message.role, content: message.content }));
+  // Context is prepared before a turn ID exists; resolve its placeholder only here.
   const initialManifest = (options.manifest ?? []).map(entry => snapshotManifestEntry({ ...entry,
     turnId: entry.turnId === "__current__" ? turn.id : entry.turnId }));
   let state: AgentState = { turnId: turn.id, sessionId: turn.sessionId, tools: [], sources: [], requests: [] };
@@ -43,6 +47,7 @@ export async function executeMode(options: {
   const baseChars = messages.reduce((total, message) => total + message.content.length, 0) +
     (mode === "think" ? JSON.stringify(TOOL_DEFINITIONS).length : 0);
   const check = () => { if (signal.aborted) throw new ExecutionError("execution_aborted"); };
+  // Every audit write participates in cancellation and must succeed before continuing.
   const persist = async () => {
     check();
     try { await repository.saveAgentState(state, signal); }
@@ -81,6 +86,7 @@ export async function executeMode(options: {
     for (const call of response.calls) {
       check(); callsUsed++;
       if (!TOOL_DEFINITIONS.some(tool => tool.name === call.name) || !call.id || call.arguments.length > 32_000) throw new ExecutionError("invalid_tool_call");
+      // Repeated call IDs reuse prior results only when their operation is identical.
       const previous = state.tools.find(tool => tool.callId === call.id && tool.output !== undefined);
       if (previous && (previous.name !== call.name || previous.arguments !== call.arguments)) throw new ExecutionError("tool_call_id_conflict");
       const record: ToolRecord = { callId: call.id, name: call.name, arguments: call.arguments, status: "started", startedAt: now() };
@@ -118,6 +124,7 @@ export async function executeMode(options: {
       results.push({ callId: call.id, output: result.output });
     }
     check();
+    // Pair all results with their provider-specific calls before another request.
     state.transcript = adapter.appendToolResults(state.transcript, results);
     await persist();
   }

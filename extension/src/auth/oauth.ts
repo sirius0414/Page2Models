@@ -1,3 +1,5 @@
+/** Coordinates one browser authorization attempt and transfers verified credentials to its owner. */
+
 import {
   TOKEN, ProtocolError, abortCheck, authorizeUrl, fetchJwks, fetchMetadata, inspectCallback,
   makeAttempt, object, requestJson, revokeUnclaimedSession, tokenBody, verifyIdToken,
@@ -5,6 +7,7 @@ import {
   type OAuthIdentity, type OAuthTokenResponse, type OidcMetadata, type Registration,
 } from "./protocol";
 
+/** Minimal trusted-extension browser surface, injectable for deterministic authorization tests. */
 export interface AuthBrowser {
   storage: { local: {
     get(keys: string[]): Promise<Record<string, unknown>>;
@@ -20,13 +23,16 @@ export interface AuthBrowser {
     removeListener(listener: (details: CallbackDetails) => void): void;
   } };
 }
+/** In-memory handoff containing validated identity, token fields, and pinned discovery endpoints. */
 export interface AuthorizedSession {
   tokens: OAuthTokenResponse;
   identity: OAuthIdentity;
   metadata: OidcMetadata;
 }
+/** Secret-free progress events suitable for UI diagnostics. */
 export type AuthStage = "authorization_waiting" | "oauth_callback" | "token_exchange" |
   "identity_verified" | "subscription_scope_verified" | "remote_revocation_unconfirmed";
+/** Attempt-scoped resources kept together so cancellation and settlement clean up the same work. */
 interface Run {
   controller: AbortController;
   attempt: AuthAttempt | null;
@@ -58,6 +64,7 @@ export class OAuthClient {
     this.#onStage = options.onStage;
   }
 
+  /** Start an exclusive attempt; callers must install or revoke the returned session. */
   signIn(): Promise<AuthorizedSession> {
     if (this.#disposed) return Promise.reject(new ProtocolError("authorization_disposed"));
     if (this.#run) return Promise.reject(new ProtocolError("authorization_in_progress"));
@@ -80,15 +87,18 @@ export class OAuthClient {
     return promise;
   }
 
+  /** Reject the active attempt immediately and prevent later async work from becoming current. */
   cancel(): void {
     if (this.#run) this.#finish(this.#run, new ProtocolError("authorization_cancelled"));
   }
+  /** Permanently disable this client when its execution owner is torn down. */
   dispose(): void { this.#disposed = true; this.cancel(); }
 
   #stage(stage: AuthStage): void {
     // An observer cannot break credential cleanup or receive secrets.
     try { this.#onStage?.(stage); } catch { /* Consumer observer failure. */ }
   }
+  // Recheck after awaits because a different attempt may own the client by then.
   #check(run: Run): void {
     abortCheck(run.controller.signal);
     if (this.#run !== run || run.settled || this.#disposed) throw new ProtocolError("authorization_cancelled");
@@ -96,6 +106,7 @@ export class OAuthClient {
   #safeError(error: unknown, fallback: string): ProtocolError {
     return error instanceof ProtocolError ? error : new ProtocolError(fallback);
   }
+  /** Reuse only non-secret registration metadata and bind the attempt to its newly created tab. */
   async #start(run: Run): Promise<void> {
     await this.#browser.storage.local.setAccessLevel?.({ accessLevel: "TRUSTED_CONTEXTS" });
     const stored = await this.#browser.storage.local.get(["hostId", "registration"]);
@@ -124,6 +135,7 @@ export class OAuthClient {
     this.#check(run);
     await this.#browser.tabs.update(tab.id, { url: authorizeUrl(run.attempt) });
   }
+  /** Consume one matching top-level redirect before beginning the asynchronous token exchange. */
   #callback(run: Run, details: CallbackDetails): void {
     if (run.settled || this.#run !== run) return;
     let callback: AuthCallback | null;
@@ -140,6 +152,7 @@ export class OAuthClient {
       await this.#revokeDiscardedTokens(run);
     });
   }
+  /** Exchange once, verify identity and granted scopes, then hand credentials to the caller. */
   async #exchange(run: Run, callback: AuthCallback): Promise<void> {
     this.#check(run);
     const attempt = run.attempt!;
@@ -191,6 +204,7 @@ export class OAuthClient {
     try { claims = await verifyIdToken(tokens.id_token, jwks, expected, this.#now() / 1000); }
     catch (error) {
       if (!(error instanceof ProtocolError) || error.code !== "id_token_signing_key_not_found") throw error;
+      // Retry key discovery once for key rotation; other token-validation failures remain final.
       jwks = await fetchJwks(metadata, this.#fetch, run.controller.signal);
       claims = await verifyIdToken(tokens.id_token, jwks, expected, this.#now() / 1000);
     }
@@ -215,6 +229,7 @@ export class OAuthClient {
       // still reject duplicate callbacks; cleanup must never prevent settlement.
     }
   }
+  /** Settle at most once, even when a timeout, callback, and cancellation race. */
   #finish(run: Run, error?: ProtocolError, session?: AuthorizedSession): void {
     if (run.settled) return;
     run.settled = true;
@@ -225,6 +240,7 @@ export class OAuthClient {
     if (error) run.reject(error);
     else if (session) run.resolve(session);
   }
+  /** Drop local references before best-effort revocation of credentials that were never handed off. */
   async #revokeDiscardedTokens(run: Run): Promise<void> {
     const tokens = run.issuedTokens;
     run.issuedTokens = undefined;

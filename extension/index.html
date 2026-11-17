@@ -4,10 +4,13 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <title>Page2Models</title>
+    <!-- esbuild emits the application stylesheet beside this copied entry document. -->
     <link rel="stylesheet" href="app.css">
   </head>
   <body>
+    <!-- One mounted React tree owns chat, settings, history, and the active execution lifecycle. -->
     <div id="root"></div>
+    <!-- Load the bundled module without inline script, as required by the extension CSP. -->
     <script type="module" src="app.js"></script>
   </body>
 </html>

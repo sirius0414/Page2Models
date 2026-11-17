@@ -1,3 +1,4 @@
+/* Answer typography and bounded rich-content regions for narrow extension panels. */
 .markdown-body { min-width: 0; font-size: 14px; line-height: 1.8; overflow-wrap: anywhere; }
 .markdown-body > :first-child { margin-top: 0; }
 .markdown-body > :last-child { margin-bottom: 0; }
@@ -13,6 +14,7 @@
 .markdown-body blockquote > :last-child { margin-bottom: 0; }
 .markdown-body a { color: var(--accent, #3168b4); text-decoration-thickness: 1px; text-underline-offset: 3px; }
 .markdown-body hr { border: 0; border-top: 1px solid var(--border, #d8dadd); margin: 1.5em 0; }
+/* Inline code wraps when needed; fenced code preserves whitespace in its own scroll region. */
 .markdown-body code { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; font-size: .86em; }
 .markdown-body :not(pre) > code { background: var(--surface-muted, #eff1f4); border-radius: 4px; padding: .15em .35em; white-space: break-spaces; }
 .code-block { border: 1px solid var(--border, #d8dadd); border-radius: 11px; overflow: hidden; margin: 1em 0; background: var(--code-bg, #f5f6f8); }
@@ -20,22 +22,27 @@
 .code-language { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; font-size: 11px; color: var(--muted, #636871); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .markdown-body pre { max-width: 100%; overflow: auto; margin: 0; padding: 13px; line-height: 1.65; tab-size: 2; }
 .markdown-body pre code { white-space: pre; overflow-wrap: normal; }
+/* Copy feedback remains accessible and wraps without stretching the code toolbar. */
 .copy-control { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
 .copy-button { display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center; gap: 5px; padding: 5px 7px; border: 0; border-radius: 6px; background: transparent; color: var(--muted, #636871); font: inherit; font-size: 11px; line-height: 1.4; cursor: pointer; }
 .copy-button:hover { color: var(--text, #24272d); background: var(--hover, #e8ebef); }
 .copy-button:disabled { cursor: default; opacity: .5; }
 .copy-error { font-size: 11px; color: var(--danger, #a33333); }
+/* Hide live status text visually while preserving it for assistive technology. */
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+/* Wide tables scroll locally rather than expanding the conversation width. */
 .markdown-table-scroll { overflow-x: auto; max-width: 100%; margin: 1em 0; border: 1px solid var(--border, #d8dadd); border-radius: 8px; }
 .markdown-body table { border-collapse: collapse; width: 100%; font-size: 12px; }
 .markdown-body td, .markdown-body th { padding: 8px 10px; border-bottom: 1px solid var(--border, #d8dadd); border-right: 1px solid var(--border, #d8dadd); min-width: 80px; text-align: start; }
 .markdown-body th { background: var(--surface-muted, #eff1f4); font-weight: 600; }
 .markdown-body tr:last-child td { border-bottom: 0; }
 .markdown-body td:last-child, .markdown-body th:last-child { border-right: 0; }
+/* GFM task lists and footnotes retain readable spacing below generated answers. */
 .markdown-body .contains-task-list { list-style: none; padding-left: .25em; }
 .markdown-body .task-list-item input { margin-right: .55em; }
 .markdown-body .footnotes { font-size: 12px; color: var(--muted, #636871); border-top: 1px solid var(--border, #d8dadd); margin-top: 1.5em; padding-top: 1em; }
 .markdown-image-link { font-size: 12px; }
+/* Scope code and table contrast overrides to the rendered answer in dark mode. */
 @media (prefers-color-scheme: dark) {
   .markdown-body { --code-bg: #202227; --surface-muted: #282b31; --border: #383c44; --muted: #b2b7c2; --accent: #9bbcf3; --hover: #353943; --text: #edf0f6; --danger: #f0a0a0; }
 }

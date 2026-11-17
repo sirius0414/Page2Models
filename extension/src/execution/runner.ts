@@ -1,3 +1,4 @@
+/** Serializes turn execution, streaming writes, cancellation, and terminal history events. */
 import { ExecutionOwner } from "./owner";
 import { TurnRepository } from "./repository";
 import { ExecutionError, isTerminal, snapshotInput, type TurnEvent, type TurnInput, type TurnRecord } from "./types";
@@ -5,6 +6,7 @@ import { ProtocolError } from "../auth/protocol";
 import { TokenSessionError } from "../auth/token-session";
 import { EXECUTION_FAILURE_CODES } from "./failure-codes";
 
+// Transport/parser failures retain their fixed categories in durable history.
 const RESPONSE_FAILURE_CODES = new Set([
   "responses_unexpected_content_type", "invalid_sse_json", "invalid_sse_encoding", "missing_response_stream",
   "response_failed", "response_incomplete", "stream_ended_without_response_completed", "responses_stream_interrupted",
@@ -28,14 +30,17 @@ function failureCategory(error: unknown): string {
   return "execution_failed";
 }
 
+/** Frozen turn input and callbacks exposed to an executor without granting persistence control. */
 export interface ExecuteContext {
   signal: AbortSignal;
   onDelta: (text: string) => void;
   turn: TurnRecord;
   onActivity?: () => void;
 }
+/** Completion resolves the provider work; the runner still commits the final turn event. */
 export type ExecuteTurn = (context: ExecuteContext) => Promise<void>;
 
+/** In-memory coordination state for the single active request and its ordered write queue. */
 interface ActiveRun {
   input: TurnInput;
   controller: AbortController;
@@ -65,8 +70,10 @@ export class TaskRunner {
     timeoutMs?: number;
   }) { this.clock = options.clock ?? Date.now; }
 
+  /** Includes the final persistence phase, preventing a new turn from overtaking it. */
   get busy(): boolean { return !!this.#active; }
 
+  /** Mark work left by a previous execution context interrupted before accepting new work. */
   async recover(): Promise<TurnRecord[]> {
     this.options.owner.assertHeld();
     if (this.#active) throw new ExecutionError("execution_busy");
@@ -75,6 +82,7 @@ export class TaskRunner {
     return turns;
   }
 
+  /** Snapshot send-time input and coalesce an identical in-flight request by request ID. */
   run(raw: TurnInput, execute: ExecuteTurn): Promise<TurnRecord> {
     let input: TurnInput;
     try {
@@ -99,6 +107,7 @@ export class TaskRunner {
     return active.promise;
   }
 
+  /** Abort immediately; the execution pipeline flushes prior text and commits cancellation. */
   cancel(): void {
     const active = this.#active;
     if (!active || active.stop || (active.turn && isTerminal(active.turn.status))) return;
@@ -106,6 +115,7 @@ export class TaskRunner {
     active.controller.abort();
   }
 
+  /** Permanently stop this runner and wait for interrupted work to finish its history writes. */
   async dispose(): Promise<void> {
     this.#disposed = true;
     const active = this.#active;
@@ -116,11 +126,13 @@ export class TaskRunner {
     await active?.promise.catch(() => {});
   }
 
+  /** Observers receive copies so rendering cannot mutate the authoritative turn. */
   private notify(turn: TurnRecord): void {
     try { this.options.onChange?.(structuredClone(turn)); }
     catch { /* A rendering failure must not change the persisted task result. */ }
   }
 
+  /** Serialize writes so every event derives its sequence from the preceding committed state. */
   private enqueue(active: ActiveRun, type: TurnEvent["type"], detail: { delta?: string; errorCode?: string } = {}): Promise<void> {
     active.writes = active.writes.then(async () => {
       this.options.owner.assertHeld();
@@ -148,6 +160,7 @@ export class TaskRunner {
     return active.writes;
   }
 
+  /** Move the current output buffer into one event, preserving the queue when it is empty. */
   private flush(active: ActiveRun): Promise<void> {
     clearTimeout(active.timer);
     active.timer = undefined;
@@ -157,6 +170,7 @@ export class TaskRunner {
     return this.enqueue(active, "delta", { delta });
   }
 
+  /** Commit startup before I/O, then settle exactly one terminal outcome after flushing output. */
   private async perform(active: ActiveRun, execute: ExecuteTurn): Promise<TurnRecord> {
     const { repository, owner } = this.options;
     // No provider call can happen until both records have actually committed.
@@ -204,6 +218,7 @@ export class TaskRunner {
           else if (active.timer === undefined) active.timer = setTimeout(() => void this.flush(active).catch(() => {}), this.options.flushMs ?? 250);
         },
       });
+      // Cancellation remains effective even if an executor ignores its AbortSignal.
       await Promise.race([work, aborted]);
     } catch (error) { failed = true; failureCode = failureCategory(error); }
     finally { active.acceptingDeltas = false; clearTimeout(timeout); removeAbort(); }

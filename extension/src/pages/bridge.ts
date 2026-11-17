@@ -1,48 +1,65 @@
+/** Typed UI boundary for page metadata, explicit access grants, and captured materials. */
 import { ExecutionError } from "../execution/types";
 import type { DocumentIdentity, MaterialSnapshot } from "../materials/types";
 import { permissionPattern, type PageInfo } from "./policy";
 export type { PageInfo } from "./policy";
+/** Captured deliveries stay queued until the UI has saved them to its draft. */
 export interface SelectionInbox {
   items: { deliveryId: string; material: MaterialSnapshot }[];
   pending?: PageInfo;
   error?: string;
 }
+/** A lookup may open the saved URL without finding a trustworthy highlight target. */
 export interface SourceLocationResult { status: "located" | "changed" | "ambiguous" | "not_found" | "unsupported" | "opened" | "permission_required"; message: string }
 
+/** Send a versioned worker request and expose only its stable error category. */
 async function request<T>(type: string, data: Record<string, unknown> = {}): Promise<T> {
   if (typeof chrome === "undefined" || !chrome.runtime?.id) throw new ExecutionError("page_bridge_unavailable");
   const response = await chrome.runtime.sendMessage({ channel: "page2models.pages", version: 1, type, ...data });
   if (!response || response.ok !== true) throw new ExecutionError(response?.error ?? "page_bridge_unavailable");
   return response.value as T;
 }
+/** Read metadata for the active browser tab without capturing its contents. */
 export function getCurrentPage(): Promise<PageInfo | null> { return request("current"); }
+/** Refresh metadata only if the supplied document identity is still current. */
 export function getPage(identity: DocumentIdentity): Promise<PageInfo> { return request("page", { identity }); }
+/** Capture a complete supported page after the worker verifies its access grant. */
 export function capturePage(identity: DocumentIdentity): Promise<MaterialSnapshot> { return request("capture", { identity }); }
 
 function requestBrowserPermission(page: PageInfo): Promise<boolean> {
   // This invocation stays in the original button's user gesture, before any awaits.
   return page.browserPermission ? Promise.resolve(true) : chrome.permissions.request({ origins: [permissionPattern(page.origin)] });
 }
+/** Pair browser permission with a product grant scoped to this exact document. */
 export async function grantCurrentDocument(page: PageInfo): Promise<PageInfo> {
   const granted = await requestBrowserPermission(page);
   if (!granted) { await discardPendingSelection(); throw new ExecutionError("page_permission_denied"); }
   return request("grant", { identity: page.identity, addedBrowserPermission: !page.browserPermission });
 }
+/** Persist authorization for this origin across document changes and restarts. */
 export async function rememberSite(page: PageInfo): Promise<PageInfo> {
   // Always request the durable host permission; activeTab is not a lasting site grant.
   const granted = await chrome.permissions.request({ origins: [permissionPattern(page.origin)] });
   if (!granted) throw new ExecutionError("page_permission_denied");
   return request("remember", { identity: page.identity });
 }
+/** List origins explicitly remembered by the product. */
 export function listSites(): Promise<string[]> { return request("sites"); }
+/** Revoke an origin grant and release unused browser permission for it. */
 export function revokeSite(origin: string): Promise<void> { return request("revoke", { origin }); }
+/** Remove this document grant and any pending selection associated with it. */
 export function revokeDocument(identity: DocumentIdentity): Promise<void> { return request("revoke_document", { identity }); }
+/** Read pending deliveries without consuming them. */
 export function peekSelections(): Promise<SelectionInbox> { return request("selections"); }
 /** Non-destructive until the UI acknowledges its durable draft write. */
 export const drainSelections = peekSelections;
+/** Remove only delivery IDs whose corresponding draft writes have completed. */
 export function acknowledgeSelections(ids: string[]): Promise<void> { return request("ack_selections", { ids }); }
+/** Forget an unapproved selection while keeping captured deliveries intact. */
 export function discardPendingSelection(): Promise<void> { return request("discard_selection"); }
+/** Revisit the source and request an exact, identity-checked highlight. */
 export function returnToSource(material: MaterialSnapshot): Promise<SourceLocationResult> { return request("locate", { material }); }
+/** Subscribe to worker notifications; the returned function removes the listener. */
 export function subscribePageChanges(callback: () => void): () => void {
   const listener = (message: unknown, sender: chrome.runtime.MessageSender) => {
     if (sender.id === chrome.runtime.id && !sender.tab && message && typeof message === "object" &&

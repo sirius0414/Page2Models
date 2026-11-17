@@ -1,3 +1,5 @@
+/** Material schemas, validation, and deterministic identities for captured source text. */
+
 /** Browser identity is distinct from both a URL and a captured content version. */
 export interface DocumentIdentity {
   url: string;
@@ -8,6 +10,7 @@ export interface DocumentIdentity {
   documentKey: string;
 }
 
+/** Exact quote plus neighboring text and offsets used to relocate a captured selection. */
 export interface TextAnchor {
   exact: string;
   prefix: string;
@@ -16,6 +19,7 @@ export interface TextAnchor {
   end: number;
 }
 
+/** Immutable source version with exact text, capture scope, and browser-document provenance. */
 export interface MaterialSnapshot {
   id: string;
   materialId: string;
@@ -28,8 +32,11 @@ export interface MaterialSnapshot {
   anchor?: TextAnchor;
 }
 
+/** Unsent composer state; draft attachments are not yet part of sent conversation history. */
 export interface DraftState { text: string; materials: MaterialSnapshot[]; mode?: "fast" | "think" }
+/** Session-scoped storage wrapper around an immutable material version. */
 export interface StoredMaterial extends MaterialSnapshot { sessionId: string }
+/** Source metadata retained alongside material text for provenance and citation lookup. */
 export interface SourceRecord {
   id: string;
   sessionId: string;
@@ -51,6 +58,7 @@ export interface CitationRecord {
   anchor?: TextAnchor;
 }
 
+/** Stable validation code suitable for caller handling without echoing source content. */
 export class MaterialError extends Error {
   constructor(public readonly code: string) { super(code); this.name = "MaterialError"; }
 }
@@ -59,6 +67,7 @@ const validString = (value: unknown, max: number, empty = false): value is strin
   typeof value === "string" && (empty || value.length > 0) && value.length <= max;
 const natural = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 0;
 
+/** Normalize an HTTP(S) source URL while rejecting embedded credentials and other schemes. */
 export function safeSourceUrl(value: unknown): string {
   if (!validString(value, 16_384)) throw new MaterialError("invalid_source_url");
   let url: URL;
@@ -67,6 +76,7 @@ export function safeSourceUrl(value: unknown): string {
   return url.href;
 }
 
+/** Validate a top-frame browser identity and discard any incidental caller fields. */
 export function snapshotDocumentIdentity(input: DocumentIdentity): DocumentIdentity {
   if (!input || !natural(input.tabId) || input.frameId !== 0 || !natural(input.navigationEpoch) ||
       !validString(input.documentId, 200) || !validString(input.documentKey, 16_384)) throw new MaterialError("invalid_document_identity");
@@ -74,11 +84,13 @@ export function snapshotDocumentIdentity(input: DocumentIdentity): DocumentIdent
     documentId: input.documentId, navigationEpoch: input.navigationEpoch, documentKey: input.documentKey };
 }
 
+/** Match navigation identity as well as URL so a stale capture cannot stand in for a new page. */
 export function sameDocument(a: DocumentIdentity, b: DocumentIdentity): boolean {
   return a.url === b.url && a.tabId === b.tabId && a.frameId === b.frameId &&
     a.documentId === b.documentId && a.navigationEpoch === b.navigationEpoch && a.documentKey === b.documentKey;
 }
 
+/** Validate and copy the closed material schema, including any selection anchor. */
 export function snapshotMaterial(input: MaterialSnapshot): MaterialSnapshot {
   if (!input || !validString(input.id, 200) || !validString(input.materialId, 200) ||
       !["page", "selection"].includes(input.kind) || !validString(input.source?.title, 2000, true) ||
@@ -102,6 +114,7 @@ export function snapshotMaterial(input: MaterialSnapshot): MaterialSnapshot {
   return snapshot;
 }
 
+/** Bound attachment count and aggregate storage size, and reject duplicate version IDs. */
 export function snapshotMaterials(input: MaterialSnapshot[] = []): MaterialSnapshot[] {
   if (!Array.isArray(input) || input.length > 100) throw new MaterialError("invalid_materials");
   const values = input.map(snapshotMaterial);
@@ -110,10 +123,12 @@ export function snapshotMaterials(input: MaterialSnapshot[] = []): MaterialSnaps
   return values;
 }
 
+/** Hash exact UTF-8 text, preserving whitespace and Unicode differences in source versions. */
 export async function hashText(text: string): Promise<string> {
   return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))), value => value.toString(16).padStart(2, "0")).join("");
 }
 
+/** Derive a stable material identity and a content/metadata version independent of capture time. */
 export async function createMaterialSnapshot(input: Omit<MaterialSnapshot, "id" | "materialId" | "contentHash"> & { materialId?: string }): Promise<MaterialSnapshot> {
   const source = { ...snapshotDocumentIdentity(input.source), title: input.source.title };
   const materialId = input.materialId ?? `material:${await hashText(JSON.stringify([source.url, source.documentKey, input.kind]))}`;
@@ -125,6 +140,7 @@ export async function createMaterialSnapshot(input: Omit<MaterialSnapshot, "id" 
   return { ...projected, id: `version:${await hashText(JSON.stringify(version))}` };
 }
 
+/** Compare validated versions while allowing repeated captures to have different timestamps. */
 export function sameMaterialVersion(a: MaterialSnapshot, b: MaterialSnapshot): boolean {
   const { capturedAt: _a, ...first } = snapshotMaterial(a);
   const { capturedAt: _b, ...second } = snapshotMaterial(b);

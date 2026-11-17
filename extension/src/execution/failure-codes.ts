@@ -1,4 +1,5 @@
-/** Fixed, user-actionable categories; never raw provider or tool exception text. */
+/** Shared allowlist for runner error classification and repository event validation.
+ * These are fixed, user-actionable categories, never raw provider or tool exception text. */
 export const EXECUTION_FAILURE_CODES = [
   "fast_tool_call_received", "think_tools_unavailable", "think_search_unconfigured", "think_read_permission_required",
   "agent_round_budget_exceeded", "agent_tool_budget_exceeded", "agent_input_budget_exceeded", "tool_output_budget_exceeded",

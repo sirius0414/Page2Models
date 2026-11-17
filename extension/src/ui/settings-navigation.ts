@@ -1,5 +1,8 @@
+/** Centralize settings routes and recovery destinations without depending on rendered translations. */
+/** Panels hosted within the same execution document. */
 export type SettingsPage = "home" | "connections" | "tools" | "permissions" | "help";
 
+/** Shared headings and introductions, checked against every settings route. */
 export const settingsPages = {
   home: { title: "设置", description: "连接你的模型，按需管理阅读与搜索。" },
   connections: { title: "连接与模型", description: "管理订阅与 API，为新对话选择默认连接。" },

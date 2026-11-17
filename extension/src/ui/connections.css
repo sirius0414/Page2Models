@@ -1,12 +1,15 @@
+/* Connection list, details, and forms inherit the execution page's shared theme tokens. */
 .connections-manager { min-width: 0; }
 .connections-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 16px; }
 .connections-count { margin: 0; color: var(--muted); font-size: 12px; }
+/* Equal-width filters expose the active state through aria-pressed. */
 .connection-filters { display: flex; gap: 4px; padding: 4px; margin-bottom: 14px; border-radius: 11px; background: var(--soft); }
 .connection-filters button { display: flex; flex: 1; justify-content: center; align-items: center; gap: 6px; padding: 6px 5px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font-size: 12px; }
 .connection-filters button[aria-pressed="true"] { background: var(--card); color: var(--text); box-shadow: 0 1px 4px #0000000b; }
 .connection-filters button span { font-size: 10px; font-variant-numeric: tabular-nums; color: var(--muted); }
 .connection-search { margin-bottom: 12px; }
 .connection-search input { width: 100%; min-width: 0; padding: 9px 11px; border: 1px solid var(--border); border-radius: 10px; background: var(--card); color: var(--text); font-size: 12px; }
+/* Flexible text columns allow long labels and endpoints to fit narrow side panels. */
 .connection-list { display: grid; gap: 9px; }
 .connection-list-item { display: flex; align-items: flex-start; gap: 11px; width: 100%; min-width: 0; padding: 14px 12px; border: 1px solid var(--border); border-radius: 12px; text-align: left; background: var(--card); }
 .connection-list-item:hover:not(:disabled) { background: var(--card); border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); }
@@ -19,6 +22,7 @@
 .connection-list-model { display: block; margin-top: 4px; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
 .connection-list-endpoint { display: block; margin-top: 3px; color: var(--muted); font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .connection-list-footer { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 7px; margin-top: 10px; }
+/* Small status indicators distinguish readiness, defaults, and the active conversation binding. */
 .connection-state { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 10px; line-height: 1.6; }
 .connection-state i { flex-shrink: 0; width: 5px; height: 5px; border-radius: 50%; background: currentColor; opacity: .75; }
 .connection-state.ready { color: var(--success, var(--accent)); }
@@ -30,6 +34,7 @@
 .connection-empty p { margin-bottom: 5px; font-size: 13px; }
 .connection-empty > span { display: block; color: var(--muted); font-size: 11px; }
 .connection-empty .text-button { margin-top: 10px; }
+/* Detail and creation screens use the same internal navigation heading rhythm. */
 .connection-back { margin-bottom: 20px; }
 .connection-page-title { margin: 0; color: var(--text); font-size: 17px; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; }
 .connection-page-title:focus { outline: none; }
@@ -44,6 +49,7 @@
 .connection-detail-heading .connection-state { margin-top: 4px; font-size: 11px; }
 .connection-detail-flags { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 18px; }
 .connection-detail-flags:empty { margin: 0 0 18px; }
+/* Endpoint and model facts wrap rather than forcing horizontal page scrolling. */
 .connection-facts { margin: 0 0 20px; padding: 3px 13px; border: 1px solid var(--border); border-radius: 11px; background: var(--card); font-size: 12px; }
 .connection-facts > div { padding: 10px 0; }
 .connection-facts > div + div { border-top: 1px solid var(--border); }
@@ -53,7 +59,9 @@
 .connection-credential-form > button { margin-top: 13px; }
 .connection-detail-actions, .connection-form-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; margin-top: 18px; }
 .connection-default-action { margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--border); }
+/* Errors stay next to the affected form and allow long recovery messages to wrap. */
 .connection-local-error { padding: 10px 11px; margin: 12px 0; border: 1px solid var(--border); border-radius: 8px; background: var(--soft); color: var(--danger, var(--text)); font-size: 12px; overflow-wrap: anywhere; }
+/* Field-level validation and optional advanced controls share compact form spacing. */
 .connection-editor { margin: 0; }
 .connection-editor > label:not(.check-label) { margin-top: 16px; color: var(--text); }
 .connection-editor .hint, .connection-credential-form .hint { font-size: 11px; margin-top: 6px; }
@@ -64,12 +72,14 @@
 .connection-advanced .check-label { margin-top: 14px; }
 .connection-default-check { margin-top: 18px; }
 .connection-form-actions button { max-width: 100%; }
+/* Search readiness reports model, key, and permission prerequisites separately. */
 .search-readiness ul { list-style: none; padding: 0; margin: 0; }
 .search-readiness li { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 10px; padding: 7px 0; font-size: 12px; }
 .search-readiness li > span { color: var(--muted); }
 .search-readiness strong { font-size: 11px; font-weight: 500; }
 .search-service-form > .hint:first-of-type { margin-top: 0; margin-bottom: 18px; }
 .search-service-form .connection-form-actions { align-items: flex-start; flex-direction: column; }
+/* Stack detail actions at narrow widths while keeping each button fully reachable. */
 @media (max-width: 360px) {
   .connection-list-item { padding: 12px 10px; gap: 9px; }
   .connection-type-icon { width: 30px; height: 30px; }

@@ -1,9 +1,11 @@
+/** Present persisted tool activity and citations from evidence included in completed model requests. */
 import React from "react";
 import type { AgentState, ToolRecord } from "../execution/agent-state";
 import type { ExternalSource } from "../tools/types";
 import type { MaterialSnapshot } from "../materials/types";
 import type { SourceReference } from "./markdown";
 
+// Translate machine codes at display time; persisted activity stays independent of UI wording.
 const toolNames: Record<string, string> = { web_search: "搜索公开资料", read_source: "读取外部正文", read_material: "读取已保存材料" };
 const statuses: Record<ToolRecord["status"], string> = {
   started: "进行中", succeeded: "成功", failed: "失败", truncated: "已读取部分范围", cached: "复用已保存结果", cancelled: "已取消", interrupted: "已中断",
@@ -35,7 +37,9 @@ export function usedExternalSources(state: AgentState | undefined, states: Agent
   return [...resolved.values()];
 }
 
+/** Build trusted citation targets, qualifying historical labels with the originating turn ID. */
 export function sourceReferences(state: AgentState | undefined, states: AgentState[], materials: MaterialSnapshot[], ids: string[]): SourceReference[] {
+  // Turns without agent state use the original ordered material manifest for citations.
   if (!state) return ids.flatMap((id, index) => {
     const material = materials.find(item => item.id === id);
     return material ? [{ label: `S${index + 1}`, url: material.source.url }] : [];
@@ -49,9 +53,11 @@ export function sourceReferences(state: AgentState | undefined, states: AgentSta
   }));
 }
 
+/** Show confirmed request evidence and additional tool reads with distinct delivery status. */
 export function ToolEvidence({ state, states }: { state?: AgentState; states: AgentState[] }) {
   if (!state) return null;
   const used = usedExternalSources(state, states);
+  // Present confirmed evidence first while retaining unconsumed reads from partial or failed work.
   const sources = [...used, ...state.sources.filter(source => !used.some(item => item.id === source.id && item.turnId === source.turnId))];
   return <>
     {!!state.tools.length && <details className="tool-activity" open={state.tools.some(tool => tool.status === "started")}>

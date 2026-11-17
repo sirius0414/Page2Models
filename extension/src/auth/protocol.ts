@@ -1,9 +1,13 @@
+/** OAuth/OIDC validation and bounded SIWC transport helpers shared by trusted extension pages. */
+
+// Pin credential-bearing requests and discovery validation to the expected authorization service.
 export const AUTH_ORIGIN = "https://auth.openai.com";
 export const RESOURCE = "https://api.openai.com/v1";
 export const AUTHORIZE = `${AUTH_ORIGIN}/api/accounts/authorize`;
 export const TOKEN = `${AUTH_ORIGIN}/api/accounts/oauth/token`;
 export const SCOPE = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
 
+/** Accepted token endpoint fields; callers still validate their values before installation. */
 export interface OAuthTokenResponse {
   access_token: string;
   refresh_token?: string;
@@ -13,8 +17,11 @@ export interface OAuthTokenResponse {
   scope?: string;
   earliest_refresh_at?: number | string;
 }
+/** Verified identity binding retained in memory throughout refresh-token rotation. */
 export interface OAuthIdentity { clientId: string; subject: string; nonce: string }
+/** Non-secret client/account binding that can survive extension reloads. */
 export interface Registration { clientId: string; subject: string }
+/** Discovery endpoints after exact issuer checks and same-origin endpoint validation. */
 export interface OidcMetadata {
   issuer: string;
   token_endpoint: string;
@@ -24,12 +31,15 @@ export interface OidcMetadata {
 }
 export interface SigningKey extends JsonWebKey { kid?: string }
 export interface Jwks { keys: SigningKey[] }
+/** PKCE and callback-binding state for one short-lived, single-use browser authorization. */
 export interface AuthAttempt {
   hostId: string; clientId: string; subject: string | null;
   redirectUri: string; state: string; nonce: string; verifier: string;
   challenge: string; createdAt: number; tabId: number | null; consumed: boolean;
 }
+/** Browser request metadata used to distinguish the intended top-level callback from unrelated traffic. */
 export interface CallbackDetails { tabId: number; type: string; url: string }
+/** Validated authorization code and the issued client identifier required for its exchange. */
 export interface AuthCallback { code: string; clientId: string }
 export type Fetcher = typeof fetch;
 
@@ -43,22 +53,28 @@ export class ProtocolError extends Error {
   }
 }
 
+/** Treat malformed or non-object JSON values as an empty record for explicit field validation. */
 export function object(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown> : {};
 }
+/** Encode bytes using the unpadded URL-safe alphabet required by PKCE and JWT. */
 export function base64url(bytes: Uint8Array): string {
   return btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
 }
+/** Reject non-base64url input before restoring the padding needed by the browser decoder. */
 function decode64(value: string): Uint8Array<ArrayBuffer> {
   if (!/^[A-Za-z0-9_-]+$/.test(value)) throw new ProtocolError("invalid_base64url");
   const padded = value.replaceAll("-", "+").replaceAll("_", "/");
   return Uint8Array.from(atob(padded.padEnd(Math.ceil(padded.length / 4) * 4, "=")), (x) => x.charCodeAt(0));
 }
+/** Generate independent 256-bit values for the verifier, state, and nonce. */
 export function randomValue(): string { return base64url(crypto.getRandomValues(new Uint8Array(32))); }
+/** Derive the S256 PKCE challenge without exposing the verifier in the authorization URL. */
 export async function challenge(verifier: string): Promise<string> {
   return base64url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))));
 }
+/** Allocate a fresh loopback redirect and reuse the issued client only when registration exists. */
 export async function makeAttempt(hostId: string, registration?: Registration | null, now = Date.now()): Promise<AuthAttempt> {
   const port = 49152 + crypto.getRandomValues(new Uint16Array(1))[0]! % 16384;
   const verifier = randomValue();
@@ -68,6 +84,7 @@ export async function makeAttempt(hostId: string, registration?: Registration | 
     challenge: await challenge(verifier), createdAt: now, tabId: null, consumed: false,
   };
 }
+/** Serialize the public authorization parameters; the PKCE verifier stays in memory. */
 export function authorizeUrl(attempt: AuthAttempt): string {
   const params: Record<string, string> = {
     client_id: attempt.clientId, ext_agent_host_id: attempt.hostId, response_type: "code",
@@ -77,6 +94,7 @@ export function authorizeUrl(attempt: AuthAttempt): string {
   if (attempt.clientId === "dynamic_agent_client") params.agent_name_hint = "Page2Models";
   return `${AUTHORIZE}?${new URLSearchParams(params)}`;
 }
+/** Ignore unrelated requests, but reject malformed callbacks matching this attempt and tab. */
 export function inspectCallback(details: CallbackDetails, attempt: AuthAttempt | null, now = Date.now()): AuthCallback | null {
   if (!attempt || attempt.consumed || details.tabId !== attempt.tabId || details.type !== "main_frame") return null;
   let url: URL;
@@ -100,6 +118,7 @@ export function inspectCallback(details: CallbackDetails, attempt: AuthAttempt |
   }
   return { code, clientId };
 }
+/** Bind the one-time authorization-code exchange to the original verifier and redirect URI. */
 export function tokenBody(attempt: AuthAttempt, callback: AuthCallback): URLSearchParams {
   return new URLSearchParams({ grant_type: "authorization_code", client_id: callback.clientId,
     code: callback.code, code_verifier: attempt.verifier, redirect_uri: attempt.redirectUri, resource: RESOURCE });
@@ -113,14 +132,17 @@ const PROVIDER_CODES = new Set([
   "subscription_sharing_user_unavailable", "invalid_grant", "invalid_client", "invalid_refresh_token",
   "token_expired", "refresh_token_expired", "refresh_token_invalidated", "refresh_token_reused",
 ]);
+/** Allow only known machine-readable error codes to cross the provider boundary. */
 export function providerErrorCode(value: unknown): string | undefined {
   const body = object(value);
   const code = typeof body.error === "string" ? body.error : object(body.error).code;
   return typeof code === "string" && PROVIDER_CODES.has(code) ? code : undefined;
 }
+/** Normalize cancellation without exposing a caller-supplied abort reason. */
 export function abortCheck(signal?: AbortSignal): void {
   if (signal?.aborted) throw new ProtocolError("request_cancelled");
 }
+/** Fetch uncached JSON with a deadline and sanitized errors, checking cancellation across awaits. */
 export async function requestJson(url: string, init: RequestInit = {}, stage = "request", fetcher: Fetcher = fetch): Promise<unknown> {
   abortCheck(init.signal ?? undefined);
   let response: Response;
@@ -146,6 +168,7 @@ export async function requestJson(url: string, init: RequestInit = {}, stage = "
     throw new ProtocolError(`${stage}_invalid_json`);
   }
 }
+/** Reject discovery documents that could redirect token verification or revocation to another origin. */
 export function validateMetadata(value: unknown): OidcMetadata {
   const metadata = object(value);
   if (metadata.issuer !== AUTH_ORIGIN || metadata.token_endpoint !== TOKEN || metadata.authorization_endpoint !== AUTHORIZE) {
@@ -159,15 +182,18 @@ export function validateMetadata(value: unknown): OidcMetadata {
   return { issuer: AUTH_ORIGIN, token_endpoint: TOKEN, authorization_endpoint: AUTHORIZE,
     jwks_uri: String(metadata.jwks_uri), revocation_endpoint: String(metadata.revocation_endpoint) };
 }
+/** Fetch and validate discovery before any endpoint from the document is trusted. */
 export async function fetchMetadata(fetcher: Fetcher = fetch, signal?: AbortSignal): Promise<OidcMetadata> {
   return validateMetadata(await requestJson(`${AUTH_ORIGIN}/.well-known/openid-configuration`, { signal }, "oidc", fetcher));
 }
+/** Load a nonempty signing-key set only through already validated discovery metadata. */
 export async function fetchJwks(metadata: OidcMetadata, fetcher: Fetcher = fetch, signal?: AbortSignal): Promise<Jwks> {
   validateMetadata(metadata);
   const value = object(await requestJson(metadata.jwks_uri, { signal }, "jwks", fetcher));
   if (!Array.isArray(value.keys) || !value.keys.length) throw new ProtocolError("empty_jwks");
   return { keys: value.keys.map((key) => object(key) as SigningKey) };
 }
+/** Verify the RS256 signature and identity/time claims; `now` is measured in Unix seconds. */
 export async function verifyIdToken(jwt: unknown, jwks: Jwks, expected: {
   clientId: string; subject?: string | null; nonce: string; allowMissingNonce?: boolean;
 }, now = Date.now() / 1000): Promise<{ sub: string; [key: string]: unknown }> {
@@ -206,6 +232,7 @@ export async function verifyIdToken(jwt: unknown, jwks: Jwks, expected: {
   return claims as { sub: string; [key: string]: unknown };
 }
 
+/** Refresh responses may omit the nonce, but cannot change the original client or subject. */
 export async function verifyRefreshedIdToken(jwt: string, identity: OAuthIdentity, metadata: OidcMetadata,
   fetcher: Fetcher = fetch): Promise<void> {
   const jwks = await fetchJwks(metadata, fetcher);
@@ -244,6 +271,7 @@ export async function revokeUnclaimedSession(
   finally { clearTimeout(timer); }
 }
 
+/** Read Fast-mode text until response.completed, with event/output limits and no tool execution. */
 export async function consumeResponseStream(stream: ReadableStream<Uint8Array> | null,
   onDelta: (delta: string) => void | Promise<void> = () => {}, signal?: AbortSignal): Promise<void> {
   if (!stream) throw new ProtocolError("missing_response_stream");
@@ -253,6 +281,7 @@ export async function consumeResponseStream(stream: ReadableStream<Uint8Array> |
   let buffer = "", outputSize = 0;
   const cancel = () => { void reader.cancel().catch(() => {}); };
   signal?.addEventListener("abort", cancel, { once: true });
+  // Returning true ends the stream at its protocol terminal event, even if the socket stays open.
   async function event(block: string): Promise<boolean> {
     abortCheck(signal);
     if (block.length > 1_000_000) throw new ProtocolError("response_event_budget_exceeded");
@@ -303,6 +332,7 @@ export async function consumeResponseStream(stream: ReadableStream<Uint8Array> |
   }
 }
 
+/** Expose only subscription models explicitly marked as visible by the provider. */
 export async function listModels(accessToken: string, options: { signal?: AbortSignal; fetch?: Fetcher } = {}): Promise<{ id: string; label: string }[]> {
   const value = object(await requestJson(`${RESOURCE}/models`, { signal: options.signal,
     headers: { Authorization: `Bearer ${accessToken}` } }, "models", options.fetch));
@@ -312,7 +342,9 @@ export async function listModels(accessToken: string, options: { signal?: AbortS
   if (!models.length) throw new ProtocolError("no_visible_subscription_models");
   return models;
 }
+/** Plain-text conversation input accepted by the provider transport. */
 export interface InputMessage { role: "user" | "assistant" | "system" | "developer"; content: string }
+/** Send one streaming inference request; cancellation or failure never replays a generation. */
 export async function executeResponse(options: {
   accessToken: string; model: string; input: InputMessage[]; signal: AbortSignal;
   onDelta: (delta: string) => void | Promise<void>; fetch?: Fetcher;

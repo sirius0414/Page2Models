@@ -1,17 +1,22 @@
+/** Closed history schemas and input snapshots shared by the runner and repository. */
 export type TurnStatus = "queued" | "running" | "completed" | "cancelled" | "failed" | "interrupted";
+/** Fast uses supplied context; Think may request registered read-only tools. */
 export type TurnMode = "fast" | "think";
+/** Interpret legacy records without a mode as Fast and reject unknown values. */
 export function turnMode(value?: TurnMode): TurnMode {
   if (value === undefined) return "fast";
   if (value !== "fast" && value !== "think") throw new ExecutionError("invalid_turn_mode");
   return value;
 }
 
+/** Immutable routing identity for a conversation; contains identifiers, never credentials. */
 export interface SessionBinding {
   connectionRevisionId: string;
   modelId: string;
   accountRegistrationId: string;
 }
 
+/** Send-time input copied before asynchronous work can observe later UI mutations. */
 export interface TurnInput {
   requestId: string;
   sessionId: string;
@@ -23,6 +28,7 @@ export interface TurnInput {
   pageIdentity?: DocumentIdentity;
 }
 
+/** Conversation metadata, with activity timestamps for listing recent sessions first. */
 export interface SessionRecord {
   id: string;
   binding: SessionBinding;
@@ -31,6 +37,7 @@ export interface SessionRecord {
   updatedAt: number;
 }
 
+/** Materialized turn state updated atomically alongside its ordered event history. */
 export interface TurnRecord {
   id: string;
   requestId: string;
@@ -49,6 +56,7 @@ export interface TurnRecord {
   errorCode?: string;
 }
 
+/** Append-only transition; eventSeq is contiguous within one turn. */
 export interface TurnEvent {
   protocolVersion: 1;
   requestId: string;
@@ -61,14 +69,17 @@ export interface TurnEvent {
   errorCode?: string;
 }
 
+/** Carries a stable application code for callers to classify without raw diagnostics. */
 export class ExecutionError extends Error {
   constructor(public readonly code: string) { super(code); this.name = "ExecutionError"; }
 }
 
+/** Terminal turns cannot accept additional output or resume provider execution. */
 export function isTerminal(status: TurnStatus): boolean {
   return ["completed", "cancelled", "failed", "interrupted"].includes(status);
 }
 
+/** All routing identifiers must agree before history can join an existing session. */
 export function sameBinding(a: SessionBinding, b: SessionBinding): boolean {
   return a.connectionRevisionId === b.connectionRevisionId && a.modelId === b.modelId && a.accountRegistrationId === b.accountRegistrationId;
 }

@@ -1,3 +1,4 @@
+/** Render model Markdown with restricted links, verified source labels, and accessible copy controls. */
 import React, { createContext, memo, useContext, useEffect, useId, useRef, useState } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -12,8 +13,10 @@ export function safeMarkdownUrl(value: string): string {
   } catch { return ""; }
 }
 
+/** Copy supplied text and ignore attempts invalidated by new text or unmounting. */
 export function CopyButton({ text, label = "复制回答" }: { text: string; label?: string }) {
   const [state, setState] = useState<"idle" | "copying" | "copied" | "failed">("idle");
+  // Generation numbers stop slow clipboard responses from updating a newer button state.
   const attempt = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => {
@@ -23,6 +26,7 @@ export function CopyButton({ text, label = "复制回答" }: { text: string; lab
     return () => { attempt.current++; clearTimeout(timer.current); };
   }, [text]);
 
+  /** Keep a short success state while leaving failures visible for manual-copy recovery. */
   async function copy() {
     const current = ++attempt.current;
     clearTimeout(timer.current);
@@ -52,15 +56,19 @@ export function CopyButton({ text, label = "复制回答" }: { text: string; lab
   </span>;
 }
 
+// Per-answer contexts isolate footnote targets and supply evidence for citation validation.
 const FootnotePrefix = createContext("");
+/** A citation label and URL confirmed by persisted material or completed request evidence. */
 export interface SourceReference { label: string; url: string }
 const SourceReferences = createContext<SourceReference[] | undefined>(undefined);
+/** Flatten formatted link children before checking whether the label claims a tracked source ID. */
 function childText(value: React.ReactNode): string {
   if (typeof value === "string" || typeof value === "number") return String(value);
   if (Array.isArray(value)) return value.map(childText).join("");
   if (React.isValidElement<{ children?: React.ReactNode }>(value)) return childText(value.props.children);
   return "";
 }
+// Custom renderers control navigation and remote resource loading while preserving readable Markdown.
 const components: Components = {
   a({ href, children, title, ...props }) {
     const prefix = useContext(FootnotePrefix);
@@ -68,6 +76,7 @@ const components: Components = {
     const safe = href ? safeMarkdownUrl(href) : "";
     if (!safe) return <span>{children}</span>;
     const label = childText(children).trim();
+    // Source-shaped labels require both the recorded label and normalized URL to match.
     if (sources && /^(?:[^\s:]+:)?[SE][1-9]\d*$/.test(label) && !sources.some(source => {
       try { return source.label === label && new URL(source.url).href === new URL(safe).href; } catch { return false; }
     })) return <span title="此引用未与本轮实际使用的来源匹配">{children}（来源未核对）</span>;
@@ -76,16 +85,19 @@ const components: Components = {
       id={props.id} aria-label={props["aria-label"]}
       aria-describedby={props["aria-describedby"] === "footnote-label" ? `${prefix}footnote-label` : props["aria-describedby"]}>{children}</a>;
   },
+  // Keep the footnote heading consistent with links scoped to this answer.
   h2({ node: _node, id, ...props }) {
     const prefix = useContext(FootnotePrefix);
     return <h2 {...props} id={id === "footnote-label" ? `${prefix}footnote-label` : id} />;
   },
+  // Explicit links avoid automatically fetching remote images when an answer is viewed.
   img({ src, alt }) {
     const href = typeof src === "string" ? safeMarkdownUrl(src) : "";
     return href && !href.startsWith("#")
       ? <a className="markdown-image-link" href={href} target="_blank" rel="noopener noreferrer">图片：{alt || "打开图片"}</a>
       : <span className="markdown-image-link">图片：{alt || "链接不可用"}</span>;
   },
+  // Read literal fenced-code text from the AST for faithful display and clipboard contents.
   pre({ node, children }) {
     const code = node?.children.find(child => child.type === "element" && child.tagName === "code");
     if (!code || code.type !== "element") return <pre tabIndex={0}>{children}</pre>;
@@ -97,12 +109,14 @@ const components: Components = {
       <pre tabIndex={0} aria-label={language ? `${language} 代码` : "代码"}><code>{text}</code></pre>
     </div>;
   },
+  // Wide tables scroll in a keyboard-focusable region instead of widening the panel.
   table({ children }) {
     return <div className="markdown-table-scroll" tabIndex={0} role="region" aria-label="表格，可横向滚动"><table>{children}</table></div>;
   },
 };
 const plugins = [remarkGfm];
 
+/** Memoize answers, disable raw HTML, and scope footnotes and source verification to each message. */
 export const MarkdownAnswer = memo(function MarkdownAnswer({ text, sourceReferences }: { text: string; sourceReferences?: SourceReference[] }) {
   // Unique footnote IDs prevent answers from jumping to another message's notes.
   const prefix = `answer-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}-`;

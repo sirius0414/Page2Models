@@ -1,3 +1,4 @@
+/** Execute a turn's bounded public-search and saved-material tools with recorded evidence. */
 import { hashText, snapshotMaterials, type MaterialSnapshot } from "../materials/types";
 import { ToolError, TOOL_ERROR_CODES } from "./errors";
 import { publicSearchQuery, publicSourceUrl } from "./policy";
@@ -14,6 +15,7 @@ export const BRAVE_SEARCH_ENDPOINT = `${BRAVE_SEARCH_ORIGIN}/res/v1/web/search`;
 // complete serialized tool results, including JSON/metadata, to 12,000 bytes.
 export const TOOL_BUDGETS = { calls: 12, searches: 3, reads: 5, textBytes: 12_000, responseBytes: 5 * 1024 * 1024, searchTimeoutMs: 15_000, readTimeoutMs: 20_000 } as const;
 
+/** Inject permission checks and transport; caller overrides can only tighten hard budgets. */
 export interface ToolRunnerOptions {
   turnId: string; searchKey: string; materials: MaterialSnapshot[];
   hasPermission: (url: string) => Promise<boolean>;
@@ -34,12 +36,15 @@ export class ToolRunner {
   private readonly clock: () => number;
   private readonly materials: MaterialSnapshot[];
   private readonly budgets: { -readonly [K in keyof typeof TOOL_BUDGETS]: number };
+  // Only sources discovered in this turn can authorize subsequent public document reads.
   private readonly registry = new Map<string, RegisteredSource>();
+  // Cache extracted bodies separately from call results so each range gets its own evidence.
   private readonly documents = new Map<string, Document>();
   private readonly calls = new Map<string, { signature: string; result: Promise<ToolResult> }>();
   private serial: Promise<unknown> = Promise.resolve();
   private count = 0; private searches = 0; private reads = 0; private textBytes = 0; private evidence = 0;
 
+  /** Snapshot authorized materials and validate all caller-supplied budget reductions. */
   constructor(private readonly options: ToolRunnerOptions) {
     if (!options.turnId || options.turnId.length > 150) throw new ToolError("invalid_tool_call");
     this.fetcher = options.fetch ?? globalThis.fetch.bind(globalThis);
@@ -59,6 +64,7 @@ export class ToolRunner {
     }
   }
 
+  /** Return a detached accounting snapshot without exposing mutable runner state. */
   get usage() { return { calls: this.count, searches: this.searches, reads: this.reads, textBytes: this.textBytes }; }
 
   /** The engine can only tighten the remaining UTF-8 byte allowance as its transcript
@@ -68,6 +74,7 @@ export class ToolRunner {
     this.budgets.textBytes = Math.min(this.budgets.textBytes, this.textBytes + bytes);
   }
 
+  /** Deduplicate identical call IDs and serialize new calls against the shared turn budget. */
   execute(call: ToolCall, signal: AbortSignal): Promise<ToolResult> {
     checkAbort(signal);
     if (!call || typeof call.id !== "string" || !call.id || call.id.length > 200 || typeof call.name !== "string" ||
@@ -86,6 +93,7 @@ export class ToolRunner {
     return result.then(value => structuredClone(value));
   }
 
+  /** Validate arguments and turn failures into redacted results; cancellation still rejects. */
   private async perform(call: ToolCall, signal: AbortSignal): Promise<ToolResult> {
     checkAbort(signal);
     try {
@@ -113,6 +121,7 @@ export class ToolRunner {
     }
   }
 
+  /** Let cancellation interrupt even a permission check that never resolves. */
   private async permitted(url: string, signal: AbortSignal): Promise<void> {
     checkAbort(signal);
     let cancel: (() => void) | undefined;
@@ -127,6 +136,7 @@ export class ToolRunner {
     checkAbort(signal);
   }
 
+  /** Fetch without browser credentials, redirects, referrers, or unbounded response bodies. */
   private async request(url: string, timeoutMs: number, signal: AbortSignal, kind: "searches" | "reads", headers?: Record<string, string>): Promise<{ body: string; type: string; finalUrl: string }> {
     await this.permitted(url, signal);
     if (this[kind] >= this.budgets[kind]) throw new ToolError(kind === "searches" ? "search_budget_exceeded" : "source_read_budget_exceeded");
@@ -158,6 +168,7 @@ export class ToolRunner {
       if (Number(response.headers.get("content-length")) > this.budgets.responseBytes) { void response.body?.cancel().catch(() => {}); throw new ToolError("source_response_too_large"); }
       const reader = response.body?.getReader();
       if (!reader) throw new ToolError("source_unreadable");
+      // Stream with a strict byte cap; Content-Length may be absent or inaccurate.
       const decoder = new TextDecoder("utf-8", { fatal: true });
       let body = "", bytes = 0;
       const abortRead = () => { void reader.cancel().catch(() => {}); };
@@ -172,6 +183,7 @@ export class ToolRunner {
           if (next.done) break;
         }
       } finally { combined.removeEventListener("abort", abortRead); void reader.cancel().catch(() => {}); reader.releaseLock(); }
+      // A permission revoked during download prevents the response from becoming evidence.
       await this.permitted(url, combined);
       return { body, type: (response.headers.get("content-type") ?? "").split(";", 1)[0]!.toLowerCase().trim(), finalUrl: response.url || url };
     };
@@ -179,12 +191,14 @@ export class ToolRunner {
     finally { clearTimeout(timer); if (cancel) combined.removeEventListener("abort", cancel); }
   }
 
+  /** Apply the public-query filter to optional product/version metadata as well. */
   private meta(value: unknown): string | null {
     if (value === null || value === undefined) return null;
     if (typeof value !== "string" || !value.trim() || value.length > 100) throw new ToolError("invalid_tool_arguments");
     return publicSearchQuery(value);
   }
 
+  /** Register screened search results as summaries; a body read is a separate tool action. */
   private async search(args: Record<string, unknown>, signal: AbortSignal): Promise<ToolResult> {
     if (!this.options.searchKey.trim()) throw new ToolError("search_configuration_missing");
     const query = publicSearchQuery(args.query, this.materials.map(material => material.text));
@@ -218,6 +232,7 @@ export class ToolRunner {
         version: detectSourceVersion(address, "", product, requested) });
       checkAbort(signal);
       if (utf8Bytes(text) > this.budgets.textBytes - this.textBytes) throw new ToolError("tool_text_budget_exceeded");
+      // Register only after validation and hashing succeed, so rejected rows grant no access.
       this.registry.set(id, { url: address, title: source.title, searchedAt: at, product, requested });
       this.textBytes += utf8Bytes(text);
       sources.push(source);
@@ -226,6 +241,7 @@ export class ToolRunner {
       status: limited || sources.some(source => source.truncated) ? "truncated" : "succeeded" };
   }
 
+  /** Validate UTF-16 offsets, then shorten the range at a Unicode boundary to fit bytes. */
   private range(args: Record<string, unknown>, text: string): { start: number; end: number; total: number } {
     const total = text.length;
     const start = args.start ?? 0, end = args.end ?? total;
@@ -237,6 +253,7 @@ export class ToolRunner {
     return { start: Number(start), end: Number(start) + included.length, total };
   }
 
+  /** Hash the exact returned excerpt and charge its bytes before emitting immutable evidence. */
   private async evidenceResult(args: Record<string, unknown>, input: {
     sourceId?: string; url: string; finalUrl: string; title: string; text: string; capturedAt: number; searchedAt?: number;
     kind: "external_body" | "material_excerpt"; materialVersionId?: string; version: SourceVersion;
@@ -252,6 +269,7 @@ export class ToolRunner {
       status: cached ? "cached" : source.truncated ? "truncated" : "succeeded" };
   }
 
+  /** Resolve a registered ID, recheck access even for cached bodies, and emit a new excerpt. */
   private async readSource(args: Record<string, unknown>, signal: AbortSignal): Promise<ToolResult> {
     if (typeof args.sourceId !== "string") throw new ToolError("invalid_tool_arguments");
     const source = this.registry.get(args.sourceId);
@@ -274,6 +292,7 @@ export class ToolRunner {
     return result;
   }
 
+  /** Read only the supplied material snapshot set; this path never contacts the source URL. */
   private async readMaterial(args: Record<string, unknown>, signal: AbortSignal): Promise<ToolResult> {
     if (typeof args.materialVersionId !== "string") throw new ToolError("invalid_tool_arguments");
     const material = this.materials.find(value => value.id === args.materialVersionId);

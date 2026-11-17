@@ -1,8 +1,10 @@
+/** IndexedDB history with atomic turn transitions and session-scoped evidence storage. */
 import { ExecutionError, isTerminal, sameBinding, snapshotInput, turnMode, type SessionRecord, type TurnEvent, type TurnInput, type TurnRecord } from "./types";
 import { hashText, sameDocument, sameMaterialVersion, snapshotMaterial, snapshotMaterials, type CitationRecord, type DraftState, type MaterialSnapshot, type SourceRecord, type StoredMaterial } from "../materials/types";
 import { closePendingTools, snapshotAgentState, type AgentState } from "./agent-state";
 import { EXECUTION_FAILURE_CODES } from "./failure-codes";
 
+/** Await one request; callers still wait for transaction completion before reporting success. */
 function result<T>(request: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
     request.onsuccess = () => resolve(request.result);
@@ -10,11 +12,13 @@ function result<T>(request: IDBRequest<T>): Promise<T> {
   });
 }
 
+/** Owns history persistence without storing provider configuration or credentials. */
 export class TurnRepository {
   private constructor(private readonly db: IDBDatabase) {
     db.onversionchange = () => db.close();
   }
 
+  /** Open the current schema, adding missing stores while retaining older history. */
   static async open(options: { name?: string; indexedDB?: IDBFactory } = {}): Promise<TurnRepository> {
     const factory = options.indexedDB ?? globalThis.indexedDB;
     if (!factory) throw new ExecutionError("history_unavailable");
@@ -42,8 +46,10 @@ export class TurnRepository {
     return new TurnRepository(await result(request));
   }
 
+  /** Release this connection so a later page can upgrade or reopen the database. */
   close(): void { this.db.close(); }
 
+  /** Resolve only after commit; cancellation or failed work rolls back the entire transaction. */
   private async transaction<T>(stores: string[], mode: IDBTransactionMode, work: (tx: IDBTransaction) => Promise<T>, signal?: AbortSignal): Promise<T> {
     if (signal?.aborted) throw new ExecutionError("history_write_cancelled");
     const tx = this.db.transaction(stores, mode);
@@ -68,8 +74,10 @@ export class TurnRepository {
     } finally { signal?.removeEventListener("abort", abort); }
   }
 
+  /** Persist a frozen request and all citations together, or return its exact prior submission. */
   async startTurn(raw: TurnInput, now = Date.now()): Promise<{ turn: TurnRecord; created: boolean }> {
     const input = snapshotInput(raw);
+    // Hashing is asynchronous and must finish before opening the IndexedDB transaction.
     for (const material of input.materials ?? []) {
       if (await hashText(material.text) !== material.contentHash) throw new ExecutionError("material_hash_mismatch");
       if (!material.scope.complete) throw new ExecutionError("material_scope_incomplete");
@@ -90,6 +98,7 @@ export class TurnRepository {
         if (snapshot.kind === "page" && input.pageIdentity && !sameDocument(snapshot.source, input.pageIdentity)) throw new ExecutionError("material_document_mismatch");
         snapshots.push(snapshot);
       }
+      // Request IDs provide idempotency, but cannot be reused to change frozen input.
       const duplicate = await result<TurnRecord | undefined>(turns.index("requestId").get(input.requestId));
       if (duplicate) {
         if (duplicate.sessionId !== input.sessionId || !sameBinding(duplicate.binding, input.binding) || duplicate.prompt !== input.prompt || turnMode(duplicate.mode) !== turnMode(input.mode) || JSON.stringify(duplicate.materialIds) !== JSON.stringify(input.materialIds) || JSON.stringify(duplicate.pageIdentity) !== JSON.stringify(input.pageIdentity)) {
@@ -104,6 +113,7 @@ export class TurnRepository {
       const turn: TurnRecord = {
         id: crypto.randomUUID(), ...savedInput, output: "", status: "queued", eventSeq: 0, createdAt: now, updatedAt: now,
       };
+      // Labels follow this turn's attachment order even when stored versions are reused.
       turn.citationIds = snapshots.map((snapshot, index) => {
         materials.put({ ...snapshot, sessionId: input.sessionId } satisfies StoredMaterial);
         const source: SourceRecord = {
@@ -131,6 +141,7 @@ export class TurnRepository {
     });
   }
 
+  /** Apply one validated transition and its event atomically, tolerating identical retries. */
   async appendEvent(event: TurnEvent, options: { signal?: AbortSignal } = {}): Promise<TurnRecord> {
     if (event.protocolVersion !== 1 || !Number.isSafeInteger(event.eventSeq) || !Number.isFinite(event.at)) throw new ExecutionError("invalid_turn_event");
     const allowedTypes = ["started", "delta", "completed", "cancelled", "failed", "interrupted"];
@@ -148,6 +159,7 @@ export class TurnRepository {
       const turns = tx.objectStore("turns");
       const turn = await result<TurnRecord | undefined>(turns.get(event.turnId));
       if (!turn || turn.requestId !== event.requestId || turn.sessionId !== event.sessionId) throw new ExecutionError("turn_event_identity_mismatch");
+      // Only a matching recorded payload counts as a retry; gaps and rewrites are rejected.
       if (event.eventSeq <= turn.eventSeq) {
         const previous = await result<TurnEvent | undefined>(tx.objectStore("events").get([event.turnId, event.eventSeq]));
         if (previous?.type === event.type && previous.delta === event.delta && previous.errorCode === event.errorCode) return turn;
@@ -188,6 +200,7 @@ export class TurnRepository {
     }, options.signal);
   }
 
+  /** Recover abandoned work as interrupted without replaying provider calls or tools. */
   async interruptPending(now = Date.now()): Promise<TurnRecord[]> {
     return this.transaction(["turns", "events", "agentStates"], "readwrite", async tx => {
       const store = tx.objectStore("turns");
@@ -208,10 +221,12 @@ export class TurnRepository {
     });
   }
 
+  /** List the most recently active conversations first. */
   async listSessions(): Promise<SessionRecord[]> {
     return this.transaction(["sessions"], "readonly", async tx =>
       (await result<SessionRecord[]>(tx.objectStore("sessions").getAll())).sort((a, b) => b.updatedAt - a.updatedAt));
   }
+  /** Read turns in conversation order, normalizing records created before modes existed. */
   async listTurns(sessionId?: string): Promise<TurnRecord[]> {
     return this.transaction(["turns"], "readonly", async tx => {
       const store = tx.objectStore("turns");
@@ -219,15 +234,18 @@ export class TurnRepository {
         .map(turn => ({ ...turn, mode: turnMode(turn.mode) })).sort((a, b) => a.createdAt - b.createdAt);
     });
   }
+  /** Read one materialized turn with the same legacy mode default as listTurns. */
   async getTurn(id: string): Promise<TurnRecord | undefined> {
     return this.transaction(["turns"], "readonly", async tx => {
       const turn = await result<TurnRecord | undefined>(tx.objectStore("turns").get(id));
       return turn ? { ...turn, mode: turnMode(turn.mode) } : undefined;
     });
   }
+  /** Read a turn's audit events in compound-key sequence order. */
   async listEvents(turnId: string): Promise<TurnEvent[]> {
     return this.transaction(["events"], "readonly", tx => result(tx.objectStore("events").index("turnId").getAll(turnId)));
   }
+  /** Update draft text while preserving attached materials and the selected mode. */
   async saveDraft(sessionId: string, text: string): Promise<void> {
     if (typeof text !== "string" || text.length > 100_000 || typeof sessionId !== "string" || !sessionId) throw new ExecutionError("invalid_draft");
     await this.transaction(["drafts"], "readwrite", async tx => {
@@ -236,10 +254,12 @@ export class TurnRepository {
       await result(store.put({ sessionId, text, materials: previous?.materials ?? [], mode: turnMode(previous?.mode) }));
     });
   }
+  /** Read only draft text for callers that do not need attachment or mode state. */
   async getDraft(sessionId: string): Promise<string> {
     return this.transaction(["drafts"], "readonly", async tx => (await result<{ text: string } | undefined>(tx.objectStore("drafts").get(sessionId)))?.text ?? "");
   }
 
+  /** Replace the complete unsent draft after projecting its materials into a safe schema. */
   async saveDraftState(sessionId: string, state: DraftState): Promise<void> {
     if (typeof sessionId !== "string" || !sessionId || sessionId.length > 200 || !state || typeof state.text !== "string" || state.text.length > 100_000) throw new ExecutionError("invalid_draft");
     const materials = snapshotMaterials(state.materials);
@@ -247,6 +267,7 @@ export class TurnRepository {
     await this.transaction(["drafts"], "readwrite", async tx => { await result(tx.objectStore("drafts").put({ sessionId, text: state.text, materials, mode })); });
   }
 
+  /** Restore a complete draft after an optional application-level write queue settles. */
   async getDraftState(sessionId: string, afterWrites?: Promise<void>): Promise<DraftState> {
     // A queued application write may not yet have opened its IDB transaction.
     // Await the captured queue before creating this readonly transaction.
@@ -257,10 +278,12 @@ export class TurnRepository {
     });
   }
 
+  /** List sent material versions belonging to one session; drafts remain separate. */
   async listMaterials(sessionId: string): Promise<StoredMaterial[]> {
     return this.transaction(["materials"], "readonly", tx => result(tx.objectStore("materials").index("sessionId").getAll(sessionId)));
   }
 
+  /** Reuse immutable stored metadata, including first-capture time, within this session. */
   async canonicalizeMaterials(sessionId: string, raw: MaterialSnapshot[]): Promise<MaterialSnapshot[]> {
     const incoming = snapshotMaterials(raw);
     return this.transaction(["materials"], "readonly", async tx => {
@@ -274,6 +297,7 @@ export class TurnRepository {
     });
   }
 
+  /** Resolve versions in requested order, refusing missing or cross-session references. */
   async getMaterials(sessionId: string, ids: string[]): Promise<MaterialSnapshot[]> {
     return this.transaction(["materials"], "readonly", async tx => {
       const materials: MaterialSnapshot[] = [];
@@ -286,14 +310,17 @@ export class TurnRepository {
     });
   }
 
+  /** Return the recorded source labels and excerpts associated with one turn. */
   async listCitations(turnId: string): Promise<CitationRecord[]> {
     return this.transaction(["citations"], "readonly", tx => result(tx.objectStore("citations").index("turnId").getAll(turnId)));
   }
 
+  /** Read source metadata for all material versions recorded in a conversation. */
   async listSources(sessionId: string): Promise<SourceRecord[]> {
     return this.transaction(["sources"], "readonly", tx => result(tx.objectStore("sources").index("sessionId").getAll(sessionId)));
   }
 
+  /** Save validated evidence only while its turn is running, with monotonically growing logs. */
   async saveAgentState(raw: AgentState, signal?: AbortSignal): Promise<void> {
     const state = snapshotAgentState(raw);
     for (const source of state.sources) {
@@ -309,10 +336,12 @@ export class TurnRepository {
     }, signal);
   }
 
+  /** Read the latest durable model/tool audit snapshot for one turn. */
   async getAgentState(turnId: string): Promise<AgentState | undefined> {
     return this.transaction(["agentStates"], "readonly", tx => result(tx.objectStore("agentStates").get(turnId)));
   }
 
+  /** Load a conversation's audit snapshots for history and evidence rendering. */
   async listAgentStates(sessionId: string): Promise<AgentState[]> {
     return this.transaction(["agentStates"], "readonly", tx => result(tx.objectStore("agentStates").index("sessionId").getAll(sessionId)));
   }

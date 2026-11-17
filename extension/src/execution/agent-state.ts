@@ -1,7 +1,9 @@
+/** Validated audit snapshots linking model requests, tool activity, and supplied evidence. */
 import { ExecutionError } from "./types";
 import { snapshotExternalSource, TOOL_ERROR_CODES, type ExternalSource } from "../tools/types";
 import { snapshotProviderTranscript, type ProviderTranscript } from "../providers/adapter";
 
+/** Identifies the exact source version and text range included in a request. */
 export interface ContextManifestEntry {
   turnId: string;
   sourceId: string;
@@ -12,6 +14,7 @@ export interface ContextManifestEntry {
   contentHash: string;
   range: { start: number; end: number; total: number };
 }
+/** One model attempt, indexed within the current turn's bounded execution loop. */
 export interface ModelRequestRecord {
   index: number;
   at: number;
@@ -20,6 +23,7 @@ export interface ModelRequestRecord {
   inputChars: number;
   sources: ContextManifestEntry[];
 }
+/** Durable lifecycle evidence for a tool call, including cached and failed results. */
 export interface ToolRecord {
   callId: string;
   name: string;
@@ -30,6 +34,7 @@ export interface ToolRecord {
   output?: string;
   errorCode?: string;
 }
+/** Turn-local audit data; the protocol transcript is distinct from semantic chat history. */
 export interface AgentState {
   turnId: string;
   sessionId: string;
@@ -42,6 +47,7 @@ export interface AgentState {
 const string = (value: unknown, max = 200): value is string => typeof value === "string" && value.length > 0 && value.length <= max;
 const number = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0;
 
+/** Validate provenance and copy only supported fields into the persisted manifest. */
 export function snapshotManifestEntry(value: ContextManifestEntry): ContextManifestEntry {
   if (!value || !string(value.turnId) || !string(value.sourceId) || !string(value.label) ||
       !["page", "selection", "search_summary", "external_body", "material_excerpt"].includes(value.kind) ||
@@ -68,6 +74,7 @@ export function snapshotAgentState(value: AgentState): AgentState {
       ...(item.finishedAt !== undefined ? { finishedAt: item.finishedAt } : {}),
       ...(item.output !== undefined ? { output: item.output } : {}), ...(item.errorCode ? { errorCode: item.errorCode } : {}) };
   });
+  // Source IDs are unique within the turn; foreign sources cannot become its evidence.
   const sources = value.sources.map(snapshotExternalSource);
   if (sources.some(source => source.turnId !== value.turnId) || new Set(sources.map(source => source.id)).size !== sources.length) throw new ExecutionError("invalid_agent_source");
   const requests = value.requests.map((item, index) => {
@@ -82,6 +89,7 @@ export function snapshotAgentState(value: AgentState): AgentState {
     ...(value.transcript ? { transcript: snapshotProviderTranscript(value.transcript) } : {}) };
 }
 
+/** Seal unfinished calls when their owning turn stops, retaining already settled results. */
 export function closePendingTools(state: AgentState, status: "failed" | "cancelled" | "interrupted", at: number): AgentState {
   return { ...state, tools: state.tools.map(tool => tool.status === "started" ? {
     ...tool, status, finishedAt: at, errorCode: status === "cancelled" ? "tool_cancelled" : status === "interrupted" ? "execution_context_lost" : "tool_interrupted",

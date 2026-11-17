@@ -1,7 +1,12 @@
+/** Stores non-secret provider revisions separately from ephemeral API credentials. */
+
 import { ProtocolError } from "../auth/protocol";
 
+/** Wire formats supported by configurable API connections. */
 export type ApiProtocol = "responses" | "chat-completions";
+/** SIWC uses the subscription transport; the other protocols use a configured API endpoint. */
 export type ProviderProtocol = "siwc" | ApiProtocol;
+/** Immutable connection settings captured by sessions; deletion is represented by a tombstone. */
 export interface ConnectionRevision {
   id: string;
   connectionId: string;
@@ -28,11 +33,13 @@ export function normalizeBaseUrl(value: string): string {
   return url.href.replace(/\/+$/, "");
 }
 
+/** Append the protocol-specific route to a validated API base URL. */
 export function connectionEndpoint(connection: Pick<ConnectionRevision, "protocol" | "baseUrl">): string {
   if (!["responses", "chat-completions"].includes(connection.protocol)) throw new ProtocolError("invalid_connection");
   return `${normalizeBaseUrl(connection.baseUrl)}/${connection.protocol === "responses" ? "responses" : "chat/completions"}`;
 }
 
+/** Copy only supported configuration fields so incidental data and credentials cannot persist. */
 export function snapshotConnectionRevision(input: ConnectionRevision): ConnectionRevision {
   if (!input || !string(input.id) || !string(input.connectionId) || !string(input.label) || !string(input.modelId) ||
       !string(input.accountRegistrationId) || !["responses", "chat-completions"].includes(input.protocol) ||
@@ -43,6 +50,7 @@ export function snapshotConnectionRevision(input: ConnectionRevision): Connectio
     toolsEnabled: input.toolsEnabled, createdAt: input.createdAt, ...(input.deleted ? { deleted: true } : {}) };
 }
 
+/** Assign a new revision ID while preserving a logical connection/account ID when supplied. */
 export function createConnectionRevision(input: Omit<ConnectionRevision, "id" | "connectionId" | "accountRegistrationId" | "createdAt"> & {
   connectionId?: string; accountRegistrationId?: string;
 }): ConnectionRevision {
@@ -51,6 +59,7 @@ export function createConnectionRevision(input: Omit<ConnectionRevision, "id" | 
     accountRegistrationId: input.accountRegistrationId ?? `api:${connectionId}`, createdAt: Date.now() });
 }
 
+/** Storage abstraction used for non-secret records and injectable test fixtures. */
 interface ConnectionStorage {
   get(key: string): Promise<Record<string, unknown>>;
   set(value: Record<string, unknown>): Promise<void>;
@@ -59,10 +68,12 @@ const STORAGE_KEY = "page2models.connectionRevisions";
 /** Non-secret immutable revisions survive reload; old sessions never select a new revision implicitly. */
 export class ConnectionStore {
   private readonly storage: ConnectionStorage;
+  // Serialize read-modify-write operations within this store to avoid losing concurrent updates.
   private writes: Promise<void> = Promise.resolve();
   constructor(options: { storage?: ConnectionStorage } = {}) {
     this.storage = options.storage ?? chrome.storage.local;
   }
+  /** Include tombstones and wait for queued writes before returning validated revisions. */
   async list(): Promise<ConnectionRevision[]> {
     await this.writes;
     return this.read();
@@ -73,6 +84,7 @@ export class ConnectionStore {
     if (!Array.isArray(raw) || raw.length > 100) throw new ProtocolError("invalid_connection");
     return raw.map(snapshotConnectionRevision);
   }
+  /** Append a revision, accepting an exact duplicate but refusing mutation under an existing ID. */
   save(input: ConnectionRevision): Promise<void> {
     const revision = snapshotConnectionRevision(input);
     const write = this.writes.catch(() => {}).then(async () => {
@@ -86,6 +98,7 @@ export class ConnectionStore {
     this.writes = write;
     return write;
   }
+  /** Mark a revision deleted while retaining the historical settings referenced by old sessions. */
   remove(id: string): Promise<void> {
     const write = this.writes.catch(() => {}).then(async () => {
       const revisions = await this.read();
@@ -99,6 +112,7 @@ export class ConnectionStore {
 /** Keys are deliberately absent from every serializable configuration record. */
 export class ExtensionCredentialStore {
   #values = new Map<string, string>();
+  /** Keep keys in private memory after checking size, nonblank text, and CR/LF. */
   set(id: string, key: string): void {
     if (!string(id) || !string(key, 16_384) || /[\r\n]/.test(key)) throw new ProtocolError("invalid_api_key");
     this.#values.set(id, key.trim());
@@ -108,4 +122,5 @@ export class ExtensionCredentialStore {
   delete(id: string): void { this.#values.delete(id); }
   clear(): void { this.#values.clear(); }
 }
+// Shared only within the current extension page lifetime; reloads require credentials again.
 export const credentials = new ExtensionCredentialStore();
