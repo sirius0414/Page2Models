@@ -14,7 +14,6 @@ export const settingsPages = {
 /** Route actionable failures without interpreting translated notice text. */
 export function settingsForError(code: string): Exclude<SettingsPage, "home"> | null {
   if (["think_search_unconfigured", "think_read_permission_required"].includes(code)) return "tools";
-  if (["page_permission_required", "page_permission_denied", "page_permission_revoked"].includes(code)) return "permissions";
   if (["api_key_required", "api_key_missing", "api_permission_required", "connection_unavailable", "think_tools_unavailable",
     "credential_storage_failed", "credential_restore_invalid", "credential_rotation_interrupted",
     "sign_in_required", "auth_required", "invalid_grant", "session_binding_mismatch", "model_unavailable"].includes(code)) return "connections";

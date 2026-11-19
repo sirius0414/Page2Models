@@ -26,6 +26,8 @@ let pendingSelection: { identity: DocumentIdentity; text?: string } | undefined;
 let selectionError: string | undefined;
 const selectionEntryNavigations = new Map<number, { readers: number; revision: number }>();
 let writes = Promise.resolve();
+// Overlapping failed writes may temporarily replace each other's document grants.
+const failedGrantWrites = new WeakMap<DocumentIdentity, DocumentIdentity | undefined>();
 let initialized = false;
 // A revoke/regrant cycle must still invalidate captures started under the earlier permission.
 const permissionRevisions = new Map<string, number>();
@@ -149,13 +151,20 @@ async function currentPage(): Promise<PageInfo | null> {
   if (tab?.id === undefined || !pageUrl(tab.url)) return null;
   return info(await identityFor(tab.id));
 }
+/** A send may authorize and read only the document in the focused window's active tab. */
+async function assertActiveDocument(expected: DocumentIdentity): Promise<void> {
+  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  const navigation = state.navigation[String(expected.tabId)];
+  if (tab?.id !== expected.tabId || tab.url !== expected.url || navigation?.epoch !== expected.navigationEpoch) fail("page_document_changed");
+}
 /** Require both consent layers and a loaded tab before or after an asynchronous read. */
-async function readable(expected: DocumentIdentity): Promise<PageInfo> {
+async function readable(expected: DocumentIdentity, activeOnly = false): Promise<PageInfo> {
   const page = await info(expected);
   if (page.permission === "required") fail("page_permission_required");
   if (!page.browserPermission) fail("page_permission_revoked");
   const tab = await chrome.tabs.get(expected.tabId);
   if (tab.status === "loading") fail("page_loading");
+  if (activeOnly) await assertActiveDocument(expected);
   return page;
 }
 /** Bind the injection result to one document and permission revision across every await. */
@@ -163,7 +172,7 @@ async function capture(expected: DocumentIdentity, kind: "page" | "selection", e
   const origin = pageUrl(expected.url)!.origin;
   const permissionRevision = permissionRevisions.get(origin) ?? 0;
   const assertPermissionRevision = () => { if ((permissionRevisions.get(origin) ?? 0) !== permissionRevision) fail("page_permission_revoked"); };
-  await readable(expected); assertPermissionRevision();
+  await readable(expected, kind === "page"); assertPermissionRevision();
   let results;
   try {
     results = await chrome.scripting.executeScript({
@@ -171,7 +180,7 @@ async function capture(expected: DocumentIdentity, kind: "page" | "selection", e
       func: pageDocumentAction, args: [{ action: "capture", mode: kind, expectedUrl: expected.url, maxChars: 100_000, ...(expectedText !== undefined ? { expectedSelection: expectedText } : {}) }],
     });
   } catch { fail("page_read_failed"); }
-  await readable(expected); assertPermissionRevision();
+  await readable(expected, kind === "page"); assertPermissionRevision();
   const result = results[0];
   if (results.length !== 1 || result.frameId !== 0 || result.documentId !== expected.documentId) fail("page_document_changed");
   const data = result.result;
@@ -184,7 +193,7 @@ async function capture(expected: DocumentIdentity, kind: "page" | "selection", e
     kind, source: { ...expected, title: data.title }, capturedAt: Date.now(), text: data.text,
     scope: data.scope, ...(data.anchor ? { anchor: data.anchor } : {}),
   });
-  await readable(expected); assertPermissionRevision();
+  await readable(expected, kind === "page"); assertPermissionRevision();
   return material;
 }
 /** Persist a bounded inbox entry before notifying the UI that a delivery is ready. */
@@ -262,19 +271,40 @@ async function handle(message: Record<string, unknown>): Promise<unknown> {
     case "page": return info(expected());
     case "capture": return capture(expected(), "page");
     // Roll back newly added host access if navigation or validation defeats the grant.
-    case "grant": {
+    case "grant":
+    case "grant_for_send": {
       const identity = expected();
+      const key = String(identity.tabId);
+      const origin = pageUrl(identity.url)?.origin;
+      if (!origin) fail("page_unsupported");
+      const addedHost = message.addedBrowserPermission === true;
+      if (addedHost && !sites.includes(origin) && !state.temporaryOrigins.includes(origin)) state.temporaryOrigins.push(origin);
+      let previousGrant: DocumentIdentity | undefined;
+      let writing = false;
       try {
-        await assertIdentity(identity);
         const page = await info(identity);
         if (!page.browserPermission) fail("page_permission_denied");
-        state.grants[String(identity.tabId)] = identity;
-        if (message.addedBrowserPermission === true && !sites.includes(page.origin) && !state.temporaryOrigins.includes(page.origin)) state.temporaryOrigins.push(page.origin);
-        await save(); await finishPending(identity); changed(); return info(identity);
+        if (message.type === "grant_for_send") await assertActiveDocument(identity);
+        previousGrant = state.grants[key];
+        state.grants[key] = identity;
+        writing = true;
+        await save();
+        writing = false;
+        if (message.type === "grant") await finishPending(identity);
+        changed(); return info(identity);
       } catch (error) {
-        if (message.addedBrowserPermission === true) {
-          const origin = pageUrl(identity.url)!.origin;
-          if (!sites.includes(origin) && !Object.values(state.grants).some(item => permissionPattern(pageUrl(item.url)!.origin) === permissionPattern(origin))) await chrome.permissions.remove({ origins: [permissionPattern(origin)] }).catch(() => false);
+        if (writing) {
+          while (previousGrant && failedGrantWrites.has(previousGrant)) previousGrant = failedGrantWrites.get(previousGrant);
+          failedGrantWrites.set(identity, previousGrant);
+          // A navigation, revoke or newer grant may have already replaced this exact write.
+          if (state.grants[key] === identity) {
+            if (previousGrant) state.grants[key] = previousGrant;
+            else delete state.grants[key];
+          }
+        }
+        if (addedHost || writing) {
+          await releaseUnusedOrigin(origin);
+          await save().catch(() => {});
         }
         throw error;
       }

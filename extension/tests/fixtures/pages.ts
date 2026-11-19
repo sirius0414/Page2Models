@@ -48,12 +48,16 @@ function readable(identity: DocumentIdentity): SyntheticPage {
   if (!value.browserPermission) throw new ExecutionError("page_permission_revoked");
   return page;
 }
+function requireActive(identity: DocumentIdentity): void {
+  if (!sameDocument(pages[active].identity, identity) || pages[active].closed) throw new ExecutionError("page_document_changed");
+}
 /** Record compact scenario evidence for browser automation without invoking the real bridge. */
 function event(type: string, page?: SyntheticPage, status?: string) {
   fixture.events.push({ type, ...(page ? { url: page.identity.url } : {}), ...(status ? { status } : {}) });
 }
 /** Build real material snapshots from synthetic content, including exact selection anchors. */
 async function capture(identity: DocumentIdentity, kind: "page" | "selection", selection?: string): Promise<MaterialSnapshot> {
+  if (kind === "page") requireActive(identity);
   const page = readable(identity);
   if (fixture.nextCaptureError) {
     const code = fixture.nextCaptureError; fixture.nextCaptureError = undefined;
@@ -71,6 +75,7 @@ async function capture(identity: DocumentIdentity, kind: "page" | "selection", s
   });
   // Snapshot hashing is asynchronous, so navigation or revoked consent must be checked again.
   readable(identity);
+  if (kind === "page") requireActive(identity);
   fixture.captures.push({ kind, url: identity.url, documentId: identity.documentId, text });
   event("capture", page, kind);
   return snapshot;
@@ -91,7 +96,7 @@ async function resolvePending(identity: DocumentIdentity) {
 /** Expose scenario controls and observations to the browser harness through a dedicated global. */
 const fixture = {
   evidence: "offline_synthetic_pages_not_real_extension_permissions_or_document_capture" as const,
-  nextPermission: "allow" as "allow" | "deny",
+  nextPermission: "allow" as "allow" | "deny" | Promise<"allow" | "deny">,
   nextCaptureError: undefined as string | undefined,
   nextLocateStatus: undefined as SourceLocationResult["status"] | undefined,
   events: [] as { type: string; url?: string; status?: string }[],
@@ -150,11 +155,27 @@ export async function getCurrentPage(): Promise<PageInfo | null> { return fixtur
 export async function getPage(identity: DocumentIdentity): Promise<PageInfo> { return info(find(identity)); }
 /** Use the same capture path as fixture selections, with whole-page content. */
 export async function capturePage(identity: DocumentIdentity): Promise<MaterialSnapshot> { return capture(identity, "page"); }
+/** A Send gesture concerns only the displayed page, independently of pending quotes. */
+export async function authorizePageForSend(page: PageInfo): Promise<void> {
+  requireActive(page.identity);
+  if (page.browserPermission && page.permission !== "required") return;
+  const current = find(page.identity);
+  if (!page.browserPermission) {
+    const decision = fixture.nextPermission; fixture.nextPermission = "allow";
+    event("browser_permission_requested", current);
+    if (await decision === "deny") { event("consent", current, "denied"); throw new ExecutionError("page_permission_denied"); }
+    requireActive(page.identity);
+    current.browserPermission = true;
+  }
+  grants.set(page.identity.tabId, structuredClone(page.identity));
+  event("consent", current, "document"); emit();
+}
 /** Consume the next consent decision once and finish any matching pending selection. */
 export async function grantCurrentDocument(page: PageInfo): Promise<PageInfo> {
   const current = find(page.identity);
   const decision = fixture.nextPermission; fixture.nextPermission = "allow";
-  if (decision === "deny") { pending = undefined; event("consent", current, "denied"); emit(); throw new ExecutionError("page_permission_denied"); }
+  if (await decision === "deny") { pending = undefined; event("consent", current, "denied"); emit(); throw new ExecutionError("page_permission_denied"); }
+  find(page.identity);
   current.browserPermission = true; grants.set(page.identity.tabId, structuredClone(page.identity));
   await resolvePending(page.identity); event("consent", current, "document"); emit(); return info(current);
 }

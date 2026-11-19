@@ -23,8 +23,8 @@ import { ToolRunner } from "./tools/runner";
 import { ToolError } from "./tools/types";
 import { ToolEvidence, sourceReferences } from "./ui/tool-evidence";
 import type { AgentState } from "./execution/agent-state";
-import { MaterialError, sameDocument, snapshotDocumentIdentity, snapshotMaterials, type MaterialSnapshot, type DraftState } from "./materials/types";
-import { getCurrentPage, capturePage, grantCurrentDocument, rememberSite, listSites, revokeSite, revokeDocument,
+import { MaterialError, snapshotDocumentIdentity, snapshotMaterials, type MaterialSnapshot, type DraftState } from "./materials/types";
+import { getCurrentPage, capturePage, authorizePageForSend, grantCurrentDocument, rememberSite, listSites, revokeSite, revokeDocument,
   peekSelections, acknowledgeSelections, discardPendingSelection, subscribePageChanges, type PageInfo } from "./pages/bridge";
 import "./ui/markdown.css";
 import "./app.css";
@@ -108,10 +108,10 @@ function message(code: string): string {
     unpaired_tool_calls: "工具调用与结果无法完整配对，本轮已停止。",
     invalid_provider_transcript: "服务的工具续传记录不兼容，本轮已停止。",
     unsupported_provider_output: "服务返回不支持的响应类型，本轮已停止。",
-    page_permission_required: "请先允许读取当前文档，再手动发送。问题和引用已保留。",
-    page_permission_denied: "未授予读取权限，未发送问题；草稿已保留。",
-    page_permission_revoked: "网页读取权限已被撤销，请重新授权；本轮未发送，草稿已保留。",
-    page_document_changed: "文档已导航或重新加载，本轮未发送。请核对当前文档并重新授权，草稿已保留。",
+    page_permission_required: "读取当前网页需要访问权限。草稿已保留，可再次发送。",
+    page_permission_denied: "浏览器未授予网页访问权限。草稿已保留，可再次发送。",
+    page_permission_revoked: "网页访问权限已撤销。草稿已保留，可再次发送。",
+    page_document_changed: "当前网页已切换或重新加载。请核对页面后再次发送，草稿已保留。",
     page_loading: "页面仍在加载，请完成加载后再试；草稿已保留。",
     page_unavailable: "来源标签已关闭或不可访问；草稿和保存摘录仍保留。",
     selection_lost: "选区已消失，请回到原文重新选择。已有草稿未变。",
@@ -545,35 +545,33 @@ function App() {
     const frozenConnection = apiConnection ? structuredClone(apiConnection) : undefined;
     const frozenSubscription = usesSubscription;
     const frozenMaterials = consumeDraft ? snapshotMaterials(draftValue.current.materials) : [];
-    const frozenPageIdentity = currentPage ? snapshotDocumentIdentity(currentPage.identity) : undefined;
+    const pageAtSend = currentPage && { ...currentPage, identity: snapshotDocumentIdentity(currentPage.identity) };
     await action("inference", async () => {
       const chosen = frozenModelId;
       const auth = tokens.status();
       if (frozenSubscription && (!auth.clientId || !auth.subject)) throw new TokenSessionError("sign_in_required");
       if (!frozenSubscription && !frozenConnection) throw new ExecutionError("connection_unavailable");
       if (frozenSubscription && !models.some(item => item.id === chosen)) throw new ExecutionError("model_unavailable");
-      if (frozenConnection) {
-        if (!credentials.has(frozenConnection.id)) throw new ExecutionError("api_key_required");
-        const endpoint = new URL(connectionEndpoint(frozenConnection));
-        if (!await chrome.permissions.contains({ origins: [`${endpoint.protocol}//${endpoint.hostname}/*`] })) throw new ExecutionError("api_permission_required");
-      }
+      if (frozenConnection && !credentials.has(frozenConnection.id)) throw new ExecutionError("api_key_required");
       const registration = frozenSubscription ? `${auth.clientId}:${auth.subject}` : frozenConnection!.accountRegistrationId;
       if (frozenMode === "think") assertThinkAvailable({
         toolCapability: frozenSubscription || frozenConnection!.toolsEnabled,
         searchConfigured: credentials.has(SEARCH_CREDENTIAL_ID),
-        readPermission: externalEnabled && await chrome.permissions.contains({ origins: ["https://*/*"] }),
+        readPermission: externalEnabled,
       });
-      // Every request includes the current document, including diagnostics that
-      // preserve the user's draft. Navigation alone still never captures text.
       if (!hasPageBridge) throw new ExecutionError("page_bridge_unavailable");
-      const page = await getCurrentPage();
-      if (!page) throw new ExecutionError("page_unsupported");
-      setCurrentPage(page);
-      if (!frozenPageIdentity || !sameDocument(frozenPageIdentity, page.identity)) throw new ExecutionError("page_document_changed");
-      if (page.permission === "required" || !page.browserPermission) throw new ExecutionError("page_permission_required");
-      frozenMaterials.push(await capturePage(frozenPageIdentity));
+      if (!pageAtSend) throw new ExecutionError("page_unsupported");
+      // Start any Chrome prompt in the send gesture, before asynchronous permission checks.
+      await authorizePageForSend(pageAtSend);
+      if (frozenConnection) {
+        const endpoint = new URL(connectionEndpoint(frozenConnection));
+        if (!await chrome.permissions.contains({ origins: [`${endpoint.protocol}//${endpoint.hostname}/*`] })) throw new ExecutionError("api_permission_required");
+      }
+      if (frozenMode === "think" && !await chrome.permissions.contains({ origins: ["https://*/*"] })) throw new ExecutionError("think_read_permission_required");
+      const pageIdentity = pageAtSend.identity;
+      // The worker checks this exact document is still active before and after capture.
+      frozenMaterials.push(await capturePage(pageIdentity));
       const materials = [...new Map(frozenMaterials.map(item => [item.id, item])).values()];
-      const pageIdentity = frozenPageIdentity;
       // Wait for queued draft writes before preparing context from the frozen send snapshot.
       await draftWrites.current;
       const { binding, messages: input, materials: preparedMaterials, manifest } = await prepareContext(repository, {
@@ -729,10 +727,9 @@ function App() {
       <footer className="composer-dock">
         <form className="composer" onSubmit={event => { event.preventDefault(); if (canSend) void send(); }}>
           {hasPageBridge && <div className="page-context">
-            <div className="page-current" title={currentPage?.identity.url}>
+            <div className="page-current" id="composer-page" title={currentPage?.identity.url}>
               {currentPage ? <><span>{currentPage.title || currentPage.origin}</span>
-                {(currentPage.permission === "required" || !currentPage.browserPermission) ? <button type="button" className="text-button" disabled={pageBusy || pending || running || !active}
-                  onClick={() => authorizePage(currentPage)}>允许读取当前文档</button> : <small>发送时读取 · {currentPage.permission === "site" ? "已记住站点" : currentPage.permission === "public" ? "公开文档" : "仅当前文档"}</small>}</>
+                <small>发送时附上本页正文</small></>
                 : <small>{pageError || "请打开可读取的 HTML 文档，发送时将自动结合页面内容。"}</small>}
             </div>
             {pendingSelection && <div className="selection-consent" role="status">
@@ -748,7 +745,7 @@ function App() {
           <label className="sr-only" htmlFor="prompt">输入问题</label>
           <textarea ref={promptInput} id="prompt" rows={2} value={draft} maxLength={50_000}
             disabled={!active || pending || draftSession !== sessionId} onChange={event => updateDraft(event.target.value)}
-            placeholder="想问些什么？" aria-describedby="composer-hint" onKeyDown={event => {
+            placeholder="想问些什么？" aria-describedby={hasPageBridge ? "composer-page composer-hint" : "composer-hint"} onKeyDown={event => {
               if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
                 event.preventDefault(); if (canSend && draft.trim()) void send();
               }
@@ -852,7 +849,7 @@ function App() {
           <div hidden={settingsPage !== "permissions"}>
           {hasPageBridge && <section className="settings-card" aria-labelledby="page-permissions-title">
             <h2 id="page-permissions-title">网页读取与授权</h2>
-            <p className="hint">默认仅允许当前文档。刷新、关闭或导航离开后失效；切换标签不会把授权转给另一页。仅浏览与授权均不会发送内容。</p>
+            <p className="hint">发送问题即允许读取当前文档。授权在刷新、关闭或导航离开后失效。选择「记住此站点」可将授权用于该站点的其他页面。</p>
             {currentPage && <div className="site-permission">
               <p>{currentPage.title || currentPage.origin}<br /><small>{currentPage.origin}</small></p>
               <div className="row">
@@ -881,7 +878,7 @@ function App() {
               <dl className="token-times"><div><dt>访问令牌到期</dt><dd>{time(status.expiresAt)}</dd></div><div><dt>下次允许续期</dt><dd>{time(status.nextRefreshAt)}</dd></div><div><dt>已完成续期</dt><dd>{status.refreshCount} 次</dd></div></dl>
               {refreshStatus.state === "paused" && <p className="inline-warning">自动续期暂停：{refreshStatus.pauseReason === "retry_budget_exhausted" ? "本轮重试次数已用完" : refreshStatus.pauseReason === "refresh_timing_invalid" ? "令牌刷新时间异常" : "连接需要修复"}。</p>}
               <p className="hint">到允许时点后自动续期。续期成功后再完成一次推理，才能记录完整验证结果；重新登录不能替代续期。</p>
-              <p className="hint">验证请求同样会读取当前文档，请先在对话中确认页面与读取权限；现有草稿和引用会保留。</p>
+              <p className="hint">{currentPage ? `发送验证请求时将附上「${currentPage.title || currentPage.origin}」的正文。` : "请打开可读取的网页以发送验证请求。"}现有草稿和引用会保留。</p>
               <div className="row"><button disabled={!hasTokens || !active || pending || running || !status.nextRefreshAt || status.nextRefreshAt > Date.now()} onClick={() => void action("refresh", async () => {
                 await tokens.refresh(); diagnostics.record("refresh", "pass", "replacement_tokens_installed");
                 refreshScheduler.manualReset(); refreshScheduler.start();

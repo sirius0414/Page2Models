@@ -3,6 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { isKnownPublicDocument, isTrustedPageSender, pageUrl, permissionPattern, sameDocument } from "../src/pages/policy";
 import type { PageInfo } from "../src/pages/policy";
+import { authorizePageForSend, capturePage, getCurrentPage } from "../src/pages/bridge";
 import type { DocumentIdentity } from "../src/materials/types";
 
 /** Minimal event bus lets tests inject browser lifecycle events in a controlled order. */
@@ -13,10 +14,11 @@ function event() {
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 let harnessSequence = 0;
 /** Create isolated browser/storage doubles and load a fresh worker module per scenario. */
-async function harness(seed: { session?: Record<string, any>; local?: Record<string, any>; origins?: string[]; selectionText?: string } = {}) {
+async function harness(seed: { session?: Record<string, any>; local?: Record<string, any>; origins?: string[]; selectionText?: string; denyHostRequest?: boolean } = {}) {
   const session: Record<string, any> = structuredClone(seed.session ?? {});
   const local: Record<string, any> = structuredClone(seed.local ?? {});
   const origins = new Set<string>(seed.origins);
+  const permissionRequests: string[][] = [];
   const frames = new Map<number, { url: string; documentId: string; documentLifecycle: string }>([[1, { url: "https://private.example/doc-a", documentId: "doc-a", documentLifecycle: "active" }]]);
   const tabs = new Map<number, any>([[1, { id: 1, url: "https://private.example/doc-a", title: "A", status: "complete", windowId: 1 }]]);
   const onMessage = event();
@@ -27,11 +29,21 @@ async function harness(seed: { session?: Record<string, any>; local?: Record<str
   const nav = { onBeforeNavigate: event(), onCommitted: event(), onHistoryStateUpdated: event(), onReferenceFragmentUpdated: event(), getFrame: async ({ tabId }: { tabId: number }) => { const before = beforeFrameRead; beforeFrameRead = undefined; if (before) await before(); return frames.get(tabId); } };
   const permissions = {
     onRemoved: event(), contains: async ({ origins: requested }: { origins: string[] }) => requested.every(value => origins.has(value)),
+    request: async ({ origins: requested }: { origins: string[] }) => {
+      permissionRequests.push(requested);
+      if (seed.denyHostRequest) return false;
+      requested.forEach(value => origins.add(value));
+      return true;
+    },
     remove: async ({ origins: requested }: { origins: string[] }) => { requested.forEach(value => origins.delete(value)); permissions.onRemoved.emit({ origins: requested }); return true; },
   };
   const storage = (data: Record<string, any>) => ({ setAccessLevel: async () => {}, get: async (key: string) => ({ [key]: structuredClone(data[key]) }), set: async (input: Record<string, any>) => { Object.assign(data, structuredClone(input)); } });
   const api = {
-    runtime: { id: "extension-test", getURL: (path: string) => `chrome-extension://extension-test/${path}`, onMessage, onInstalled: event(), onStartup: event(), sendMessage: async () => {} },
+    runtime: { id: "extension-test", getURL: (path: string) => `chrome-extension://extension-test/${path}`, onMessage, onInstalled: event(), onStartup: event(), sendMessage: async (message: Record<string, unknown>) => {
+      if (message.channel !== "page2models.pages") return;
+      try { return { ok: true, value: await request(String(message.type), message) }; }
+      catch (error) { return { ok: false, error: (error as Error).message }; }
+    } },
     storage: { session: storage(session), local: storage(local) },
     permissions, webNavigation: nav,
     tabs: { get: async (id: number) => { if (!tabs.has(id)) throw new Error("no tab"); return tabs.get(id); }, query: async (query: { active?: boolean }) => query.active ? [tabs.get(active)] : [...tabs.values()], update: async (id: number) => { active = id; return tabs.get(id); }, create: async ({ url }: { url: string }) => ({ id: 99, url }), onRemoved: event(), onUpdated: event(), onActivated: event() },
@@ -64,7 +76,7 @@ async function harness(seed: { session?: Record<string, any>; local?: Record<str
     frames.set(1, { url, documentId: doc, documentLifecycle: "active" }); tabs.get(1).url = url;
     nav[kind].emit({ tabId: 1, frameId: 0, url, documentId: doc }); await tick();
   }
-  return { api, request, navigate, session, local, origins, tabs, frames, get injectionCalls() { return injectionCalls; }, setBeforeInjectionReturn(fn: () => Promise<void>) { beforeInjectionReturn = fn; }, setBeforeFrameRead(fn: () => Promise<void>) { beforeFrameRead = fn; }, setActive(id: number) { active = id; } };
+  return { api, request, navigate, session, local, origins, permissionRequests, tabs, frames, get injectionCalls() { return injectionCalls; }, setBeforeInjectionReturn(fn: () => Promise<void>) { beforeInjectionReturn = fn; }, setBeforeFrameRead(fn: () => Promise<void>) { beforeFrameRead = fn; }, setActive(id: number) { active = id; } };
 }
 
 test("public catalog is exact host/path and rejects sensitive query or lookalike origins", () => {
@@ -107,6 +119,114 @@ test("unknown document metadata does not read body; grant is exact and survives 
   const revisited = await h.request("current");
   assert.equal(revisited.permission, "required");
   assert.equal(sameDocument(page.identity, revisited.identity), false, "A→B→A cannot reuse old authorization");
+});
+
+test("Send requests missing browser access in its click and authorizes only the displayed document", async () => {
+  const h = await harness();
+  const page = (await getCurrentPage())!;
+  const access = authorizePageForSend(page);
+  assert.deepEqual(h.permissionRequests, [["https://private.example/*"]], "request must run before the click returns");
+  await access;
+  assert.equal(h.injectionCalls, 0);
+  assert.equal((await capturePage(page.identity)).text, "Document A body");
+  const followup = (await getCurrentPage())!;
+  assert.equal(followup.permission, "document");
+  await authorizePageForSend(followup);
+  assert.equal(h.permissionRequests.length, 1);
+  assert.deepEqual(await h.request("sites"), []);
+  await h.navigate("https://private.example/doc-b");
+  assert.equal((await getCurrentPage())!.permission, "required");
+});
+
+test("denying the browser's Send request leaves the document unread", async () => {
+  const h = await harness({ denyHostRequest: true });
+  const page = (await getCurrentPage())!;
+  await assert.rejects(authorizePageForSend(page), /page_permission_denied/);
+  assert.equal((await getCurrentPage())!.permission, "required");
+  await assert.rejects(capturePage(page.identity), /page_permission_required/);
+  assert.equal(h.injectionCalls, 0);
+});
+
+test("a failed document-grant write releases Send's temporary host permission", async () => {
+  const h = await harness();
+  const page = (await getCurrentPage())!;
+  const store = h.api.storage.session.set;
+  h.api.storage.session.set = async input => {
+    if (input.pageAccessSessionV1.grants["1"]) throw new Error("storage unavailable");
+    await store(input);
+  };
+  await assert.rejects(authorizePageForSend(page), /page_read_failed/);
+  assert.equal((await getCurrentPage())!.permission, "required");
+  assert.equal(h.origins.size, 0);
+  assert.deepEqual(h.local.pageTemporaryHostOriginsV1, []);
+  assert.equal(h.session.pageAccessSessionV1.grants["1"], undefined);
+  assert.equal(h.injectionCalls, 0);
+});
+
+test("rolling back a failed Send grant preserves a concurrent successful grant", async () => {
+  const h = await harness();
+  const page = (await getCurrentPage())!;
+  const store = h.api.storage.session.set;
+  let startWrite!: () => void, finishWrite!: () => void;
+  const started = new Promise<void>(resolve => { startWrite = resolve; });
+  const finish = new Promise<void>(resolve => { finishWrite = resolve; });
+  h.api.storage.session.set = async input => {
+    if (input.pageAccessSessionV1.grants["1"]) {
+      h.api.storage.session.set = store;
+      startWrite(); await finish;
+      throw new Error("storage unavailable");
+    }
+    await store(input);
+  };
+  const failed = assert.rejects(authorizePageForSend(page), /page_read_failed/);
+  await started;
+  const other = h.request("grant", { identity: page.identity });
+  await tick(); finishWrite();
+  await Promise.all([failed, other]);
+  assert.equal((await getCurrentPage())!.permission, "document");
+  assert.deepEqual(h.session.pageAccessSessionV1.grants["1"], page.identity);
+  assert.equal(h.origins.has("https://private.example/*"), true);
+  assert.equal(h.injectionCalls, 0);
+});
+
+test("Send with activeTab access leaves a pending selection for its own approval", async () => {
+  const h = await harness();
+  h.api.contextMenus.onClicked.emit({ menuItemId: "page2models-add-selection", selectionText: "  selected code", frameId: 0 }, h.tabs.get(1));
+  await tick(); await tick();
+  const page = (await getCurrentPage())!;
+  assert.equal(page.browserPermission, true);
+  await authorizePageForSend(page);
+  assert.deepEqual(h.permissionRequests, []);
+  assert.equal(h.injectionCalls, 0);
+  assert.equal((await capturePage(page.identity)).kind, "page");
+  const inbox = await h.request("selections");
+  assert.deepEqual(inbox.pending.identity, page.identity);
+  assert.deepEqual(inbox.items, []);
+});
+
+test("switching tabs during browser approval cancels Send and rolls back only newly requested host access", async () => {
+  for (const alreadyGranted of [false, true]) {
+    const h = await harness();
+    const page = (await getCurrentPage())!;
+    if (alreadyGranted) h.origins.add("https://private.example/*");
+    const access = authorizePageForSend(page);
+    h.tabs.set(2, { ...h.tabs.get(1), id: 2 });
+    h.setActive(2);
+    await assert.rejects(access, /page_document_changed/);
+    assert.equal(h.origins.has("https://private.example/*"), alreadyGranted);
+    assert.equal(h.injectionCalls, 0);
+    h.setActive(1);
+    assert.equal((await getCurrentPage())!.permission, "required");
+  }
+});
+
+test("switching tabs while Send captures a readable document discards that result", async () => {
+  const h = await harness({ origins: ["https://private.example/*"] });
+  const page = (await getCurrentPage())!;
+  await authorizePageForSend(page);
+  h.tabs.set(2, { ...h.tabs.get(1), id: 2 });
+  h.setBeforeInjectionReturn(async () => { h.setActive(2); });
+  await assert.rejects(capturePage(page.identity), /page_document_changed/);
 });
 
 // Race coverage: an equal final URL must not revive a capture from an earlier navigation.

@@ -26,15 +26,25 @@ export function getPage(identity: DocumentIdentity): Promise<PageInfo> { return 
 /** Capture a complete supported page after the worker verifies its access grant. */
 export function capturePage(identity: DocumentIdentity): Promise<MaterialSnapshot> { return request("capture", { identity }); }
 
-function requestBrowserPermission(page: PageInfo): Promise<boolean> {
-  // This invocation stays in the original button's user gesture, before any awaits.
-  return page.browserPermission ? Promise.resolve(true) : chrome.permissions.request({ origins: [permissionPattern(page.origin)] });
+async function requestBrowserPermission(page: PageInfo) {
+  if (page.browserPermission) return { granted: true, addedBrowserPermission: false };
+  const access = { origins: [permissionPattern(page.origin)] };
+  // Check for a grant made since metadata refresh, and request access in the same click.
+  const [alreadyGranted, granted] = await Promise.all([chrome.permissions.contains(access), chrome.permissions.request(access).catch(() => false)]);
+  return { granted, addedBrowserPermission: granted && !alreadyGranted };
+}
+/** A Send gesture consents to the displayed document and leaves selection approvals untouched. */
+export async function authorizePageForSend(page: PageInfo): Promise<void> {
+  if (page.browserPermission && page.permission !== "required") return;
+  const { granted, addedBrowserPermission } = await requestBrowserPermission(page);
+  if (!granted) throw new ExecutionError("page_permission_denied");
+  await request("grant_for_send", { identity: page.identity, addedBrowserPermission });
 }
 /** Pair browser permission with a product grant scoped to this exact document. */
 export async function grantCurrentDocument(page: PageInfo): Promise<PageInfo> {
-  const granted = await requestBrowserPermission(page);
+  const { granted, addedBrowserPermission } = await requestBrowserPermission(page);
   if (!granted) { await discardPendingSelection(); throw new ExecutionError("page_permission_denied"); }
-  return request("grant", { identity: page.identity, addedBrowserPermission: !page.browserPermission });
+  return request("grant", { identity: page.identity, addedBrowserPermission });
 }
 /** Persist authorization for this origin across document changes and restarts. */
 export async function rememberSite(page: PageInfo): Promise<PageInfo> {

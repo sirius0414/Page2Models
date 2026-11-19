@@ -130,7 +130,7 @@ test("repair links target the setting responsible for the failure without routin
   assert.equal(settingsForError("think_tools_unavailable"), "connections");
   assert.equal(settingsForError("think_search_unconfigured"), "tools");
   assert.equal(settingsForError("think_read_permission_required"), "tools");
-  assert.equal(settingsForError("page_permission_denied"), "permissions");
+  assert.equal(settingsForError("page_permission_denied"), null, "Send can request current-page access again from the composer");
   assert.equal(settingsForError("request_timeout"), null);
   assert.equal(settingsForError("未知的新错误码"), null);
 });
