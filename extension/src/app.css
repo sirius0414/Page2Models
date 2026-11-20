@@ -163,12 +163,9 @@ select { width: 100%; min-width: 0; border: 1px solid var(--border); border-radi
 .build-info { font-size: 11px; color: var(--muted); border-top: 1px solid var(--border); padding-top: 14px; margin: 20px 0 0; }
 /* Keep descriptive text available to assistive technology without consuming visual space. */
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
-/* Current-document permissions and queued selection consent sit beside the draft. */
-.page-context { font-size: 11px; margin: 0 1px 10px; color: var(--muted); }
-.page-current { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; padding-top: 3px; }
-.page-current > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; color: var(--text); }
-.page-current small { font-size: 10px; }
-.selection-consent { padding: 7px 0 0; color: var(--warning); overflow-wrap: anywhere; }
+/* Show document guidance beside the draft when it needs attention. */
+.page-hint, .selection-consent { margin: 0 1px 10px; font-size: 11px; color: var(--muted); }
+.selection-consent { color: var(--warning); overflow-wrap: anywhere; }
 /* Citation lists and stored excerpts scroll locally so large captures cannot displace input controls. */
 .draft-materials { max-height: min(180px, 24dvh); overflow-y: auto; margin-bottom: 10px; overscroll-behavior: contain; }
 .material-card { background: var(--soft); border-radius: 9px; padding: 7px 9px; margin: 5px 0; min-width: 0; }
@@ -195,6 +192,8 @@ select { width: 100%; min-width: 0; border: 1px solid var(--border); border-radi
   .messages-content { padding-left: 14px; padding-right: 12px; }
   .connection-notice { padding-left: 14px; padding-right: 14px; }
   .composer-dock { padding-left: 10px; padding-right: 10px; }
+  .composer-options { column-gap: 7px; }
+  .mode-selector button { padding-inline: 7px; }
   .settings-content { padding: 20px 12px 28px; }
   .settings-card { padding: 14px; }
   .empty-state h2 { font-size: 20px; }
@@ -218,14 +217,10 @@ select { width: 100%; min-width: 0; border: 1px solid var(--border); border-radi
 }
 
 /* Settings navigation shares the execution page: switching panels never reloads it. */
+.chat-view .app-header { border-bottom: 1px solid var(--border); }
 .chat-header-actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
 .chat-header-actions .icon-button { width: 32px; height: 32px; padding: 6px; }
-.conversation-context { display: flex; align-items: center; gap: 10px; padding: 0 18px 9px; border-bottom: 1px solid var(--border); }
-.model-context-button { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; border: 0; padding: 3px 0; background: none; text-align: left; font-size: 11px; color: var(--muted); }
-.model-context-button > span { min-width: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.model-context-button strong { font-size: 11px; font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
-.model-context-button small { flex-shrink: 0; font-size: 9px; border: 1px solid var(--border); padding: 0 4px; border-radius: 4px; white-space: nowrap; }
-.conversation-context > .text-button { flex-shrink: 0; font-size: 11px; }
+.materials-button { padding: 5px 6px; white-space: nowrap; }
 /* Settings overview and category navigation reuse the global surface and text tokens. */
 .section-eyebrow { font-size: 9px; letter-spacing: 1.6px; color: var(--muted); font-weight: 600; margin-bottom: 9px; }
 .settings-overview { display: flex; align-items: center; gap: 12px; padding: 16px; border: 1px solid var(--border); border-radius: 13px; background: var(--card); margin-bottom: 24px; }
@@ -267,7 +262,6 @@ kbd { font: 10px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(
   .wordmark { gap: 6px; }
   .wordmark h1 { font-size: 14px; }
   .chat-header-actions .icon-button { width: 30px; height: 30px; }
-  .conversation-context { padding-left: 12px; padding-right: 12px; gap: 6px; }
   .settings-category { padding-left: 4px; padding-right: 4px; gap: 10px; }
   .settings-overview { padding: 13px; gap: 10px; }
 }

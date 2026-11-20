@@ -18,6 +18,7 @@ import { MaterialCard, TurnMaterials } from "./ui/materials";
 import { ConnectionsSettings, SearchSettings, connectionStore } from "./ui/connections";
 import { credentials, SEARCH_CREDENTIAL_ID, type ConnectionRevision } from "./providers/connections";
 import { createProviderAdapter } from "./providers/adapter";
+import { ReasoningPicker, effortLabels } from "./ui/reasoning-picker";
 import { executeMode } from "./execution/agent";
 import { authorizeSend, requireApiPermission } from "./execution/preflight";
 import { ToolRunner } from "./tools/runner";
@@ -90,6 +91,7 @@ function message(code: string): string {
     think_search_unconfigured: "此自定义 API 连接使用 Brave 搜索。请在「搜索与工具」填写 Brave Search API Key 后重试。草稿已保留。",
     think_read_permission_required: "此自定义 API 连接需要读取 Brave 搜索结果。请在「搜索与工具」启用公开资料读取并授予 HTTPS 访问权限。草稿已保留。",
     hosted_web_search_unavailable: "OpenAI 提示当前模型或工作区不支持托管网页搜索。可选择 Fast 继续提问，或在新对话中使用支持该工具的模型。",
+    reasoning_effort_unsupported: "当前服务不支持所选的思考强度。将问题放回输入框，改选「默认」或其他档位后重新发送。",
     api_key_required: "原连接的 API Key 尚未恢复。请在设置中填写，历史和绑定模型保持不变。",
     connection_unavailable: "会话绑定的原连接不可用。请恢复该连接；不会自动改用其他服务。",
     api_permission_required: "原模型地址的访问权限缺失。请在浏览器扩展设置中恢复该地址的权限。",
@@ -244,12 +246,11 @@ function App() {
   const [turns, setTurns] = useState<TurnRecord[]>([]);
   const [historySession, setHistorySession] = useState<string | null>(null);
   // State drives rendering; refs expose the latest draft to asynchronous selection and storage callbacks.
-  const [draft, setDraft] = useState("");
-  const [mode, setMode] = useState<"fast" | "think">("fast");
-  const [draftMaterials, setDraftMaterials] = useState<MaterialSnapshot[]>([]);
+  const [draftState, setDraftState] = useState<DraftState & { sessionId: string }>({ sessionId, text: "", materials: [] });
+  const { text: draft, materials: draftMaterials, mode = "fast", reasoningEffort } = draftState;
   const [savedMaterials, setSavedMaterials] = useState<MaterialSnapshot[]>([]);
   const [agentStates, setAgentStates] = useState<AgentState[]>([]);
-  const draftValue = useRef<DraftState & { sessionId: string }>({ sessionId, text: "", materials: [] });
+  const draftValue = useRef(draftState);
   const draftWrites = useRef<Promise<void>>(Promise.resolve());
   // Page revisions discard late bridge responses after navigation or a newer refresh request.
   const [currentPage, setCurrentPage] = useState<PageInfo | null>(null);
@@ -384,26 +385,32 @@ function App() {
     // Restore after queued writes so switching sessions cannot resurrect an older draft.
     const writesBeforeRestore = draftWrites.current;
     void repository.getDraftState(sessionId, writesBeforeRestore).then(value => {
-      if (!cancelled) { draftValue.current = { ...value, sessionId }; setDraft(value.text); setDraftMaterials(value.materials); setMode(value.mode ?? "fast"); setDraftSession(sessionId); }
+      if (!cancelled) { showDraft(value, sessionId); setDraftSession(sessionId); }
     }).catch(() => setNotice("无法恢复草稿，请检查扩展存储。"));
     if (active && inExtension) void chrome.storage.local.set({ activeSessionId: sessionId }).catch(() => setNotice("最近会话尚未保存，扩展存储写入失败。"));
     return () => { cancelled = true; };
   }, [ready, sessionId, active]);
 
+  function showDraft(value: DraftState, id: string) {
+    const current = { ...value, sessionId: id };
+    draftValue.current = current;
+    setDraftState(current);
+  }
+
   /** Snapshot and serialize draft writes so slow storage cannot overwrite newer typing or citations. */
   function persistDraft(value: DraftState, id = sessionId): Promise<void> {
-    const frozen = { text: value.text, materials: snapshotMaterials(value.materials), mode: value.mode ?? "fast" as const };
+    const frozen = { text: value.text, materials: snapshotMaterials(value.materials), mode: value.mode, reasoningEffort: value.reasoningEffort };
     const write = draftWrites.current.catch(() => {}).then(() => repository.saveDraftState(id, frozen));
     draftWrites.current = write;
     return write;
   }
 
   /** Accept edits only after this session has restored its draft and acquired execution ownership. */
-  function updateDraft(text: string, materials = draftValue.current.materials, selectedMode = draftValue.current.mode ?? "fast") {
+  function updateDraft(changes: Partial<DraftState>) {
     if (!active || !ready || draftSession !== sessionId) return;
-    draftValue.current = { sessionId, text, materials, mode: selectedMode };
-    setDraft(text); setDraftMaterials(materials); setMode(selectedMode);
-    void persistDraft({ text, materials, mode: selectedMode }).catch(() => setNotice("草稿尚未保存，扩展存储写入失败。"));
+    const updated = { ...draftValue.current, ...changes };
+    showDraft(updated, sessionId);
+    void persistDraft(updated).catch(() => setNotice("草稿尚未保存，扩展存储写入失败。"));
   }
 
   /** Refresh page identity and permissions without capturing page contents. */
@@ -434,9 +441,9 @@ function App() {
       const materials = snapshotMaterials([...new Map([...value.materials, ...inbox.items.map(item => item.material)].map(item => [item.id, item])).values()]);
       // Update the in-memory draft before awaiting the serial write queue, so
       // typing during storage work always includes the newly appended citations.
-      draftValue.current = { sessionId: receivingSession, text: value.text, materials, mode: value.mode ?? "fast" };
-      setDraftMaterials(materials);
-      await persistDraft({ text: value.text, materials, mode: value.mode ?? "fast" }, receivingSession);
+      const updated = { ...value, materials };
+      showDraft(updated, receivingSession);
+      await persistDraft(updated, receivingSession);
       // Failed persistence leaves delivery pending; merging by material version ID makes a later retry safe.
       await acknowledgeSelections(inbox.items.map(item => item.deliveryId));
       setNotice("选区已加入草稿，尚未发送。");
@@ -481,7 +488,8 @@ function App() {
     if (!ready || pending || running || pageBusy || actionInFlight || runner?.busy || (id !== sessionId && !session && (!!draft.trim() || !!draftMaterials.length))) return;
     if (!active && !sessions.some(item => item.id === id)) return;
     if (id !== sessionId) {
-      setDraftSession(null); setHistorySession(null); setTurns([]); setSavedMaterials([]); setAgentStates([]); setDraft(""); setDraftMaterials([]); setSessionId(id);
+      setDraftSession(null); setHistorySession(null); setTurns([]); setSavedMaterials([]); setAgentStates([]);
+      showDraft({ text: "", materials: [] }, id); setSessionId(id);
       followLatest.current = true; setShowLatest(false);
     }
     setNotice(""); setView("chat");
@@ -544,6 +552,7 @@ function App() {
     const frozenSessionId = sessionId;
     const frozenModelId = selectedModel;
     const frozenMode = consumeDraft ? draftValue.current.mode ?? "fast" : "fast";
+    const frozenEffort = consumeDraft ? draftValue.current.reasoningEffort : undefined;
     const frozenConnection = apiConnection ? structuredClone(apiConnection) : undefined;
     const frozenSubscription = usesSubscription;
     const frozenMaterials = consumeDraft ? snapshotMaterials(draftValue.current.materials) : [];
@@ -570,18 +579,16 @@ function App() {
         binding: { connectionRevisionId: frozenSubscription ? `siwc:${registration}` : frozenConnection!.id, accountRegistrationId: registration, modelId: chosen },
       });
       let usedRefreshCount = 0;
-      const result = await runner!.run({ requestId: crypto.randomUUID(), sessionId: frozenSessionId, binding, mode: frozenMode, prompt: prompt.trim(), materials: preparedMaterials, pageIdentity }, async context => {
+      const result = await runner!.run({ requestId: crypto.randomUUID(), sessionId: frozenSessionId, binding, mode: frozenMode, reasoningEffort: frozenEffort,
+        prompt: prompt.trim(), materials: preparedMaterials, pageIdentity }, async context => {
         const { signal } = context;
         signal.throwIfAborted();
         // The runner persisted the turn before this callback, so clearing the draft cannot lose the question.
         if (consumeDraft) {
-          await persistDraft({ text: "", materials: [], mode: frozenMode }, frozenSessionId);
+          const nextDraft = { text: "", materials: [], mode: frozenMode, reasoningEffort: frozenEffort };
+          await persistDraft(nextDraft, frozenSessionId);
           signal.throwIfAborted();
-          setDraft(current => !signal.aborted && activeSession.current === frozenSessionId ? "" : current);
-          if (activeSession.current === frozenSessionId) {
-            draftValue.current = { sessionId: frozenSessionId, text: "", materials: [], mode: frozenMode };
-            setDraftMaterials([]);
-          }
+          if (activeSession.current === frozenSessionId) showDraft(nextDraft, frozenSessionId);
         }
         const adapter = createProviderAdapter({
           protocol: frozenSubscription ? "siwc" : frozenConnection!.protocol,
@@ -629,10 +636,12 @@ function App() {
   const canOpenConversation = ready && active && !pending && !running && !pageBusy && !(!session && (!!draft.trim() || !!draftMaterials.length));
   const defaultConnection = connections.find(item => item.id === connectionId && !item.deleted);
   const defaultConnectionName = connectionId === "siwc" ? "ChatGPT 订阅" : defaultConnection?.label ?? "连接待恢复";
-  const currentConnectionName = usesSubscription ? "ChatGPT 订阅" : apiConnection?.label ?? "原 API 连接";
   const searchConfigured = externalEnabled && credentials.has(SEARCH_CREDENTIAL_ID);
   const thinkSearchHint = usesSubscription ? "OpenAI 托管搜索 · 无需 Brave Key" :
     searchConfigured ? "Brave 搜索 · 发送时检查权限" : "请配置 Brave Key 和公开资料读取";
+  const composerHint = running ? "本轮设置已锁定" : pending ? "正在处理…" : mode === "think" ? thinkSearchHint : "";
+  const pageHint = hasPageBridge && !currentPage ? pageError || "请打开可读取的 HTML 文档。" : "";
+  const promptDescription = [pageHint && "composer-page", composerHint && "composer-hint"].filter(Boolean).join(" ");
 
   /** Navigate within the execution document and optionally reset connection-detail navigation. */
   function openSettings(page: SettingsPage = "home", resetConnection = true) {
@@ -668,20 +677,17 @@ function App() {
       <header className="app-header">
         <div className="wordmark"><span className="brand-mark" aria-hidden="true">p<span>2</span></span><h1>Page2Models</h1></div>
         <div className="chat-header-actions">
-        <button className="icon-button" aria-label="新建对话" title="新建对话" disabled={!canOpenConversation} onClick={() => openSession(crypto.randomUUID())}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg></button>
-        <button className="icon-button" aria-label="历史对话" title="历史对话" onClick={() => setView("history")}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6M12 7v5l3 2" /></svg></button>
-        <button ref={settingsButton} className="icon-button" aria-label="打开设置" title="设置" onClick={() => openSettings()}>
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="m9.5 4 .6-2h3.8l.6 2 2 .9 1.8-.5 1.9 3.2-1.3 1.5.2 2.2 1.4 1.4-1.8 3.3-2-.4-1.8 1.2-.5 2.2h-3.8l-.7-2-2-.9-1.9.5-1.9-3.3 1.4-1.6-.1-2.1-1.5-1.4L6.3 5l2 .4Z" transform="translate(0 1)"/><circle cx="12" cy="12" r="3.2"/></svg>
-        </button>
+          <button className="text-button materials-button" title="当前对话材料" onClick={() => setView("materials")}>材料 {savedMaterials.length}</button>
+          <button className="icon-button" aria-label="新建对话" title="新建对话" disabled={!canOpenConversation} onClick={() => openSession(crypto.randomUUID())}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg></button>
+          <button className="icon-button" aria-label="历史对话" title="历史对话" onClick={() => setView("history")}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6M12 7v5l3 2" /></svg></button>
+          <button ref={settingsButton} className="icon-button" aria-label="打开设置" title="设置" onClick={() => openSettings()}>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="m9.5 4 .6-2h3.8l.6 2 2 .9 1.8-.5 1.9 3.2-1.3 1.5.2 2.2 1.4 1.4-1.8 3.3-2-.4-1.8 1.2-.5 2.2h-3.8l-.7-2-2-.9-1.9.5-1.9-3.3 1.4-1.6-.1-2.1-1.5-1.4L6.3 5l2 .4Z" transform="translate(0 1)"/><circle cx="12" cy="12" r="3.2"/></svg>
+          </button>
         </div>
       </header>
-      <div className="conversation-context">
-        <button className="model-context-button" onClick={() => openConnection()} title={session ? "查看当前对话绑定的连接；更换模型请新建对话" : "选择新对话连接"}><span>{currentConnectionName}</span><strong>{selectedModel || "选择模型"}</strong><small>{session ? "已绑定" : "新对话"}</small></button>
-        <button className="text-button" onClick={() => setView("materials")}>材料 {savedMaterials.length}</button>
-      </div>
       {(connectionHint || notice) && <div className="connection-notice" role="status">
         <span className="status-dot" aria-hidden="true" /><span>{notice || connectionHint}</span>
-        {noticeTarget ? <button className="text-button" onClick={() => openRecovery(noticeTarget)}>去配置</button> : connectionHint ? <button className="text-button" onClick={() => openConnection()}>管理连接</button> : <button className="text-button" onClick={() => setNotice("")}>关闭</button>}
+        {noticeTarget ? <button className="text-button" onClick={() => openRecovery(noticeTarget)}>去配置</button> : notice && <button className="text-button" onClick={() => setNotice("")}>关闭</button>}
       </div>}
       <div className="message-stage">
         <div className="messages-scroll" ref={messageScroll} tabIndex={0} aria-label="对话消息" onScroll={event => {
@@ -701,7 +707,7 @@ function App() {
               <div className="user-message"><span className="sr-only">你：</span><div className="prompt">{turn.prompt}</div></div>
               <TurnMaterials ids={turn.materialIds} materials={savedMaterials} />
               <div className="assistant-message">
-                <div className="assistant-label"><span className="assistant-symbol" aria-hidden="true">✳</span>Page2Models <span className="mode-badge">{turn.mode === "think" ? "Think" : "Fast"}</span></div>
+                <div className="assistant-label"><span className="assistant-symbol" aria-hidden="true">✳</span>Page2Models <span className="mode-badge">{turn.mode === "think" ? "Think" : "Fast"}{turn.reasoningEffort && ` · 思考强度 ${effortLabels[turn.reasoningEffort]}`}</span></div>
                 <ToolEvidence state={state} states={agentStates} />
                 {turn.output ? <MarkdownAnswer text={turn.output} transcript={state?.transcript} sourceReferences={sourceReferences(state, agentStates, savedMaterials, turn.materialIds)} /> : <p className="answer-placeholder">{
                   turn.status === "running" ? "正在等待回复…" : turn.status === "queued" ? "问题已保存，等待回答…" : "本轮没有回答内容。"
@@ -714,7 +720,11 @@ function App() {
                 {["failed", "interrupted", "cancelled"].includes(turn.status) && <button className="text-button restore-prompt"
                   disabled={!active || pending || running || draftSession !== sessionId || !!draft.trim() || !!draftMaterials.length}
                   title={draft.trim() ? "请先处理当前草稿，以免覆盖。" : "将问题放回输入框，由你决定是否再次发送"}
-                  onClick={() => { updateDraft(turn.prompt, savedMaterials.filter(item => turn.materialIds.includes(item.id) && item.kind === "selection"), turn.mode ?? "fast"); promptInput.current?.focus(); }}>将问题放回输入框</button>}
+                  onClick={() => {
+                    updateDraft({ text: turn.prompt, materials: savedMaterials.filter(item => turn.materialIds.includes(item.id) && item.kind === "selection"),
+                      mode: turn.mode ?? "fast", reasoningEffort: turn.reasoningEffort });
+                    promptInput.current?.focus();
+                  }}>将问题放回输入框</button>}
               </div>
             </article>;
             })}
@@ -724,26 +734,20 @@ function App() {
       </div>
       <footer className="composer-dock">
         <form className="composer" onSubmit={event => { event.preventDefault(); if (canSend) void send(); }}>
-          {hasPageBridge && <div className="page-context">
-            <div className="page-current" id="composer-page" title={currentPage?.identity.url}>
-              {currentPage ? <><span>{currentPage.title || currentPage.origin}</span>
-                <small>发送时附上本页正文</small></>
-                : <small>{pageError || "请打开可读取的 HTML 文档，发送时将自动结合页面内容。"}</small>}
-            </div>
-            {pendingSelection && <div className="selection-consent" role="status">
-              <span>引用来自 {pendingSelection.title || pendingSelection.origin}，需允许读取该文档。</span>
-              <div className="row"><button type="button" className="text-button" disabled={pageBusy || pending || running || !active} onClick={() => authorizePage(pendingSelection)}>允许加入选区</button>
-                <button type="button" className="text-button" disabled={pageBusy} onClick={() => void discardPendingSelection().then(() => setPendingSelection(null)).catch(error => reportError(safeError(error)))}>拒绝</button></div>
-            </div>}
+          {pageHint && <p className="page-hint" id="composer-page">{pageHint}</p>}
+          {pendingSelection && <div className="selection-consent" role="status">
+            <span>引用来自 {pendingSelection.title || pendingSelection.origin}，需允许读取该文档。</span>
+            <div className="row"><button type="button" className="text-button" disabled={pageBusy || pending || running || !active} onClick={() => authorizePage(pendingSelection)}>允许加入选区</button>
+              <button type="button" className="text-button" disabled={pageBusy} onClick={() => void discardPendingSelection().then(() => setPendingSelection(null)).catch(error => reportError(safeError(error)))}>拒绝</button></div>
           </div>}
           {!!draftMaterials.length && <div className="draft-materials" aria-label="草稿引用">
             {draftMaterials.map(material => <MaterialCard key={material.id} material={material}
-              onRemove={!pending && !running && active ? () => updateDraft(draftValue.current.text, draftValue.current.materials.filter(item => item.id !== material.id)) : undefined} />)}
+              onRemove={!pending && !running && active ? () => updateDraft({ materials: draftValue.current.materials.filter(item => item.id !== material.id) }) : undefined} />)}
           </div>}
           <label className="sr-only" htmlFor="prompt">输入问题</label>
           <textarea ref={promptInput} id="prompt" rows={2} value={draft} maxLength={50_000}
-            disabled={!active || pending || draftSession !== sessionId} onChange={event => updateDraft(event.target.value)}
-            placeholder="想问些什么？" aria-describedby={hasPageBridge ? "composer-page composer-hint" : "composer-hint"} onKeyDown={event => {
+            disabled={!active || pending || draftSession !== sessionId} onChange={event => updateDraft({ text: event.target.value })}
+            placeholder="想问些什么？" aria-describedby={promptDescription || undefined} onKeyDown={event => {
               if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
                 event.preventDefault(); if (canSend && draft.trim()) void send();
               }
@@ -754,9 +758,12 @@ function App() {
                 {(["fast", "think"] as const).map(value => <button key={value} type="button" aria-pressed={mode === value}
                   disabled={!active || pending || running || draftSession !== sessionId}
                   title={value === "fast" ? "结合问题、Quote、当前页和已保存资料直接回答" : thinkSearchHint}
-                  onClick={() => updateDraft(draftValue.current.text, draftValue.current.materials, value)}>{value === "fast" ? "Fast" : "Think"}</button>)}
+                  onClick={() => updateDraft({ mode: value })}>{value === "fast" ? "Fast" : "Think"}</button>)}
               </div>
-              <span id="composer-hint">{running ? "本轮模式已锁定" : pending ? "正在处理…" : mode === "think" ? thinkSearchHint : "Enter 发送 · Shift + Enter 换行"}</span>
+              <ReasoningPicker key={sessionId} value={reasoningEffort}
+                disabled={view !== "chat" || !active || pending || running || draftSession !== sessionId}
+                onChange={value => updateDraft({ reasoningEffort: value })} />
+              {composerHint && <span id="composer-hint">{composerHint}</span>}
             </div>
             {running ? <button ref={stopButton} className="send-button stop-button" type="button" aria-label="停止生成" title="停止生成" onClick={() => { runner?.cancel(); notify(); }}>
               <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="5" y="5" width="10" height="10" rx="2" fill="currentColor" /></svg>
@@ -801,7 +808,7 @@ function App() {
             <CredentialSettings rememberDevice={rememberDevice} busy={pending || running || status.state === "refreshing" || !active || !ready}
               onChange={value => action("storage", async () => {
                 await credentialVault.setRememberDevice(value); setRememberDevice(value);
-                setNotice(value ? "已在这台设备保存登录、模型和搜索凭据。" : "已移除本机保存的凭据，本次浏览器会话仍可继续使用。");
+                if (!value) setNotice("已移除本机保存的凭据，本次浏览器会话仍可继续使用。");
               })} />
             <ConnectionsSettings connections={connections} selected={connectionId} currentConnectionId={session ? selectedConnectionId : undefined} focusConnection={focusConnection}
               busy={pending || running || !active || !ready} onSelect={selectDefaultConnection} onNotice={setNotice}
