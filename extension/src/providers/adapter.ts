@@ -3,6 +3,7 @@
 import { abortCheck, object, ProtocolError, providerErrorCode, RESOURCE, type Fetcher, type InputMessage } from "../auth/protocol";
 import { safeSourceUrl } from "../materials/types";
 import { connectionEndpoint, type ProviderProtocol } from "./connections";
+import { isReasoningEffort, type ReasoningEffort } from "./reasoning";
 
 /** Provider call identity with bounded, object-shaped JSON arguments preserved for replay checks. */
 export interface ToolCall { id: string; name: string; arguments: string }
@@ -28,6 +29,7 @@ export interface ProviderTranscript { protocol: ProviderProtocol; items: Transcr
 /** A single model turn with optional paired continuation history and incremental text delivery. */
 export interface ProviderRequest {
   model: string; messages: InputMessage[]; transcript?: ProviderTranscript; tools?: ToolDefinition[];
+  reasoningEffort?: ReasoningEffort;
   /** Hosted Responses tools have no local function schema or function_call_output. */
   hostedWebSearch?: boolean;
   signal: AbortSignal; onDelta: (text: string) => void | Promise<void>;
@@ -212,13 +214,22 @@ function jsonEvent(data: string): Record<string, unknown> {
   catch { throw new ProtocolError("invalid_sse_json"); }
 }
 
-/** Recognize a capability rejection only when the upstream error identifies web search. */
-function responseErrorCode(raw: unknown, hosted = false): string | undefined {
+type RequestedCapabilities = Pick<ProviderRequest, "hostedWebSearch" | "reasoningEffort">;
+
+/** Report a capability rejection only when the upstream error identifies the requested feature. */
+function responseErrorCode(raw: unknown, requested: RequestedCapabilities): string | undefined {
   const body = object(raw), detail = object(body.error ?? body);
   const known = providerErrorCode(body) ?? providerErrorCode({ error: detail });
-  if (!hosted || known && known !== "subscription_sharing_unsupported_capability") return known;
+  if (known && known !== "subscription_sharing_unsupported_capability") return known;
   const message = isString(detail.message, 16_384) ? detail.message : "";
   const code = isString(detail.code, 200) ? detail.code : "";
+  if (requested.reasoningEffort) {
+    const effortNamed = /^(?:reasoning|reasoning[._]effort)$/.test(String(detail.param)) ||
+      /\breasoning[. _-]effort\b/i.test(message) || /['"`]reasoning['"`]/i.test(message);
+    const rejected = /unsupported|not supported|does(?:n't| not) support|unknown (?:parameter|argument)|unrecognized|supported values|invalid (?:parameter|value)/i;
+    if (effortNamed && (known || rejected.test(`${code.replaceAll("_", " ")} ${message}`))) return "reasoning_effort_unsupported";
+  }
+  if (!requested.hostedWebSearch) return known;
   const searchNamed = /\bweb[ _-]search\b/i.test(message) || /web_search/i.test(code);
   // On this route web_search is always tools[0]; the namespace has its own index.
   const searchParameter = /^(?:tools(?:\[0\]|\.0)(?:\.type)?|web_search)$/.test(String(detail.param));
@@ -234,7 +245,7 @@ function responseErrorCode(raw: unknown, hosted = false): string | undefined {
 }
 
 /** HTTP errors can split JSON across chunks. Keep only a bounded, redacted classification. */
-async function httpErrorCode(response: Response, hosted: boolean): Promise<string | undefined> {
+async function httpErrorCode(response: Response, requested: RequestedCapabilities): Promise<string | undefined> {
   const reader = response.body?.getReader();
   if (!reader) return;
   try {
@@ -242,7 +253,7 @@ async function httpErrorCode(response: Response, hosted: boolean): Promise<strin
     let raw = "", bytes = 0;
     while (true) {
       const { value, done } = await reader.read();
-      if (done) return responseErrorCode(JSON.parse(raw + decoder.decode()), hosted && [400, 403, 422].includes(response.status));
+      if (done) return responseErrorCode(JSON.parse(raw + decoder.decode()), [400, 403, 422].includes(response.status) ? requested : {});
       bytes += value.byteLength;
       if (bytes > 16_384) return;
       raw += decoder.decode(value, { stream: true });
@@ -340,7 +351,7 @@ async function consumeResponses(response: Response, request: ProviderRequest, su
     if (data === "[DONE]") return false;
     const value = jsonEvent(data), type = String(value.type);
     if (["response.failed", "response.incomplete", "error"].includes(type)) {
-      throw new ProtocolError(responseErrorCode(value.response ?? value, request.hostedWebSearch) ?? type.replaceAll(".", "_"));
+      throw new ProtocolError(responseErrorCode(value.response ?? value, request) ?? type.replaceAll(".", "_"));
     }
     const item = object(value.item);
     const webEvent = type.startsWith("response.web_search_call.") || item.type === "web_search_call";
@@ -474,7 +485,7 @@ async function consumeChat(response: Response, request: ProviderRequest): Promis
       return true;
     }
     const value = jsonEvent(data);
-    if (value.error) throw new ProtocolError(providerErrorCode(value) ?? "response_error");
+    if (value.error) throw new ProtocolError(responseErrorCode(value, request) ?? "response_error");
     if (!Array.isArray(value.choices)) throw new ProtocolError("invalid_sse_json");
     for (const raw of value.choices) {
       const choice = object(raw), delta = object(choice.delta);
@@ -533,6 +544,7 @@ export function createProviderAdapter(options: {
   return {
     async request(request) {
       abortCheck(request.signal);
+      if (request.reasoningEffort !== undefined && !isReasoningEffort(request.reasoningEffort)) throw new ProtocolError("invalid_provider_request");
       if (request.hostedWebSearch && (options.protocol !== "siwc" || request.tools?.some(tool => tool.name !== "read_material"))) throw new ProtocolError("invalid_provider_request");
       const prior = request.transcript ? snapshotProviderTranscript(request.transcript) : { protocol: options.protocol, items: [], pendingCalls: [] };
       if (prior.protocol !== options.protocol || prior.pendingCalls.length) throw new ProtocolError("unpaired_tool_calls");
@@ -549,8 +561,10 @@ export function createProviderAdapter(options: {
       ] : functions;
       const body = options.protocol === "chat-completions"
         ? { model: request.model, messages: [...messages, ...prior.items.map(item => { const { type: _type, ...message } = item; return message; })], stream: true,
+          ...(request.reasoningEffort ? { reasoning_effort: request.reasoningEffort } : {}),
           ...(functions.length ? { tools: functions.map(({ type, ...fn }) => ({ type, function: fn })) } : {}) }
         : { model: request.model, input: [...messages, ...prior.items], store: false, stream: true,
+          ...(request.reasoningEffort ? { reasoning: { effort: request.reasoningEffort } } : {}),
           ...(responseTools.length ? { tools: responseTools, include: ["reasoning.encrypted_content"] } : {}) };
       if (JSON.stringify(body).length > MAX_TRANSCRIPT) throw new ProtocolError("input_budget_exceeded");
       const credential = await options.getCredential();
@@ -562,7 +576,7 @@ export function createProviderAdapter(options: {
       catch { abortCheck(request.signal); throw new ProtocolError("responses_network_or_timeout"); }
       abortCheck(request.signal);
       if (!response.ok) {
-        const code = await httpErrorCode(response, !!request.hostedWebSearch);
+        const code = await httpErrorCode(response, request);
         abortCheck(request.signal);
         throw new ProtocolError(code ?? `responses_http_${response.status}`, response.status);
       }

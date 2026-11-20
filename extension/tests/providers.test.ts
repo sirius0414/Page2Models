@@ -63,7 +63,7 @@ for (const protocol of ["responses", "chat-completions"] as const) {
     const signal = controller().signal;
     let transcript: ProviderTranscript | undefined, output = "";
     for (let i = 0; i < 3; i++) {
-      const result = await adapter.request({ model: "bound-model", messages, transcript, tools, signal, onDelta: text => { output += text; } });
+      const result = await adapter.request({ model: "bound-model", reasoningEffort: "high", messages, transcript, tools, signal, onDelta: text => { output += text; } });
       transcript = result.transcript;
       if (i < 2) {
         assert.equal(result.calls[0]!.name, i === 0 ? "web_search" : "read_source");
@@ -73,6 +73,10 @@ for (const protocol of ["responses", "chat-completions"] as const) {
     assert.equal(output, "正文核对完成。");
     const finalBody = requests[2]!.body;
     assert.ok(JSON.stringify(finalBody).includes("实际正文"));
+    for (const { body } of requests) {
+      assert.deepEqual(body.reasoning, protocol === "responses" ? { effort: "high" } : undefined);
+      assert.equal(body.reasoning_effort, protocol === "chat-completions" ? "high" : undefined);
+    }
     if (protocol === "chat-completions") {
       assert.equal(finalBody.messages.filter((item: any) => item.role === "tool").length, 2);
       assert.equal(finalBody.messages.find((item: any) => item.role === "tool").tool_call_id, "search-1");
@@ -88,6 +92,8 @@ for (const protocol of ["responses", "chat-completions"] as const) {
     }
     await adapter.request({ model: "bound-model", messages, signal, onDelta: () => {} });
     assert.equal(requests[3]!.body.tools, undefined);
+    assert.equal(requests[3]!.body.reasoning, undefined);
+    assert.equal(requests[3]!.body.reasoning_effort, undefined);
     assert.ok(!JSON.stringify(requests[3]!.body).includes("function_call_output"));
     assert.ok(requests.every(request => request.body.model === "bound-model" && request.init.credentials === "omit" && request.init.redirect === "error"));
     assert.equal(requests[0]!.url, `https://model.example/v1/${protocol === "responses" ? "responses" : "chat/completions"}`);
@@ -95,6 +101,20 @@ for (const protocol of ["responses", "chat-completions"] as const) {
 }
 
 for (const protocol of ["siwc", "responses", "chat-completions"] as const) {
+  test(`${protocol}: Fast sends explicit effort using the protocol's field`, async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const adapter = createProviderAdapter({ protocol, baseUrl: "https://model.example/v1", getCredential: () => "key",
+      fetch: async (_url, init) => { bodies.push(JSON.parse(String(init?.body))); return answer(protocol); } });
+    const request = { model: "same", messages: [], signal: controller().signal, onDelta: () => {} };
+    for (const effort of ["low", "medium", "high"] as const) {
+      await adapter.request({ ...request, reasoningEffort: effort });
+      const body = bodies.at(-1)!;
+      assert.deepEqual(body.reasoning, protocol === "chat-completions" ? undefined : { effort });
+      assert.equal(body.reasoning_effort, protocol === "chat-completions" ? effort : undefined);
+      assert.equal(body.tools, undefined);
+    }
+  });
+
   test(`${protocol}: Fast rejects tool calls without running tools`, async () => {
     const adapter = createProviderAdapter({ protocol, baseUrl: "https://model.example/v1", getCredential: () => "key",
       fetch: async () => protocol === "chat-completions" ? chatTool("1", "web_search") : responseTool("1", "web_search") });
@@ -204,7 +224,7 @@ test("SIWC replays hosted actions, annotated output, reasoning and only the loca
     } });
   let output = "";
   const base = { model: "selected", messages: [{ role: "user" as const, content: "询问" }], signal: controller().signal, onDelta: (s: string) => { output += s; } };
-  const request = { ...base, hostedWebSearch: true, tools: [materialTool] };
+  const request = { ...base, reasoningEffort: "medium" as const, hostedWebSearch: true, tools: [materialTool] };
   const turn = await adapter.request(request);
   assert.deepEqual(turn.calls, [{ id: "c1", name: "read_material", arguments: material.arguments }]);
   const paired = adapter.appendToolResults(turn.transcript, [{ callId: "c1", output: "本地材料" }]);
@@ -215,6 +235,8 @@ test("SIWC replays hosted actions, annotated output, reasoning and only the loca
   assert.deepEqual(bodies[1].input.slice(1), [reasoning, search, opened, find, expectedMessage, material, { type: "function_call_output", call_id: "c1", output: "本地材料" }]);
   assert.deepEqual(result.transcript.items.at(-1), finalMessage);
   for (const body of bodies) {
+    assert.deepEqual(body.reasoning, { effort: "medium" });
+    assert.equal(body.reasoning_effort, undefined);
     assert.deepEqual(body.tools.map((tool: any) => tool.type), ["web_search", "namespace"]);
     assert.deepEqual(body.tools[0], { type: "web_search" });
     assert.equal(body.tools[1].name, "page2models");
@@ -225,6 +247,7 @@ test("SIWC replays hosted actions, annotated output, reasoning and only the loca
     assert.equal(body.previous_response_id, undefined);
   }
   await adapter.request(base);
+  assert.equal(bodies[2].reasoning, undefined);
   assert.equal(bodies[2].tools, undefined);
   assert.equal(bodies[2].include, undefined);
 });
@@ -365,6 +388,23 @@ test("hosted search classifies explicit HTTP/SSE capability rejections while pre
   }
   const offline = createProviderAdapter({ protocol: "siwc", getCredential: () => "key", fetch: async () => { throw new TypeError("Offline"); } });
   await assert.rejects(offline.request(request), { code: "responses_network_or_timeout" });
+});
+
+test("explicit effort rejections have an actionable error while unrelated failures keep their original code", async () => {
+  const request = { model: "m", messages: [], signal: controller().signal, onDelta: () => {} };
+  const error = { code: "unsupported_value", param: "reasoning.effort" };
+  const cases: [ProviderProtocol, Response, boolean, string][] = [
+    ["responses", Response.json({ error }, { status: 400 }), true, "reasoning_effort_unsupported"],
+    ["responses", Response.json({ error }, { status: 400 }), false, "responses_http_400"],
+    ["siwc", sse([{ type: "response.failed", response: { error: { message: "Unknown parameter: 'reasoning'." } } }]), true, "reasoning_effort_unsupported"],
+    ["chat-completions", sse([{ error: { message: "This model does not support reasoning_effort." } }]), true, "reasoning_effort_unsupported"],
+    ["responses", Response.json({ error: { ...error, code: "token_expired" } }, { status: 403 }), true, "token_expired"],
+    ["responses", Response.json({ error: { ...error, param: "tools" } }, { status: 400 }), true, "responses_http_400"],
+  ];
+  for (const [protocol, response, explicit, code] of cases) {
+    const adapter = createProviderAdapter({ protocol, baseUrl: "https://model.example/v1", getCredential: () => "key", fetch: async () => response });
+    await assert.rejects(adapter.request({ ...request, reasoningEffort: explicit ? "high" : undefined }), { code });
+  }
 });
 
 test("cancel during credential acquisition prevents a network request", async () => {
