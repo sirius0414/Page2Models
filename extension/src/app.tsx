@@ -15,16 +15,17 @@ import { ExecutionError, type SessionRecord, type TurnRecord, type TurnStatus } 
 import { Diagnostics } from "./diagnostics";
 import { MarkdownAnswer, CopyButton } from "./ui/markdown";
 import { MaterialCard, TurnMaterials } from "./ui/materials";
-import { ConnectionsSettings, SearchSettings, connectionStore, SEARCH_CREDENTIAL_ID } from "./ui/connections";
-import { credentials, connectionEndpoint, type ConnectionRevision } from "./providers/connections";
+import { ConnectionsSettings, SearchSettings, connectionStore } from "./ui/connections";
+import { credentials, SEARCH_CREDENTIAL_ID, type ConnectionRevision } from "./providers/connections";
 import { createProviderAdapter } from "./providers/adapter";
-import { executeMode, assertThinkAvailable } from "./execution/agent";
+import { executeMode } from "./execution/agent";
+import { authorizeSend, requireApiPermission } from "./execution/preflight";
 import { ToolRunner } from "./tools/runner";
 import { ToolError } from "./tools/types";
 import { ToolEvidence, sourceReferences } from "./ui/tool-evidence";
 import type { AgentState } from "./execution/agent-state";
 import { MaterialError, snapshotDocumentIdentity, snapshotMaterials, type MaterialSnapshot, type DraftState } from "./materials/types";
-import { getCurrentPage, capturePage, authorizePageForSend, grantCurrentDocument, rememberSite, listSites, revokeSite, revokeDocument,
+import { getCurrentPage, capturePage, grantCurrentDocument, rememberSite, listSites, revokeSite, revokeDocument,
   peekSelections, acknowledgeSelections, discardPendingSelection, subscribePageChanges, type PageInfo } from "./pages/bridge";
 import "./ui/markdown.css";
 import "./app.css";
@@ -86,8 +87,9 @@ function message(code: string): string {
     credential_restore_invalid: "保存的登录信息不完整，请重新登录；对话和草稿仍保留。",
     credential_rotation_interrupted: "上次令牌更新或退出过程被中断，无法确认会话状态，请重新登录。",
     think_tools_unavailable: "此连接未启用工具能力。请配置支持工具的连接，或手动选择 Fast；草稿已保留。",
-    think_search_unconfigured: "Think 需要配置独立的搜索 key。请前往设置，或手动选择 Fast；草稿已保留。",
-    think_read_permission_required: "Think 需要启用公开资料读取并授予 HTTPS 访问权限。请前往设置；草稿已保留。",
+    think_search_unconfigured: "此自定义 API 连接使用 Brave 搜索。请在「搜索与工具」填写 Brave Search API Key 后重试。草稿已保留。",
+    think_read_permission_required: "此自定义 API 连接需要读取 Brave 搜索结果。请在「搜索与工具」启用公开资料读取并授予 HTTPS 访问权限。草稿已保留。",
+    hosted_web_search_unavailable: "OpenAI 提示当前模型或工作区不支持托管网页搜索。可选择 Fast 继续提问，或在新对话中使用支持该工具的模型。",
     api_key_required: "原连接的 API Key 尚未恢复。请在设置中填写，历史和绑定模型保持不变。",
     connection_unavailable: "会话绑定的原连接不可用。请恢复该连接；不会自动改用其他服务。",
     api_permission_required: "原模型地址的访问权限缺失。请在浏览器扩展设置中恢复该地址的权限。",
@@ -554,20 +556,9 @@ function App() {
       if (frozenSubscription && !models.some(item => item.id === chosen)) throw new ExecutionError("model_unavailable");
       if (frozenConnection && !credentials.has(frozenConnection.id)) throw new ExecutionError("api_key_required");
       const registration = frozenSubscription ? `${auth.clientId}:${auth.subject}` : frozenConnection!.accountRegistrationId;
-      if (frozenMode === "think") assertThinkAvailable({
-        toolCapability: frozenSubscription || frozenConnection!.toolsEnabled,
-        searchConfigured: credentials.has(SEARCH_CREDENTIAL_ID),
-        readPermission: externalEnabled,
-      });
       if (!hasPageBridge) throw new ExecutionError("page_bridge_unavailable");
       if (!pageAtSend) throw new ExecutionError("page_unsupported");
-      // Start any Chrome prompt in the send gesture, before asynchronous permission checks.
-      await authorizePageForSend(pageAtSend);
-      if (frozenConnection) {
-        const endpoint = new URL(connectionEndpoint(frozenConnection));
-        if (!await chrome.permissions.contains({ origins: [`${endpoint.protocol}//${endpoint.hostname}/*`] })) throw new ExecutionError("api_permission_required");
-      }
-      if (frozenMode === "think" && !await chrome.permissions.contains({ origins: ["https://*/*"] })) throw new ExecutionError("think_read_permission_required");
+      await authorizeSend(pageAtSend, frozenConnection, frozenMode, externalEnabled);
       const pageIdentity = pageAtSend.identity;
       // The worker checks this exact document is still active before and after capture.
       frozenMaterials.push(await capturePage(pageIdentity));
@@ -602,8 +593,7 @@ function App() {
             }
             const key = credentials.get(frozenConnection!.id);
             if (!key) throw new ExecutionError("api_key_required");
-            const endpoint = new URL(connectionEndpoint(frozenConnection!));
-            if (!await chrome.permissions.contains({ origins: [`${endpoint.protocol}//${endpoint.hostname}/*`] })) throw new ExecutionError("api_permission_required");
+            await requireApiPermission(frozenConnection!);
             return key;
           },
         });
@@ -613,8 +603,11 @@ function App() {
           const completed = (await repository.listTurns(frozenSessionId)).filter(turn => turn.status === "completed");
           const ids = [...new Set([...completed.flatMap(turn => turn.materialIds), ...preparedMaterials.map(material => material.id)])];
           toolRunner = new ToolRunner({
-            turnId: context.turn.id, searchKey: credentials.get(SEARCH_CREDENTIAL_ID)!, materials: await repository.getMaterials(frozenSessionId, ids),
-            hasPermission: async () => externalEnabled && await chrome.permissions.contains({ origins: ["https://*/*"] }),
+            turnId: context.turn.id, materials: await repository.getMaterials(frozenSessionId, ids),
+            ...(!frozenSubscription && {
+              searchKey: credentials.get(SEARCH_CREDENTIAL_ID),
+              hasPermission: async () => externalEnabled && await chrome.permissions.contains({ origins: ["https://*/*"] }),
+            }),
           });
         }
         signal.throwIfAborted();
@@ -638,6 +631,8 @@ function App() {
   const defaultConnectionName = connectionId === "siwc" ? "ChatGPT 订阅" : defaultConnection?.label ?? "连接待恢复";
   const currentConnectionName = usesSubscription ? "ChatGPT 订阅" : apiConnection?.label ?? "原 API 连接";
   const searchConfigured = externalEnabled && credentials.has(SEARCH_CREDENTIAL_ID);
+  const thinkSearchHint = usesSubscription ? "OpenAI 托管搜索 · 无需 Brave Key" :
+    searchConfigured ? "Brave 搜索 · 发送时检查权限" : "请配置 Brave Key 和公开资料读取";
 
   /** Navigate within the execution document and optionally reset connection-detail navigation. */
   function openSettings(page: SettingsPage = "home", resetConnection = true) {
@@ -700,13 +695,15 @@ function App() {
               <h2>{ready ? "从一个问题开始" : "正在准备对话"}</h2>
               <p>把想法写下来，一起理清思路。</p>
             </div>}
-            {turns.map(turn => <article className="turn" key={turn.id} aria-label="问答">
+            {turns.map(turn => {
+              const state = agentStates.find(state => state.turnId === turn.id);
+              return <article className="turn" key={turn.id} aria-label="问答">
               <div className="user-message"><span className="sr-only">你：</span><div className="prompt">{turn.prompt}</div></div>
               <TurnMaterials ids={turn.materialIds} materials={savedMaterials} />
               <div className="assistant-message">
                 <div className="assistant-label"><span className="assistant-symbol" aria-hidden="true">✳</span>Page2Models <span className="mode-badge">{turn.mode === "think" ? "Think" : "Fast"}</span></div>
-                <ToolEvidence state={agentStates.find(state => state.turnId === turn.id)} states={agentStates} />
-                {turn.output ? <MarkdownAnswer text={turn.output} sourceReferences={sourceReferences(agentStates.find(state => state.turnId === turn.id), agentStates, savedMaterials, turn.materialIds)} /> : <p className="answer-placeholder">{
+                <ToolEvidence state={state} states={agentStates} />
+                {turn.output ? <MarkdownAnswer text={turn.output} transcript={state?.transcript} sourceReferences={sourceReferences(state, agentStates, savedMaterials, turn.materialIds)} /> : <p className="answer-placeholder">{
                   turn.status === "running" ? "正在等待回复…" : turn.status === "queued" ? "问题已保存，等待回答…" : "本轮没有回答内容。"
                 }</p>}
                 <div className="answer-actions">
@@ -719,7 +716,8 @@ function App() {
                   title={draft.trim() ? "请先处理当前草稿，以免覆盖。" : "将问题放回输入框，由你决定是否再次发送"}
                   onClick={() => { updateDraft(turn.prompt, savedMaterials.filter(item => turn.materialIds.includes(item.id) && item.kind === "selection"), turn.mode ?? "fast"); promptInput.current?.focus(); }}>将问题放回输入框</button>}
               </div>
-            </article>)}
+            </article>;
+            })}
           </div>
         </div>
         {showLatest && <button className="jump-latest" onClick={scrollToLatest}>↓ 回到最新消息</button>}
@@ -755,10 +753,10 @@ function App() {
               <div className="mode-selector" role="group" aria-label="本轮回答模式">
                 {(["fast", "think"] as const).map(value => <button key={value} type="button" aria-pressed={mode === value}
                   disabled={!active || pending || running || draftSession !== sessionId}
-                  title={value === "fast" ? "结合问题、Quote、当前页和已保存资料直接回答" : "由模型按需搜索、读取资料并继续回答"}
+                  title={value === "fast" ? "结合问题、Quote、当前页和已保存资料直接回答" : thinkSearchHint}
                   onClick={() => updateDraft(draftValue.current.text, draftValue.current.materials, value)}>{value === "fast" ? "Fast" : "Think"}</button>)}
               </div>
-              <span id="composer-hint">{running ? "本轮模式已锁定" : pending ? "正在处理…" : "Enter 发送 · Shift + Enter 换行"}</span>
+              <span id="composer-hint">{running ? "本轮模式已锁定" : pending ? "正在处理…" : mode === "think" ? thinkSearchHint : "Enter 发送 · Shift + Enter 换行"}</span>
             </div>
             {running ? <button ref={stopButton} className="send-button stop-button" type="button" aria-label="停止生成" title="停止生成" onClick={() => { runner?.cancel(); notify(); }}>
               <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="5" y="5" width="10" height="10" rx="2" fill="currentColor" /></svg>
@@ -793,7 +791,7 @@ function App() {
             <div className="settings-overview"><span className="overview-icon" aria-hidden="true">✳</span><div><small>新对话默认连接</small><strong>{defaultConnectionName}</strong><span>{connectionId === "siwc" ? model || "登录后选择模型" : defaultConnection?.modelId || "添加或恢复连接"}</span></div><button className="text-button" onClick={() => openConnection(connectionId)}>管理</button></div>
             <nav className="settings-categories" aria-label="设置分类">
               <button className="settings-category" onClick={() => openSettings("connections")}><span className="category-icon" aria-hidden="true">◇</span><span><strong>连接与模型</strong><small>订阅登录、自定义 API 与默认模型</small></span><span aria-hidden="true">›</span></button>
-              <button className="settings-category" onClick={() => openSettings("tools")}><span className="category-icon" aria-hidden="true">⌕</span><span><strong>搜索与工具</strong><small>{searchConfigured ? "搜索已配置 · 发送前检查权限" : "Think 搜索尚未配置完成"}</small></span><span aria-hidden="true">›</span></button>
+              <button className="settings-category" onClick={() => openSettings("tools")}><span className="category-icon" aria-hidden="true">⌕</span><span><strong>搜索与工具</strong><small>{thinkSearchHint}</small></span><span aria-hidden="true">›</span></button>
               <button className="settings-category" onClick={() => openSettings("permissions")}><span className="category-icon" aria-hidden="true">▧</span><span><strong>网页权限</strong><small>{sites.length ? `已记住 ${sites.length} 个站点` : "按需授权，管理已记住的站点"}</small></span><span aria-hidden="true">›</span></button>
               <button className="settings-category" onClick={() => openSettings("help")}><span className="category-icon" aria-hidden="true">?</span><span><strong>帮助与高级</strong><small>使用说明、快捷键与故障排查</small></span><span aria-hidden="true">›</span></button>
             </nav>
@@ -842,7 +840,7 @@ function App() {
               </> }} />
           </div>
           <div hidden={settingsPage !== "tools"}>
-            <SearchSettings busy={pending || running || !active || !ready} onNotice={setNotice} externalEnabled={externalEnabled} toolsAvailable={usesSubscription || !!apiConnection?.toolsEnabled}
+            <SearchSettings busy={pending || running || !active || !ready} onNotice={setNotice} externalEnabled={externalEnabled} subscription={usesSubscription} toolsAvailable={!!apiConnection?.toolsEnabled}
               onExternalChange={async enabled => { await chrome.storage.local.set({ externalReadingEnabled: enabled }); setExternalEnabled(enabled); notify(); }} />
             {!(usesSubscription || apiConnection?.toolsEnabled) && <button className="text-button" onClick={() => openConnection()}>查看当前连接的工具能力 →</button>}
           </div>
@@ -869,7 +867,7 @@ function App() {
           </div>
           <div hidden={settingsPage !== "help"}>
             <section className="settings-card help-card"><h2>围绕网页提问</h2><p>发送问题时自动结合当前网页。选中文字或代码，可以把它作为提问重点。</p><div className="shortcut-row"><span>引用选中内容</span><kbd>Alt / ⌥ + Shift + Q</kbd></div><p className="hint">也可以使用右键“引用到 Page2Models”。添加引用后，补充问题并手动发送。快捷键可在浏览器扩展快捷键设置中调整。</p><div className="shortcut-row"><span>发送问题</span><kbd>Enter</kbd></div><div className="shortcut-row"><span>输入换行</span><kbd>Shift + Enter</kbd></div></section>
-            <section className="settings-card help-card"><h2>Fast 与 Think</h2><p><strong>Fast</strong> 结合当前页、引用和已保存的历史直接回答。</p><p><strong>Think</strong> 按需搜索和读取公开资料，需要单独配置搜索服务与权限。</p><button className="text-button" onClick={() => openSettings("tools")}>配置搜索与工具 →</button></section>
+            <section className="settings-card help-card"><h2>Fast 与 Think</h2><p><strong>Fast</strong> 结合当前页、引用和已保存的历史直接回答。</p><p><strong>Think</strong> 可以读取本会话的材料。订阅连接使用 OpenAI 托管搜索，自定义 API 连接需要 Brave Key 和公开资料读取权限。</p><button className="text-button" onClick={() => openSettings("tools")}>查看搜索与工具 →</button></section>
           <details className="settings-card advanced-settings">
             <summary>高级诊断</summary>
             <div className="advanced-content">

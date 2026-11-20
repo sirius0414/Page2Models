@@ -1,3 +1,16 @@
+# ChatGPT 订阅 Think 托管搜索（2026-11-19）
+
+在 macOS 的 Google Chrome 中加载并重新加载当前工作区的 `extension/dist`，用真实 ChatGPT 订阅授权和模型 `gpt-6.2-sol` 验证。Brave Search API Key 留空。发送时 Chrome 仅提示授予 `example.com` 单站权限。
+
+- 测试问题要求读取本会话保存的 Example Domain 页面，摘录一句原文，再检索 IANA 对示例域名注册、转让及生产环境 HTTP 服务的说明。
+- 首次请求停在 `invalid_tool_call`。定位轮确认 OpenAI 已在 `response.output_item.done` 返回完整的 `page2models.read_material` 调用，随后 `response.completed.output` 为 `[]`。修复后，订阅流可从已完成的输出项继续回填，只有开始事件的函数仍不会执行。
+- 最后一轮真实请求完成，工具活动记录了本地材料读取、OpenAI 网页搜索和打开搜索结果。回答分别给出 S1 的原文和 IANA 的说明。在回答中点击标为「网页引用：Example Domains」的结构化引用，Chrome 加载了目标页。[IANA Example Domains](https://www.iana.org/help/example-domains)
+- 移除临时协议诊断并重建正式扩展后，关闭并重开侧栏，切到空白对话，再从「历史对话」重新进入本会话。三条工具活动和引用均可见。再次点击同一条引用，Chrome 重新打开了 IANA 页面。
+
+`npm run validate` 通过类型检查、267 项扩展测试、7 项 PoC 测试和生产构建。自定义 API、Fast 和错误分支由模拟响应回归覆盖。本次真实账号验证覆盖上述订阅模型和工作区。
+
+---
+
 # 凭据会话保留与记住设备（2026-11-17）
 
 本次默认把登录、API 与搜索凭据保存在可信扩展上下文的 `chrome.storage.session`；关闭侧栏只销毁页面副本。连接设置提供「记住这台设备」，将现有及后续凭据迁移到 `chrome.storage.local`；取消勾选会移除磁盘秘密值、保留当前会话。订阅退出等待正在进行的轮换，清除保存状态并尝试撤销最新令牌；API 与搜索密钥可单独删除。

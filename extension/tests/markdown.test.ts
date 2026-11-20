@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MarkdownAnswer, CopyButton, safeMarkdownUrl } from "../src/ui/markdown";
+import type { ProviderTranscript } from "../src/providers/adapter";
 
 // Exercise the production Markdown component without mounting a browser or loading remote assets.
 const render = (text: string) => renderToStaticMarkup(React.createElement(MarkdownAnswer, { text }));
@@ -17,6 +18,18 @@ test("source-shaped links require the actual turn-scoped label and URL, ordinary
   assert.match(html, /href="https:\/\/docs.example.com\/read"/);
   assert.match(html, /href="https:\/\/docs.example.com\/"/);
   assert.equal((html.match(/来源未核对/g) ?? []).length, 4);
+});
+
+test("a provider-annotated Markdown link remains a single clickable citation", () => {
+  const url = "https://docs.example.org/read", linked = `[E1](${url})`, text = linked + " 与 [E2](https://unverified.org)";
+  const transcript: ProviderTranscript = { protocol: "siwc", pendingCalls: [], items: [{
+    type: "message", role: "assistant", content: [{ type: "output_text", text,
+      annotations: [{ type: "url_citation", title: "官方说明", url, start_index: 0, end_index: linked.length }] }],
+  }] };
+  const html = renderToStaticMarkup(React.createElement(MarkdownAnswer, { text, transcript, sourceReferences: [] }));
+  assert.match(html, /href="https:\/\/docs.example.org\/read"[^>]*class="web-citation"[^>]*>E1<\/a>/);
+  assert.equal((html.match(/<a /g) ?? []).length, 1);
+  assert.doesNotMatch(html, /href="https:\/\/unverified.org/);
 });
 
 test("Markdown renders headings, emphasis, lists, links and GFM tables", () => {

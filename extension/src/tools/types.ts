@@ -44,6 +44,13 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
   } },
 ];
 
+/** The frozen session binding selects the search transport for every Think continuation. */
+export function thinkTools(connectionRevisionId: string): { tools: ToolDefinition[]; hostedWebSearch?: true } {
+  return connectionRevisionId.startsWith("siwc:")
+    ? { tools: TOOL_DEFINITIONS.filter(tool => tool.name === "read_material"), hostedWebSearch: true }
+    : { tools: TOOL_DEFINITIONS };
+}
+
 const str = (value: unknown, max: number, empty = false): value is string => typeof value === "string" && (empty || value.length > 0) && value.length <= max;
 const natural = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 0;
 /** Project a closed schema: transport/config/credential fields cannot enter history. */

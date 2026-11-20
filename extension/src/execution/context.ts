@@ -4,7 +4,7 @@ import { ExecutionError, sameBinding, turnMode, type SessionBinding, type TurnMo
 import type { TurnRepository } from "./repository";
 import { sameDocument, snapshotDocumentIdentity, snapshotMaterials, type DocumentIdentity, type MaterialSnapshot } from "../materials/types";
 import type { ContextManifestEntry } from "./agent-state";
-import { TOOL_DEFINITIONS, type ExternalSource } from "../tools/types";
+import { thinkTools, type ExternalSource } from "../tools/types";
 
 /** Wrap source text with explicit attribution, reading scope, and the selected mode. */
 function withMaterials(prompt: string, materials: MaterialSnapshot[], pageIdentity?: DocumentIdentity,
@@ -89,6 +89,6 @@ export async function prepareContext(repository: TurnRepository, input: {
   manifest.push(...materialManifest(materials, "__current__"));
   // Fail visibly rather than silently dropping sources or older conversation turns.
   if (messages.reduce((total, item) => total + item.content.length, 0) +
-      (frozen.mode === "think" ? JSON.stringify(TOOL_DEFINITIONS).length : 0) > 100_000) throw new ExecutionError("input_budget_exceeded");
+      (frozen.mode === "think" ? JSON.stringify(thinkTools(binding.connectionRevisionId)).length : 0) > 100_000) throw new ExecutionError("input_budget_exceeded");
   return { binding, messages, materials, manifest };
 }

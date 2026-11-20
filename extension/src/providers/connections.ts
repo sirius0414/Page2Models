@@ -7,6 +7,8 @@ import { credentialVault, type CredentialVault } from "../auth/credential-vault"
 export type ApiProtocol = "responses" | "chat-completions";
 /** SIWC uses the subscription transport; the other protocols use a configured API endpoint. */
 export type ProviderProtocol = "siwc" | ApiProtocol;
+/** Reserved Brave credential for custom API connections using Think. */
+export const SEARCH_CREDENTIAL_ID = "brave-search";
 /** Immutable connection settings captured by sessions; deletion is represented by a tombstone. */
 export interface ConnectionRevision {
   id: string;

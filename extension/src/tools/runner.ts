@@ -17,8 +17,9 @@ export const TOOL_BUDGETS = { calls: 12, searches: 3, reads: 5, textBytes: 12_00
 
 /** Inject permission checks and transport; caller overrides can only tighten hard budgets. */
 export interface ToolRunnerOptions {
-  turnId: string; searchKey: string; materials: MaterialSnapshot[];
-  hasPermission: (url: string) => Promise<boolean>;
+  turnId: string; materials: MaterialSnapshot[];
+  searchKey?: string;
+  hasPermission?: (url: string) => Promise<boolean>;
   fetch?: typeof fetch; clock?: () => number; maxTextBytes?: number;
   budgets?: Partial<typeof TOOL_BUDGETS extends infer T ? { [K in keyof T]: number } : never>;
 }
@@ -124,6 +125,7 @@ export class ToolRunner {
   /** Let cancellation interrupt even a permission check that never resolves. */
   private async permitted(url: string, signal: AbortSignal): Promise<void> {
     checkAbort(signal);
+    if (!this.options.hasPermission) throw new ToolError("external_permission_required");
     let cancel: (() => void) | undefined;
     const aborted = new Promise<never>((_, reject) => {
       cancel = () => reject(new ToolError("tool_cancelled"));
@@ -200,7 +202,7 @@ export class ToolRunner {
 
   /** Register screened search results as summaries; a body read is a separate tool action. */
   private async search(args: Record<string, unknown>, signal: AbortSignal): Promise<ToolResult> {
-    if (!this.options.searchKey.trim()) throw new ToolError("search_configuration_missing");
+    if (!this.options.searchKey?.trim()) throw new ToolError("search_configuration_missing");
     const query = publicSearchQuery(args.query, this.materials.map(material => material.text));
     const product = this.meta(args.product), requested = this.meta(args.version);
     const domains = args.domains ?? [];

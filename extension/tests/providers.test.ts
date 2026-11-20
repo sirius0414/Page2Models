@@ -7,6 +7,7 @@ import { ConnectionStore, createConnectionRevision, connectionEndpoint, Extensio
 import { consumeResponseStream } from "../src/auth/protocol";
 
 const tools: ToolDefinition[] = ["web_search", "read_source"].map(name => ({ name, description: name, parameters: { type: "object", properties: {}, additionalProperties: false } }));
+const materialTool: ToolDefinition = { name: "read_material", description: "Read saved material.", parameters: { type: "object", properties: {}, additionalProperties: false } };
 const controller = () => new AbortController();
 /** Encode provider events as a deliberately fragmented stream; Chat Completions can add DONE. */
 function sse(events: unknown[], done = false): Response {
@@ -47,13 +48,13 @@ function answer(protocol: ProviderProtocol, text = "正文核对完成。"): Res
   ], true) : sse([{ type: "response.output_text.delta", delta: text }, { type: "response.completed", response: { status: "completed", output: [{ type: "message", role: "assistant", phase: "final_answer", content: [{ type: "output_text", text, annotations: [] }] }] } }]);
 }
 
-for (const protocol of ["siwc", "responses", "chat-completions"] as const) {
+for (const protocol of ["responses", "chat-completions"] as const) {
   // Exercise full continuation requests so wire-format differences are checked beyond parser unit cases.
   test(`${protocol}: real adapter completes search → read → answer with paired outputs and unchanged model`, async () => {
     const requests: { url: string; body: any; init: RequestInit }[] = [];
     const responses = [
-      protocol === "chat-completions" ? chatTool("search-1", "web_search", '{"query":"React docs"}') : responseTool("search-1", "web_search", '{"query":"React docs"}', protocol === "siwc" ? "page2models" : undefined),
-      protocol === "chat-completions" ? chatTool("read-1", "read_source", '{"sourceId":"S1"}') : responseTool("read-1", "read_source", '{"sourceId":"S1"}', protocol === "siwc" ? "page2models" : undefined),
+      protocol === "chat-completions" ? chatTool("search-1", "web_search", '{"query":"React docs"}') : responseTool("search-1", "web_search", '{"query":"React docs"}'),
+      protocol === "chat-completions" ? chatTool("read-1", "read_source", '{"sourceId":"S1"}') : responseTool("read-1", "read_source", '{"sourceId":"S1"}'),
       answer(protocol), answer(protocol, "Fast 回答"),
     ];
     const adapter = createProviderAdapter({ protocol, baseUrl: "https://model.example/v1/", getCredential: () => "test-key",
@@ -83,15 +84,17 @@ for (const protocol of ["siwc", "responses", "chat-completions"] as const) {
       assert.equal(finalBody.store, false);
       assert.equal(finalBody.previous_response_id, undefined);
       assert.deepEqual(finalBody.include, ["reasoning.encrypted_content"]);
-      if (protocol === "siwc") assert.equal(finalBody.tools[0].type, "namespace");
+      assert.deepEqual(finalBody.tools.map((tool: any) => tool.name), ["web_search", "read_source"]);
     }
     await adapter.request({ model: "bound-model", messages, signal, onDelta: () => {} });
     assert.equal(requests[3]!.body.tools, undefined);
     assert.ok(!JSON.stringify(requests[3]!.body).includes("function_call_output"));
     assert.ok(requests.every(request => request.body.model === "bound-model" && request.init.credentials === "omit" && request.init.redirect === "error"));
-    assert.equal(requests[0]!.url, protocol === "siwc" ? "https://api.openai.com/v1/responses" : `https://model.example/v1/${protocol === "responses" ? "responses" : "chat/completions"}`);
+    assert.equal(requests[0]!.url, `https://model.example/v1/${protocol === "responses" ? "responses" : "chat/completions"}`);
   });
+}
 
+for (const protocol of ["siwc", "responses", "chat-completions"] as const) {
   test(`${protocol}: Fast rejects tool calls without running tools`, async () => {
     const adapter = createProviderAdapter({ protocol, baseUrl: "https://model.example/v1", getCredential: () => "key",
       fetch: async () => protocol === "chat-completions" ? chatTool("1", "web_search") : responseTool("1", "web_search") });
@@ -112,8 +115,8 @@ test("tool results require complete unique call pairing; caller fields cannot en
 
 test("responses refuses broken JSON arguments and unsupported namespaces", async () => {
   for (const [args, namespace, code] of [["{", undefined, "invalid_tool_arguments"], ["{}", "hostile", "unsupported_tool_call"]]) {
-    const adapter = createProviderAdapter({ protocol: "siwc", getCredential: () => "key", fetch: async () => responseTool("1", "web_search", args, namespace) });
-    await assert.rejects(adapter.request({ model: "same", messages: [], tools, signal: controller().signal, onDelta: () => {} }), { code });
+    const adapter = createProviderAdapter({ protocol: "siwc", getCredential: () => "key", fetch: async () => responseTool("1", "read_material", args, namespace) });
+    await assert.rejects(adapter.request({ model: "same", messages: [], hostedWebSearch: true, tools: [materialTool], signal: controller().signal, onDelta: () => {} }), { code });
   }
 });
 
@@ -137,13 +140,12 @@ test("transcript rejects orphaned results and incomplete pending-call metadata",
 for (const protocol of ["siwc", "responses", "chat-completions"] as const) {
   // A repeated call may reuse evidence, but the next request should contain only one matching pair.
   test(`${protocol}: replayed call ID uses one continuation pair and rejects empty final output`, async () => {
+    const replay = () => protocol === "chat-completions" ? chatTool("replay", "read_material") : responseTool("replay", "read_material");
     const responses = [
-      protocol === "chat-completions" ? chatTool("replay", "web_search") : responseTool("replay", "web_search"),
-      protocol === "chat-completions" ? chatTool("replay", "web_search") : responseTool("replay", "web_search"),
-      answer(protocol, ""),
+      replay(), replay(), answer(protocol, ""),
     ];
     const adapter = createProviderAdapter({ protocol, baseUrl: "https://model.example/v1", getCredential: () => "key", fetch: async () => responses.shift()! });
-    const request = { model: "same", messages: [], tools, signal: controller().signal, onDelta: () => {} };
+    const request = { model: "same", messages: [], tools: [materialTool], hostedWebSearch: protocol === "siwc", signal: controller().signal, onDelta: () => {} };
     const first = await adapter.request(request);
     const transcript = adapter.appendToolResults(first.transcript, [{ callId: "replay", output: "saved result" }]);
     const second = await adapter.request({ ...request, transcript });
@@ -164,9 +166,205 @@ test("chat requires finish reason and DONE; length/incomplete cannot become succ
 test("SIWC request allowlist maps system to developer and never adds unsupported tuning", async () => {
   let body: any;
   const adapter = createProviderAdapter({ protocol: "siwc", getCredential: () => "key", fetch: async (_url, init) => { body = JSON.parse(String(init?.body)); return answer("siwc"); } });
-  await adapter.request({ model: "bound", messages: [{ role: "system", content: "Readonly" }], tools, signal: controller().signal, onDelta: () => {} });
+  await adapter.request({ model: "bound", messages: [{ role: "system", content: "Readonly" }], hostedWebSearch: true, tools: [materialTool], signal: controller().signal, onDelta: () => {} });
   assert.deepEqual(Object.keys(body).sort(), ["include", "input", "model", "store", "stream", "tools"]);
   assert.equal(body.input[0].role, "developer");
+});
+
+test("SIWC replays hosted actions, annotated output, reasoning and only the local result on continuation", async () => {
+  const search = { type: "web_search_call", id: "ws_search", status: "completed",
+    action: { type: "search", queries: ["public topic"], sources: [{ type: "url", url: "https://example.org/paper" }] } };
+  const opened = { type: "web_search_call", id: "ws_open", status: "completed", action: { type: "open_page", url: "https://example.org/paper" } };
+  const find = { type: "web_search_call", id: "ws_find", status: "completed", action: { type: "find_in_page", url: "https://example.org/paper", pattern: "2025" } };
+  const citation = { type: "url_citation", title: "公开来源", url: "https://example.org/paper", start_index: 0, end_index: 2 };
+  const message = { type: "message", id: "msg_1", role: "assistant", phase: "commentary", content: [{ type: "output_text", text: "来源。", annotations: [] }] };
+  const reasoning = { type: "reasoning", id: "rs_1", summary: [], encrypted_content: "encrypted" };
+  const material = { type: "function_call", id: "fc_1", call_id: "c1", namespace: "page2models", name: "read_material", arguments: '{"label":"S1"}' };
+  const first = sse([
+    { type: "response.output_item.added", output_index: 1, item: { type: "web_search_call", id: search.id, status: "in_progress" } },
+    { type: "response.web_search_call.searching", item_id: search.id, output_index: 1 },
+    { type: "response.web_search_call.completed", item_id: search.id, output_index: 1 },
+    { type: "response.output_item.done", output_index: 1, item: search },
+    { type: "response.output_text.annotation.added", output_index: 4, content_index: 0, annotation_index: 0, item_id: message.id, annotation: citation },
+    { type: "response.completed", response: { output: [reasoning, search, opened, find, message, material] } },
+  ]);
+  const finalCitation = { ...citation, title: "第二个来源", start_index: 0, end_index: 1 };
+  const finalMessage = { ...message, id: "msg_2", phase: "final_answer", content: [{ type: "output_text", text: "完成。", annotations: [finalCitation] }] };
+  const final = sse([
+    { type: "response.output_text.delta", delta: "完" },
+    { type: "response.output_text.annotation.added", output_index: 0, content_index: 0, annotation_index: 0, item_id: "msg_2", annotation: finalCitation },
+    { type: "response.output_item.done", output_index: 0, item: finalMessage },
+    { type: "response.completed", response: { status: "completed" } },
+  ]);
+  const bodies: any[] = [], fixtures = [first, final, answer("siwc")];
+  const adapter = createProviderAdapter({ protocol: "siwc", getCredential: () => "subscription-fixture",
+    fetch: async (url, init) => {
+      assert.equal(String(url), "https://api.openai.com/v1/responses");
+      bodies.push(JSON.parse(String(init?.body))); return fixtures.shift()!;
+    } });
+  let output = "";
+  const base = { model: "selected", messages: [{ role: "user" as const, content: "询问" }], signal: controller().signal, onDelta: (s: string) => { output += s; } };
+  const request = { ...base, hostedWebSearch: true, tools: [materialTool] };
+  const turn = await adapter.request(request);
+  assert.deepEqual(turn.calls, [{ id: "c1", name: "read_material", arguments: material.arguments }]);
+  const paired = adapter.appendToolResults(turn.transcript, [{ callId: "c1", output: "本地材料" }]);
+  const result = await adapter.request({ ...request, transcript: JSON.parse(JSON.stringify(paired)) });
+  assert.deepEqual(result.calls, []);
+  assert.equal(output, "来源。完成。");
+  const expectedMessage = { ...message, content: [{ ...message.content[0], annotations: [citation] }] };
+  assert.deepEqual(bodies[1].input.slice(1), [reasoning, search, opened, find, expectedMessage, material, { type: "function_call_output", call_id: "c1", output: "本地材料" }]);
+  assert.deepEqual(result.transcript.items.at(-1), finalMessage);
+  for (const body of bodies) {
+    assert.deepEqual(body.tools.map((tool: any) => tool.type), ["web_search", "namespace"]);
+    assert.deepEqual(body.tools[0], { type: "web_search" });
+    assert.equal(body.tools[1].name, "page2models");
+    assert.deepEqual(body.tools[1].tools.map((fn: any) => fn.name), ["read_material"]);
+    assert.deepEqual(body.include, ["reasoning.encrypted_content"]);
+    assert.equal(body.store, false);
+    assert.equal(body.stream, true);
+    assert.equal(body.previous_response_id, undefined);
+  }
+  await adapter.request(base);
+  assert.equal(bodies[2].tools, undefined);
+  assert.equal(bodies[2].include, undefined);
+});
+
+test("only SIWC can advertise hosted search and only advertised local functions can execute", async () => {
+  const search = { type: "web_search_call", id: "ws", status: "completed" };
+  const base = { model: "m", messages: [], signal: controller().signal, onDelta: () => {} };
+  const siwc = createProviderAdapter({ protocol: "siwc", getCredential: () => "key", fetch: async () => responseTool("1", "web_search", "{}", "page2models") });
+  await assert.rejects(siwc.request({ ...base, hostedWebSearch: true, tools }), { code: "invalid_provider_request" });
+  await assert.rejects(siwc.request({ ...base, hostedWebSearch: true, tools: [materialTool] }), { code: "unsupported_tool_call" });
+  const responses = createProviderAdapter({ protocol: "responses", baseUrl: "https://model.example/v1", getCredential: () => "key",
+    fetch: async () => sse([{ type: "response.completed", response: { output: [search] } }]) });
+  await assert.rejects(responses.request({ ...base, hostedWebSearch: true }), { code: "invalid_provider_request" });
+  await assert.rejects(responses.request({ ...base, tools }), { code: "unsupported_provider_output" });
+  await assert.rejects(responses.request(base), { code: "fast_tool_call_received" });
+});
+
+test("subscription streams pair unindexed items by identity and execute only completed local calls", async () => {
+  const material = { type: "function_call", call_id: "material-1", name: "read_material", namespace: "page2models", arguments: '{"label":"S1"}' };
+  const search = { type: "web_search_call", id: "ws_1", status: "completed", action: { type: "search" } };
+  const added = { type: "response.output_item.added", item: { ...material, status: "in_progress", arguments: "" } };
+  const done = { type: "response.output_item.done", item: { ...material, id: "fc_1" } };
+  const deltas = [
+    { type: "response.function_call_arguments.delta", item_id: "fc_1", delta: '{"label":' },
+    { type: "response.function_call_arguments.done", arguments: material.arguments },
+  ];
+  const request = { model: "m", messages: [], hostedWebSearch: true, tools: [materialTool], signal: controller().signal, onDelta: () => {} };
+  for (const output of [undefined, null, [], [material, search]]) {
+    const adapter = createProviderAdapter({ protocol: "siwc", getCredential: () => "key", fetch: async () => sse([
+      added, { type: "response.output_item.added", item: { ...search, status: "in_progress" } },
+      ...deltas, { type: "response.output_item.done", item: search }, done,
+      { type: "response.completed", response: { status: "completed", output } },
+    ]) });
+    const result = await adapter.request(request);
+    assert.deepEqual(result.calls, [{ name: "read_material", id: material.call_id, arguments: material.arguments }]);
+    assert.deepEqual(result.transcript.items.map(item => item.type), ["function_call", "web_search_call"]);
+    assert.equal(adapter.appendToolResults(result.transcript, [{ callId: material.call_id, output: "材料" }]).items.length, 3);
+  }
+  for (const events of [
+    [added, ...deltas],
+    [added, { ...done, item: { ...done.item, status: "incomplete" } }],
+    [done, { type: "response.output_item.done", item: { ...done.item, id: "different-id" } }],
+  ]) {
+    const adapter = createProviderAdapter({ protocol: "siwc", getCredential: () => "key", fetch: async () => sse([
+      ...events, { type: "response.completed", response: { output: [] } },
+    ]) });
+    await assert.rejects(adapter.request(request), { code: "invalid_tool_call" });
+  }
+  const custom = createProviderAdapter({ protocol: "responses", baseUrl: "https://example.org/v1", getCredential: () => "key",
+    fetch: async () => sse([done, { type: "response.completed", response: { output: [done.item] } }]) });
+  await assert.rejects(custom.request({ ...request, hostedWebSearch: false }), { code: "invalid_tool_call" });
+});
+
+test("SIWC keeps the indexed completed read_material call when the terminal response has an empty output array", async () => {
+  // Reproduce the observed subscription stream shape using synthetic IDs and material arguments.
+  const item = { type: "function_call", id: "fc_fixture", call_id: "call_fixture", namespace: "page2models", name: "read_material" };
+  const args = '{"materialVersionId":"fixture","start":0,"length":100}';
+  const index = { output_index: 0, item_id: item.id };
+  const adapter = createProviderAdapter({ protocol: "siwc", getCredential: () => "key", fetch: async () => sse([
+    { type: "response.output_item.added", output_index: 0, item: { ...item, arguments: "", status: "in_progress" } },
+    { type: "response.function_call_arguments.delta", ...index, delta: args },
+    { type: "response.function_call_arguments.done", ...index, arguments: args },
+    { type: "response.output_item.done", output_index: 0, item: { ...item, arguments: args, status: "completed" } },
+    { type: "response.completed", response: { status: "completed", output: [] } },
+  ]) });
+  const result = await adapter.request({ model: "fixture", messages: [], hostedWebSearch: true, tools: [materialTool],
+    signal: controller().signal, onDelta: () => {} });
+  assert.deepEqual(result.calls, [{ id: item.call_id, name: "read_material", arguments: args }]);
+  const transcript = adapter.appendToolResults(result.transcript, [{ callId: item.call_id, output: "saved material" }]);
+  assert.deepEqual(transcript.items, [{ ...item, arguments: args }, { type: "function_call_output", call_id: item.call_id, output: "saved material" }]);
+});
+
+test("SIWC replays sparse hosted web actions and reasoning with their opaque continuation data", async () => {
+  const reasoning = { type: "reasoning", summary: [], encrypted_content: "opaque-reasoning" };
+  const search = { type: "web_search_call", action: { type: "find_in_page" }, encrypted_content: "opaque-web" };
+  const material = { type: "function_call", name: "read_material", namespace: "page2models", call_id: "c1", arguments: "{}" };
+  const bodies: any[] = [];
+  const adapter = createProviderAdapter({ protocol: "siwc", getCredential: () => "key", fetch: async (_url, init) => {
+    bodies.push(JSON.parse(String(init?.body)));
+    return bodies.length === 1 ? sse([
+      ...[reasoning, search, material].map((item, output_index) => ({ type: "response.output_item.done", output_index, item })),
+      { type: "response.completed", response: { status: "completed", output: [] } },
+    ]) : answer("siwc");
+  } });
+  const request = { model: "m", messages: [], hostedWebSearch: true, tools: [materialTool], signal: controller().signal, onDelta: () => {} };
+  const result = await adapter.request(request);
+  const transcript = adapter.appendToolResults(result.transcript, [{ callId: material.call_id, output: "material" }]);
+  await adapter.request({ ...request, transcript });
+  assert.deepEqual(bodies[1].input, [reasoning, search, material, { type: "function_call_output", call_id: material.call_id, output: "material" }]);
+});
+
+test("hosted search restores streamed URL annotations when response.completed omits output", async () => {
+  const search = { type: "web_search_call", id: "ws", status: "completed", action: { type: "search" } };
+  const message = { type: "message", id: "msg", role: "assistant", content: [{ type: "output_text", text: "网页", annotations: [] }] };
+  const position = { output_index: 1, content_index: 0, item_id: message.id };
+  const citation = { type: "url_citation", title: "依据", url: "https://example.org/page#section", start_index: 0, end_index: 2 };
+  for (const includeDone of [true, false]) {
+    const events = [
+      { type: "response.output_item.done", output_index: 0, item: search },
+      { type: "response.output_text.delta", ...position, delta: "网页" },
+      { type: "response.output_text.annotation.added", ...position, annotation_index: 0, annotation: citation },
+      { type: "response.output_text.annotation.added", ...position, annotation_index: 1, annotation: { ...citation, url: "javascript:bad()" } },
+      ...(includeDone ? [{ type: "response.output_item.done", output_index: 1, item: message }] : []),
+      { type: "response.completed", response: { status: "completed" } },
+    ];
+    const adapter = createProviderAdapter({ protocol: "siwc", getCredential: () => "key", fetch: async () => sse(events) });
+    let text = "";
+    const { transcript, calls } = await adapter.request({ model: "m", messages: [], hostedWebSearch: true, tools: [materialTool],
+      signal: controller().signal, onDelta: delta => { text += delta; } });
+    assert.equal(text, "网页");
+    assert.deepEqual(calls, []);
+    assert.deepEqual(transcript.items, [search, { ...message, content: [{ ...message.content[0], annotations: [citation] }] }]);
+  }
+});
+
+test("hosted search classifies explicit HTTP/SSE capability rejections while preserving unrelated errors", async () => {
+  const error = { code: "invalid_request_error", message: "Web search is disabled by workspace policy." };
+  const splitError = JSON.stringify({ error });
+  const http = new Response(new ReadableStream({ start(stream) {
+    for (const value of [splitError.slice(0, 15), splitError.slice(15)]) stream.enqueue(new TextEncoder().encode(value));
+    stream.close();
+  } }), { status: 403 });
+  const cases: [Response, string][] = [
+    [http, "hosted_web_search_unavailable"],
+    [sse([{ type: "response.failed", response: { error: { code: "subscription_sharing_unsupported_capability", param: "tools[0].type" } } }]), "hosted_web_search_unavailable"],
+    [sse([{ type: "error", code: "unsupported_value", message: "This model does not support web_search." }]), "hosted_web_search_unavailable"],
+    [sse([{ type: "response.failed", response: { error: { code: "server_error", message: "Web search is temporarily unavailable." } } }]), "response_failed"],
+    [Response.json({ error: { message: "Web search is not available in this workspace." } }, { status: 403 }), "hosted_web_search_unavailable"],
+    [Response.json({ error: { code: "subscription_sharing_unsupported_capability", param: "tools[1].type" } }, { status: 400 }), "subscription_sharing_unsupported_capability"],
+    [Response.json({ error }, { status: 401 }), "responses_http_401"],
+    [Response.json({ error: { code: "token_expired", message: error.message } }, { status: 403 }), "token_expired"],
+    [Response.json({ error: { code: "invalid_request_error", message: "Unknown argument 'x' for web_search." } }, { status: 400 }), "responses_http_400"],
+  ];
+  const request = { model: "m", messages: [], hostedWebSearch: true, tools: [materialTool], signal: controller().signal, onDelta: () => {} };
+  for (const [response, code] of cases) {
+    const adapter = createProviderAdapter({ protocol: "siwc", getCredential: () => "key", fetch: async () => response });
+    await assert.rejects(adapter.request(request), { code });
+  }
+  const offline = createProviderAdapter({ protocol: "siwc", getCredential: () => "key", fetch: async () => { throw new TypeError("Offline"); } });
+  await assert.rejects(offline.request(request), { code: "responses_network_or_timeout" });
 });
 
 test("cancel during credential acquisition prevents a network request", async () => {

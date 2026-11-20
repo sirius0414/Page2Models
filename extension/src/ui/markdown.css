@@ -13,6 +13,7 @@
 .markdown-body blockquote { padding: .1em 0 .1em 1em; border-left: 3px solid var(--border, #d8dadd); color: var(--muted, #636871); }
 .markdown-body blockquote > :last-child { margin-bottom: 0; }
 .markdown-body a { color: var(--accent, #3168b4); text-decoration-thickness: 1px; text-underline-offset: 3px; }
+.markdown-body .web-citation { margin-inline: .2em; padding: .08em .4em; border-radius: 4px; background: var(--surface-muted, #eff1f4); font-size: .85em; }
 .markdown-body hr { border: 0; border-top: 1px solid var(--border, #d8dadd); margin: 1.5em 0; }
 /* Inline code wraps when needed; fenced code preserves whitespace in its own scroll region. */
 .markdown-body code { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; font-size: .86em; }

@@ -2,6 +2,8 @@
 import React, { createContext, memo, useContext, useEffect, useId, useRef, useState } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import type { ProviderTranscript } from "../providers/adapter";
+import { placeWebCitations, webCitations } from "./web-citations";
 
 /** No relative URL should navigate the privileged extension document. */
 export function safeMarkdownUrl(value: string): string {
@@ -77,11 +79,11 @@ const components: Components = {
     if (!safe) return <span>{children}</span>;
     const label = childText(children).trim();
     // Source-shaped labels require both the recorded label and normalized URL to match.
-    if (sources && /^(?:[^\s:]+:)?[SE][1-9]\d*$/.test(label) && !sources.some(source => {
+    if (sources && props.className !== "web-citation" && /^(?:[^\s:]+:)?[SE][1-9]\d*$/.test(label) && !sources.some(source => {
       try { return source.label === label && new URL(source.url).href === new URL(safe).href; } catch { return false; }
     })) return <span title="此引用未与本轮实际使用的来源匹配">{children}（来源未核对）</span>;
     const local = safe.startsWith("#");
-    return <a href={safe} title={title} target={local ? undefined : "_blank"} rel={local ? undefined : "noopener noreferrer"}
+    return <a href={safe} title={title} className={props.className} target={local ? undefined : "_blank"} rel={local ? undefined : "noopener noreferrer"}
       id={props.id} aria-label={props["aria-label"]}
       aria-describedby={props["aria-describedby"] === "footnote-label" ? `${prefix}footnote-label` : props["aria-describedby"]}>{children}</a>;
   },
@@ -117,9 +119,13 @@ const components: Components = {
 const plugins = [remarkGfm];
 
 /** Memoize answers, disable raw HTML, and scope footnotes and source verification to each message. */
-export const MarkdownAnswer = memo(function MarkdownAnswer({ text, sourceReferences }: { text: string; sourceReferences?: SourceReference[] }) {
+export const MarkdownAnswer = memo(function MarkdownAnswer({ text, sourceReferences, transcript }: {
+  text: string; sourceReferences?: SourceReference[]; transcript?: ProviderTranscript;
+}) {
   // Unique footnote IDs prevent answers from jumping to another message's notes.
   const prefix = `answer-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}-`;
+  const citations = webCitations(transcript, text);
   return <FootnotePrefix.Provider value={prefix}><SourceReferences.Provider value={sourceReferences}><div className="markdown-body"><ReactMarkdown remarkPlugins={plugins} components={components}
+    rehypePlugins={citations.length ? [[placeWebCitations, citations]] : undefined}
     skipHtml urlTransform={safeMarkdownUrl} remarkRehypeOptions={{ clobberPrefix: prefix, footnoteLabel: "注释", footnoteBackLabel: "返回引用" }}>{text}</ReactMarkdown></div></SourceReferences.Provider></FootnotePrefix.Provider>;
 });

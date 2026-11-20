@@ -3,7 +3,7 @@ import test, { afterEach, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import React, { act } from "react";
 import { parseHTML } from "linkedom";
-import { createConnectionRevision, credentials, type ConnectionRevision } from "../src/providers/connections";
+import { createConnectionRevision, credentials, SEARCH_CREDENTIAL_ID, type ConnectionRevision } from "../src/providers/connections";
 import { settingsForError } from "../src/ui/settings-navigation";
 import { credentialVault } from "../src/auth/credential-vault";
 import { CredentialSettings } from "../src/ui/credential-settings";
@@ -19,7 +19,7 @@ Object.assign(globalThis, {
 // Advertise input-event support before importing ReactDOM so it selects the normal event path.
 document.oninput = null;
 const { createRoot } = await import("react-dom/client");
-const { ConnectionsSettings, SearchSettings, connectionStore, SEARCH_CREDENTIAL_ID } = await import("../src/ui/connections");
+const { ConnectionsSettings, SearchSettings, connectionStore } = await import("../src/ui/connections");
 
 let saved: Record<string, unknown>;
 let allowPermission: boolean;
@@ -128,6 +128,7 @@ test("repair links target the setting responsible for the failure without routin
   assert.equal(settingsForError("api_key_required"), "connections");
   assert.equal(settingsForError("model_unavailable"), "connections");
   assert.equal(settingsForError("think_tools_unavailable"), "connections");
+  assert.equal(settingsForError("hosted_web_search_unavailable"), "connections");
   assert.equal(settingsForError("think_search_unconfigured"), "tools");
   assert.equal(settingsForError("think_read_permission_required"), "tools");
   assert.equal(settingsForError("page_permission_denied"), null, "Send can request current-page access again from the composer");
@@ -256,13 +257,24 @@ test("restoring a key requires permission and preserves the original connection 
   assert.equal(container.querySelector<HTMLInputElement>("#restore-api-key")?.value, "");
 });
 
-test("search configuration is independent, requires permission and clears its key when disabled", async () => {
+test("subscription search settings explain hosted search without reporting missing Brave configuration", async () => {
+  await act(async () => root.render(React.createElement(SearchSettings, {
+    busy: false, subscription: true, externalEnabled: false, toolsAvailable: false, onNotice() {}, async onExternalChange() {},
+  })));
+  const readiness = container.querySelector(".search-readiness")?.textContent ?? "";
+  assert.match(readiness, /OpenAI/);
+  assert.match(readiness, /无需 Brave Key/);
+  assert.doesNotMatch(readiness, /待填写|未开启|未启用/);
+  assert.equal(permissionRequests.length, 0);
+});
+
+test("custom API search configuration requires permission and clears its key when disabled", async () => {
   const changes: boolean[] = [];
   // Persist enabled state through the public callback, independently of model connection settings.
   function SearchPanel() {
     const [enabled, setEnabled] = React.useState(false);
     return React.createElement(SearchSettings, {
-      busy: false, externalEnabled: enabled, toolsAvailable: false, onNotice() {},
+      busy: false, subscription: false, externalEnabled: enabled, toolsAvailable: false, onNotice() {},
       async onExternalChange(value) { changes.push(value); setEnabled(value); },
     });
   }

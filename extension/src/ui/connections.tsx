@@ -1,15 +1,12 @@
 /** Connection and search settings separate durable configuration from privately stored credentials. */
 import React, { useEffect, useRef, useState } from "react";
-import { ConnectionStore, ExtensionCredentialStore, createConnectionRevision, connectionEndpoint, credentials, normalizeBaseUrl, type ConnectionRevision } from "../providers/connections";
+import { ConnectionStore, ExtensionCredentialStore, createConnectionRevision, connectionEndpoint, credentials, normalizeBaseUrl, SEARCH_CREDENTIAL_ID, type ConnectionRevision } from "../providers/connections";
 
 // Preview rendering reads an empty catalog without Chrome; writes require the extension environment.
 export const connectionStore = new ConnectionStore({ storage: {
   get: key => typeof chrome === "undefined" ? Promise.resolve({}) : chrome.storage.local.get(key),
   set: values => chrome.storage.local.set(values),
 } });
-/** Reserved credential slot for search, independent of model connection revisions. */
-export const SEARCH_CREDENTIAL_ID = "brave-search";
-
 // Internal navigation preserves forms while the execution page stays mounted.
 type ConnectionScreen = { type: "list" } | { type: "add" } | { type: "form" } | { type: "detail"; id: string };
 type FormErrors = Partial<Record<"label" | "baseUrl" | "modelId" | "key", string>>;
@@ -228,10 +225,10 @@ export function ConnectionsSettings({ connections, selected, busy, onSelect, onS
   </section>;
 }
 
-/** Configure the separate search key and public-HTTPS access required by Think tools. */
-export function SearchSettings({ busy, onNotice, externalEnabled, onExternalChange, toolsAvailable }: {
+/** Show the active Think search path and manage the Brave configuration for custom API connections. */
+export function SearchSettings({ busy, onNotice, externalEnabled, onExternalChange, subscription, toolsAvailable }: {
   busy: boolean; onNotice: (text: string) => void; externalEnabled: boolean;
-  onExternalChange: (enabled: boolean) => Promise<void>; toolsAvailable?: boolean;
+  onExternalChange: (enabled: boolean) => Promise<void>; subscription: boolean; toolsAvailable: boolean;
 }) {
   const [searchKey, setSearchKey] = useState("");
   const [saving, setSaving] = useState(false);
@@ -250,29 +247,31 @@ export function SearchSettings({ busy, onNotice, externalEnabled, onExternalChan
     const permission = requestOrigins(["https://*/*"]);
     setSaving(true);
     void permission.then(async granted => {
-      if (!granted) { setError("未授予外部资料访问权限，Think 仍不可用。"); return; }
+      if (!granted) { setError("请授予 HTTPS 访问权限，以便自定义 API 连接搜索和读取公开资料。"); return; }
       if (searchKey.trim()) await credentials.save(SEARCH_CREDENTIAL_ID, searchKey.trim());
       await onExternalChange(true);
-      setSearchKey(""); onNotice("已配置搜索与公开资料读取，每次使用时会重新检查浏览器权限。");
+      setSearchKey(""); onNotice("已为自定义 API 连接配置 Brave 搜索与公开资料读取。");
     }).catch(() => setError("外部读取配置失败，请检查浏览器权限与存储。"))
       .finally(() => setSaving(false));
   }
   /** Disable external tools and erase the search key after the preference write succeeds. */
   async function disableSearch() {
     setSaving(true); setError("");
-    try { await onExternalChange(false); await credentials.remove(SEARCH_CREDENTIAL_ID); setSearchKey(""); onNotice("已停用外部工具并清除保存的搜索密钥。"); }
+    try { await onExternalChange(false); await credentials.remove(SEARCH_CREDENTIAL_ID); setSearchKey(""); onNotice("已停用自定义 API 连接的 Brave 搜索并清除密钥。"); }
     catch { setError("停用状态保存失败，请重试。"); }
     finally { setSaving(false); }
   }
   return <div className="search-settings">
     <section className="settings-card search-readiness" aria-labelledby="search-readiness-title">
-      <h2 id="search-readiness-title">Think 配置</h2>
-      <ul><li><span>模型工具调用</span><strong>{toolsAvailable === undefined ? "随所选模型检查" : toolsAvailable ? "已声明支持" : "当前模型未启用"}</strong></li><li><span>Brave 搜索密钥</span><strong>{hasSearchKey ? "已配置" : "待填写"}</strong></li><li><span>公开资料读取</span><strong>{externalEnabled ? "已开启" : "未开启"}</strong></li></ul>
-      <p className="hint">{configured ? "搜索配置已保存。发送时仍会检查模型能力与浏览器权限。" : "完成下方配置后，再选择 Think 发送。"}</p>
+      <h2 id="search-readiness-title">{subscription ? "订阅连接的 Think 搜索" : "自定义 API 的 Think 搜索"}</h2>
+      {subscription ? <p>由 OpenAI 搜索并打开公开网页，无需 Brave Key 或公开资料读取权限。采集当前标签页仍需文档授权。</p> : <>
+        <ul><li><span>模型工具调用</span><strong>{toolsAvailable ? "已声明支持" : "当前模型未启用"}</strong></li><li><span>Brave 搜索密钥</span><strong>{hasSearchKey ? "已配置" : "待填写"}</strong></li><li><span>公开资料读取</span><strong>{externalEnabled ? "已开启" : "未开启"}</strong></li></ul>
+        <p className="hint">{configured ? "发送时会检查模型的工具能力与浏览器权限。" : "请配置下方的 Brave 搜索并开启公开资料读取。"}</p>
+      </>}
     </section>
     <form className="settings-card search-service-form" onSubmit={enableSearch}>
-      <div className="section-heading"><h2>Brave Search</h2><span className="connection-kind">搜索服务</span></div>
-      <p className="hint">使用你自己的搜索密钥，费用独立于模型订阅或 API 费用。</p>
+      <div className="section-heading"><h2>Brave Search</h2><span className="connection-kind">仅自定义 API</span></div>
+      <p className="hint">自定义 API 连接使用你自己的搜索密钥。Brave 与模型服务分别计费。</p>
       <label htmlFor="search-key">{hasSearchKey ? "替换 API Key（可留空）" : "Brave Search API Key"}</label><input id="search-key" type="password" autoComplete="off" value={searchKey} onChange={event => setSearchKey(event.target.value)} disabled={disabled} aria-describedby="search-key-hint" />
       <p className="hint" id="search-key-hint">关闭侧栏后保留。保存期限由「连接与模型 → 记住这台设备」控制。</p>
       {error && <p className="connection-local-error" role="alert">{error}</p>}

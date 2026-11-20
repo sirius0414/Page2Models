@@ -5,7 +5,7 @@ import { IDBFactory, IDBObjectStore } from "fake-indexeddb";
 import { createProviderAdapter, type ProviderAdapter, type ToolCall } from "../src/providers/adapter";
 import { type ProviderProtocol } from "../src/providers/connections";
 import { ToolRunner } from "../src/tools/runner";
-import { executeMode, assertThinkAvailable } from "../src/execution/agent";
+import { executeMode } from "../src/execution/agent";
 import { prepareContext, externalManifest } from "../src/execution/context";
 import { snapshotAgentState, type AgentState } from "../src/execution/agent-state";
 import { TurnRepository } from "../src/execution/repository";
@@ -18,10 +18,11 @@ import { createMaterialSnapshot } from "../src/materials/types";
 const deferred = () => { let resolve!: () => void; const promise = new Promise<void>(yes => { resolve = yes; }); return { promise, resolve }; };
 /** Give each scenario independent history and an acquired execution owner. */
 async function setup(timeoutMs = 120_000) {
-  const repository = await TurnRepository.open({ name: crypto.randomUUID(), indexedDB: new IDBFactory() });
+  const storage = { name: crypto.randomUUID(), indexedDB: new IDBFactory() };
+  const repository = await TurnRepository.open(storage);
   const locks = { request: async (_name: string, _options: unknown, callback: (lock: object) => Promise<unknown>) => callback({}) } as Pick<LockManager, "request">;
   const owner = (await ExecutionOwner.acquire({ locks }))!;
-  return { repository, owner, runner: new TaskRunner({ repository, owner, timeoutMs, flushMs: 1 }) };
+  return { repository, storage, owner, runner: new TaskRunner({ repository, owner, timeoutMs, flushMs: 1 }) };
 }
 const binding: SessionBinding = { connectionRevisionId: "connection:v1", accountRegistrationId: "account", modelId: "fixture-model" };
 const input = (mode: TurnMode = "think", prompt = "Explain the API"): TurnInput => ({ requestId: crypto.randomUUID(), sessionId: "session", binding, prompt, mode });
@@ -50,7 +51,7 @@ const searchCall: ToolCall = { id: "search-1", name: "web_search", arguments: JS
 
 // Run the full conversation across protocols to verify that semantic evidence is portable
 // while provider-specific tool transcripts remain confined to the Think turn.
-for (const protocol of ["siwc", "responses", "chat-completions"] as const) test(`${protocol}: Fast → Think search/read/answer → Fast shares actual evidence with no tool replay`, async () => {
+for (const protocol of ["responses", "chat-completions"] as const) test(`${protocol}: Fast → Think search/read/answer → Fast shares actual evidence with no tool replay`, async () => {
   const { repository, owner, runner } = await setup();
   const page = await createMaterialSnapshot({ kind: "page", source: { url: "https://docs.example.com/v2/intro", title: "Current page", tabId: 1, frameId: 0, documentId: "doc", navigationEpoch: 0, documentKey: "doc" },
     capturedAt: 100, text: "The current page introduces ExampleSDK but does not explain cancellation.", scope: { kind: "main", complete: true, description: "Current main article" } });
@@ -116,12 +117,96 @@ for (const protocol of ["siwc", "responses", "chat-completions"] as const) test(
   await owner.release(); repository.close();
 });
 
-test("Think configuration failures are explicit and draft mode survives reopening", async () => {
+test("subscription Think pairs only read_material after hosted search, restores citations and can continue in Fast", async () => {
+  const { repository, storage, owner, runner } = await setup();
+  const subscription = { ...binding, connectionRevisionId: "siwc:account" };
+  const page = await createMaterialSnapshot({ kind: "page", source: {
+    url: "https://docs.example.com/intro", title: "Introduction", tabId: 1, frameId: 0,
+    documentId: "intro", navigationEpoch: 0, documentKey: "intro",
+  }, capturedAt: 100, text: "Saved page about cancellation.", scope: { kind: "main", complete: true, description: "Main article" } });
+  const hosted = { id: "ws_1", type: "web_search_call", status: "completed", action: { type: "search", query: "Cancellation API" } };
+  const reasoning = { id: "rs_1", type: "reasoning", summary: [], encrypted_content: "opaque" };
+  const local = { id: "fc_1", type: "function_call", call_id: "local_1", namespace: "page2models", name: "read_material",
+    arguments: JSON.stringify({ materialVersionId: page.id, start: null, end: null }) };
+  const citation = { type: "url_citation", url: "https://example.org/guide", title: "Guide", start_index: 0, end_index: 5 };
+  const message = { id: "msg_1", type: "message", role: "assistant", content: [
+    { type: "output_text", text: "Guide agrees with the saved page [E1].", annotations: [citation] },
+  ] };
+  const requests: Record<string, any>[] = [];
+  const adapter = createProviderAdapter({ protocol: "siwc", getCredential: () => "fixture-subscription", fetch: async (_url, init) => {
+    requests.push(JSON.parse(String(init?.body)));
+    if (requests.length === 1) return sse([
+      { type: "response.output_item.done", output_index: 1, item: hosted },
+      { type: "response.completed", response: { output: [reasoning, hosted, local] } },
+    ]);
+    if (requests.length === 2) return sse([{ type: "response.completed", response: { output: [message] } }]);
+    return answer("siwc", "Fast follow-up.");
+  } });
+  const prepared = await prepareContext(repository, { sessionId: "session", binding: subscription, prompt: "Compare sources", mode: "think", materials: [page] });
+  const turn = await runner.run({ ...input("think", "Compare sources"), binding: subscription, materials: prepared.materials }, async context => {
+    const toolRunner = new ToolRunner({ turnId: context.turn.id, materials: await repository.getMaterials("session", [page.id]) });
+    await executeMode({ repository, context, adapter, messages: prepared.messages, manifest: prepared.manifest, toolRunner });
+    assert.deepEqual(toolRunner.usage.searches, 0);
+    assert.deepEqual(toolRunner.usage.reads, 0);
+  });
+  assert.equal(turn.status, "completed", turn.errorCode);
+  assert.equal(requests.length, 2);
+  for (const request of requests) {
+    assert.deepEqual(request.tools.map((tool: {type: string}) => tool.type).sort(), ["namespace", "web_search"]);
+    const namespace = request.tools.find((tool: {type: string}) => tool.type === "namespace");
+    assert.equal(namespace.name, "page2models");
+    assert.deepEqual(namespace.tools.map((tool: {name: string}) => tool.name), ["read_material"]);
+  }
+  assert.deepEqual(requests[1].input.slice(-4, -1), [reasoning, hosted, local]);
+  const result = requests[1].input.at(-1);
+  assert.equal(result.type, "function_call_output");
+  assert.equal(result.call_id, local.call_id);
+  assert.equal(JSON.parse(result.output).source.text, page.text);
+  const fast = await prepareContext(repository, { sessionId: "session", binding: subscription, prompt: "Summarize", mode: "fast" });
+  const followup = await runner.run({ ...input("fast", "Summarize"), binding: subscription }, context =>
+    executeMode({ repository, context, adapter, messages: fast.messages }));
+  assert.equal(followup.status, "completed", followup.errorCode);
+  assert.equal(requests.length, 3);
+  assert.equal(requests[2].tools, undefined);
+  assert.ok(requests[2].input.every((item: {role: string}) => ["assistant", "user"].includes(item.role)));
+  await owner.release(); repository.close();
+  const reopened = await TurnRepository.open(storage);
+  const saved = (await reopened.getAgentState(turn.id))!;
+  assert.deepEqual(saved.tools.map(tool => tool.name), ["read_material"]);
+  assert.deepEqual(saved.sources.map(source => source.kind), ["material_excerpt"]);
+  assert.deepEqual(saved.transcript?.pendingCalls, []);
+  assert.deepEqual(saved.transcript?.items.at(-1), message);
+  assert.equal((await reopened.getTurn(turn.id))?.output, message.content[0].text);
+  reopened.close();
+});
+
+test("subscription Think keeps capability, authentication and network failures distinct without running local search", async () => {
+  const cases: [string, () => Response][] = [
+    ["hosted_web_search_unavailable", () => Response.json({ error: {
+      code: "invalid_request_error", message: "Web search is not supported by this model.",
+    } }, { status: 400 })],
+    ["auth_required", () => new Response(null, { status: 401 })],
+    ["provider_unavailable", () => { throw new TypeError("network unavailable"); }],
+    ["unsupported_tool_call", () => call("siwc", searchCall)],
+  ];
+  for (const [expected, respond] of cases) {
+    const { repository, owner, runner } = await setup();
+    let requests = 0, localCalls = 0;
+    const adapter = createProviderAdapter({ protocol: "siwc", getCredential: () => "fixture",
+      fetch: async () => { requests++; return respond(); } });
+    const turn = await runner.run({ ...input(), binding: { ...binding, connectionRevisionId: "siwc:account" } },
+      context => executeMode({ repository, context, adapter, messages: [{ role: "user", content: "Search the docs" }],
+        toolRunner: { execute: async () => { localCalls++; throw new Error("unexpected local call"); } } }));
+    assert.equal(turn.errorCode, expected);
+    assert.equal(requests, 1);
+    assert.equal(localCalls, 0);
+    await owner.release(); repository.close();
+  }
+});
+
+test("Think draft mode survives reopening", async () => {
   const { repository, owner } = await setup();
   await repository.saveDraftState("session", { text: "Keep my question", materials: [], mode: "think" });
-  assert.throws(() => assertThinkAvailable({ toolCapability: false, searchConfigured: true, readPermission: true }), /think_tools_unavailable/);
-  assert.throws(() => assertThinkAvailable({ toolCapability: true, searchConfigured: false, readPermission: true }), /think_search_unconfigured/);
-  assert.throws(() => assertThinkAvailable({ toolCapability: true, searchConfigured: true, readPermission: false }), /think_read_permission_required/);
   assert.deepEqual(await repository.getDraftState("session"), { text: "Keep my question", materials: [], mode: "think" });
   await repository.saveDraft("session", "Edited question");
   assert.equal((await repository.getDraftState("session")).mode, "think");

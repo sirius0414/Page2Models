@@ -10,6 +10,7 @@ const toolNames: Record<string, string> = { web_search: "搜索公开资料", re
 const statuses: Record<ToolRecord["status"], string> = {
   started: "进行中", succeeded: "成功", failed: "失败", truncated: "已读取部分范围", cached: "复用已保存结果", cancelled: "已取消", interrupted: "已中断",
 };
+const hostedStatuses = { completed: "已完成", failed: "失败", incomplete: "未完成", in_progress: "进行中", searching: "正在搜索" };
 const toolErrors: Record<string, string> = {
   tool_cancelled: "已停止本次工具操作", tool_interrupted: "工具操作未完成", execution_context_lost: "执行页面已关闭",
   external_permission_required: "外部读取权限缺失或已撤销", search_configuration_missing: "搜索 key 未配置",
@@ -56,13 +57,21 @@ export function sourceReferences(state: AgentState | undefined, states: AgentSta
 /** Show confirmed request evidence and additional tool reads with distinct delivery status. */
 export function ToolEvidence({ state, states }: { state?: AgentState; states: AgentState[] }) {
   if (!state) return null;
+  const hosted = state.transcript?.items.filter(item => item.type === "web_search_call") ?? [];
+  const activityCount = hosted.length + state.tools.length;
   const used = usedExternalSources(state, states);
   // Present confirmed evidence first while retaining unconsumed reads from partial or failed work.
   const sources = [...used, ...state.sources.filter(source => !used.some(item => item.id === source.id && item.turnId === source.turnId))];
   return <>
-    {!!state.tools.length && <details className="tool-activity" open={state.tools.some(tool => tool.status === "started")}>
-      <summary>工具活动 · {state.tools.length} 次{state.tools.some(tool => tool.status === "started") ? " · 执行中" : ""}</summary>
-      <ul>{state.tools.map((tool, index) => <li key={`${tool.callId}:${index}`} role="status">
+    {!!activityCount && <details className="tool-activity" open={state.tools.some(tool => tool.status === "started")}>
+      <summary>工具活动 · {activityCount} 次{state.tools.some(tool => tool.status === "started") ? " · 执行中" : ""}</summary>
+      <ul>{hosted.map(({ id, action, status }, index) => <li key={id ?? `hosted-${index}`} role="status">
+        OpenAI · {action ? { search: "网页搜索", open_page: "打开搜索结果", find_in_page: "在网页中查找" }[action.type] : "网页工具"}
+        {" · "}{status ? hostedStatuses[status] : "服务端已记录"}
+        {action?.type === "search" && <div>{action.queries?.join("、") || action.query}</div>}
+        {action?.type === "find_in_page" && <div>{action.pattern}</div>}
+        {action && action.type !== "search" && action.url && <div>{action.url}</div>}
+      </li>)}{state.tools.map((tool, index) => <li key={`${tool.callId}:${index}`} role="status">
         {toolNames[tool.name] ?? "不支持的工具"} · {statuses[tool.status]}
         {tool.errorCode && <span title={tool.errorCode}> · {toolErrors[tool.errorCode] ?? "工具执行受限"}</span>}
       </li>)}</ul>

@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 import { isKnownPublicDocument, isTrustedPageSender, pageUrl, permissionPattern, sameDocument } from "../src/pages/policy";
 import type { PageInfo } from "../src/pages/policy";
 import { authorizePageForSend, capturePage, getCurrentPage } from "../src/pages/bridge";
+import { authorizeSend } from "../src/execution/preflight";
+import { createConnectionRevision, credentials, SEARCH_CREDENTIAL_ID } from "../src/providers/connections";
 import type { DocumentIdentity } from "../src/materials/types";
 
 /** Minimal event bus lets tests inject browser lifecycle events in a controlled order. */
@@ -136,6 +138,40 @@ test("Send requests missing browser access in its click and authorizes only the 
   assert.deepEqual(await h.request("sites"), []);
   await h.navigate("https://private.example/doc-b");
   assert.equal((await getCurrentPage())!.permission, "required");
+});
+
+test("subscription Think without a Brave key only needs consent for the displayed document", async () => {
+  const h = await harness();
+  assert.equal(credentials.has(SEARCH_CREDENTIAL_ID), false);
+  const page = (await getCurrentPage())!;
+  const sending = authorizeSend(page, undefined, "think", false);
+  assert.deepEqual(h.permissionRequests, [["https://private.example/*"]], "prompt within the Send gesture");
+  await sending;
+  assert.equal((await capturePage(page.identity)).text, "Document A body");
+  assert.deepEqual([...h.origins], ["https://private.example/*"]);
+
+  const denied = await harness({ denyHostRequest: true });
+  await assert.rejects(authorizeSend((await getCurrentPage())!, undefined, "think", false), /page_permission_denied/);
+  assert.equal(denied.injectionCalls, 0);
+});
+
+for (const protocol of ["responses", "chat-completions"] as const) test(`${protocol} Think checks the Brave key and public-read permission, Fast only checks model and document access`, async t => {
+  const h = await harness({ origins: ["https://models.example/*"] });
+  const connection = createConnectionRevision({ label: "API", protocol, modelId: "example", toolsEnabled: true, baseUrl: "https://models.example/v1" });
+  const page = (await getCurrentPage())!;
+  await assert.rejects(authorizeSend(page, { ...connection, toolsEnabled: false }, "think", true), /think_tools_unavailable/);
+  await assert.rejects(authorizeSend(page, connection, "think", true), /think_search_unconfigured/);
+  assert.equal(h.permissionRequests.length, 0);
+  await authorizeSend(page, { ...connection, toolsEnabled: false }, "fast", false);
+  const authorized = (await getCurrentPage())!;
+  t.after(() => credentials.delete(SEARCH_CREDENTIAL_ID));
+  credentials.set(SEARCH_CREDENTIAL_ID, "synthetic-search-key");
+  await assert.rejects(authorizeSend(authorized, connection, "think", false), /think_read_permission_required/);
+  await assert.rejects(authorizeSend(authorized, connection, "think", true), /think_read_permission_required/);
+  h.origins.add("https://*/*");
+  await authorizeSend(authorized, connection, "think", true);
+  h.origins.delete("https://models.example/*");
+  await assert.rejects(authorizeSend(authorized, connection, "fast", false), /api_permission_required/);
 });
 
 test("denying the browser's Send request leaves the document unread", async () => {
