@@ -56,10 +56,12 @@ test("the same origin gets one execution owner, independent of any Worker", asyn
 test("commits frozen binding, prompt and turn before calling a provider", async () => {
   const { repository, owner, runner } = await setup();
   const request = input();
+  request.reasoningEffort = "high";
   const seen = deferred();
   const run = runner.run(request, async ({ turn, onDelta }) => {
     const durable = await repository.getTurn(turn.id);
     assert.equal(durable?.status, "running");
+    assert.equal(durable?.reasoningEffort, "high");
     assert.equal((await repository.listSessions())[0]?.binding.modelId, "model-one");
     assert.equal(turn.prompt, "Explain the selected text.");
     onDelta("你好"); onDelta(" world"); seen.resolve();
@@ -67,6 +69,7 @@ test("commits frozen binding, prompt and turn before calling a provider", async 
   // Caller mutations after run() must not alter the input snapshot or durable binding.
   request.binding.modelId = "replaced-after-send";
   request.prompt = "mutated";
+  request.reasoningEffort = "low";
   await seen.promise;
   const turn = await run;
   assert.equal(turn.output, "你好 world");
@@ -86,11 +89,13 @@ test("request IDs are idempotent while running and after completion", async () =
   assert.equal(runner.run(request, execute), first);
   await entered.promise;
   await assert.rejects(runner.run({ ...request, prompt: "different" }, execute), /request_id_conflict/);
+  await assert.rejects(runner.run({ ...request, reasoningEffort: "medium" }, execute), /request_id_conflict/);
   gate.resolve();
   const result = await first;
   const replay = await runner.run(request, execute);
   assert.equal(replay.id, result.id); assert.equal(calls, 1);
   await assert.rejects(runner.run({ ...request, sessionId: "other" }, execute), /request_id_conflict/);
+  await assert.rejects(runner.run({ ...request, reasoningEffort: "medium" }, execute), /request_id_conflict/);
   assert.equal(calls, 1);
   await owner.release(); repository.close();
 });
@@ -325,7 +330,7 @@ test("real response parsing persists format, server failure and transport failur
 
 test("only fixed typed response failure codes enter the persisted error schema", async () => {
   const { repository, owner, runner } = await setup();
-  for (const code of ["response_event_budget_exceeded", "response_output_budget_exceeded"]) {
+  for (const code of ["response_event_budget_exceeded", "response_output_budget_exceeded", "reasoning_effort_unsupported"]) {
     const turn = await runner.run(input(), async () => { throw new ProtocolError(code); });
     assert.equal(turn.errorCode, code); assert.equal(turn.status, "failed");
   }

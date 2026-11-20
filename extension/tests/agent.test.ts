@@ -99,9 +99,13 @@ for (const protocol of ["responses", "chat-completions"] as const) test(`${proto
     readCount++; return new Response("<html><head><title>Cancellation</title></head><body><main><h1>Version 2</h1><p>BODY_EVIDENCE: AbortSignal cancels the request and preserves the prior result.</p></main></body></html>", { headers: { "Content-Type": "text/html" } });
   };
   const adapter = createProviderAdapter({ protocol, baseUrl: "https://api.example.com/v1", getCredential: () => "MODEL_SECRET", fetch: modelFetch });
-  for (const [mode, prompt] of [["fast", "Explain from current page"], ["think", "Find cancellation details"], ["fast", "Summarize the saved details"]] as const) {
+  for (const [mode, prompt, reasoningEffort] of [
+    ["fast", "Explain from current page", "low"],
+    ["think", "Find cancellation details", "high"],
+    ["fast", "Summarize the saved details", undefined],
+  ] as const) {
     const prepared = await prepareContext(repository, { sessionId: "session", binding, prompt, mode, materials: [page], pageIdentity: page.source });
-    const result = await runner.run({ ...input(mode, prompt), materials: prepared.materials, pageIdentity: page.source }, async context => {
+    const result = await runner.run({ ...input(mode, prompt), reasoningEffort, materials: prepared.materials, pageIdentity: page.source }, async context => {
       activeTurnId = context.turn.id;
       await executeMode({ repository, context, adapter, messages: prepared.messages, manifest: prepared.manifest,
         ...(mode === "think" ? { toolRunner: new ToolRunner({ turnId: context.turn.id, searchKey: "SEARCH_SECRET", materials: [page], hasPermission: async () => true, fetch: toolFetch }) } : {}) });
@@ -109,6 +113,8 @@ for (const protocol of ["responses", "chat-completions"] as const) test(`${proto
     assert.equal(result.status, "completed"); assert.equal(result.mode, mode); assert.deepEqual(result.binding, binding);
   }
   assert.equal(requests.length, 5); assert.equal(searchCount, 1); assert.equal(readCount, 1);
+  assert.deepEqual(requests.map(body => protocol === "responses" ? body.reasoning?.effort : body.reasoning_effort),
+    ["low", "high", "high", "high", undefined]);
   const states = await repository.listAgentStates("session");
   assert.ok(states.every(state => state.requests.every(request => request.status === "completed")));
   assert.equal(states.find(state => state.tools.length)!.transcript!.pendingCalls.length, 0);

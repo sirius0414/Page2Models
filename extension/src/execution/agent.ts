@@ -59,7 +59,7 @@ export async function executeMode(options: {
     state.requests.push({ index: requestIndex, at: now(), status: "prepared", inputChars,
       sources: [...initialManifest, ...state.sources.map(externalManifest)] });
     await persist();
-    const response = await adapter.request({ model: turn.binding.modelId, messages,
+    const response = await adapter.request({ model: turn.binding.modelId, messages, reasoningEffort: turn.reasoningEffort,
       ...(state.transcript ? { transcript: state.transcript } : {}),
       ...toolConfig, signal, onDelta: context.onDelta });
     check();

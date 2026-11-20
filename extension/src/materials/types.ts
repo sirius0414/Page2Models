@@ -1,4 +1,5 @@
 /** Material schemas, validation, and deterministic identities for captured source text. */
+import type { ReasoningEffort } from "../providers/reasoning";
 
 /** Browser identity is distinct from both a URL and a captured content version. */
 export interface DocumentIdentity {
@@ -33,7 +34,12 @@ export interface MaterialSnapshot {
 }
 
 /** Unsent composer state; draft attachments are not yet part of sent conversation history. */
-export interface DraftState { text: string; materials: MaterialSnapshot[]; mode?: "fast" | "think" }
+export interface DraftState {
+  text: string;
+  materials: MaterialSnapshot[];
+  mode?: "fast" | "think";
+  reasoningEffort?: ReasoningEffort;
+}
 /** Session-scoped storage wrapper around an immutable material version. */
 export interface StoredMaterial extends MaterialSnapshot { sessionId: string }
 /** Source metadata retained alongside material text for provenance and citation lookup. */

@@ -1,4 +1,7 @@
 /** Closed history schemas and input snapshots shared by the runner and repository. */
+import { isReasoningEffort, type ReasoningEffort } from "../providers/reasoning";
+import { snapshotDocumentIdentity, snapshotMaterials, type DocumentIdentity, type MaterialSnapshot } from "../materials/types";
+
 export type TurnStatus = "queued" | "running" | "completed" | "cancelled" | "failed" | "interrupted";
 /** Fast uses supplied context; Think may request registered read-only tools. */
 export type TurnMode = "fast" | "think";
@@ -23,6 +26,7 @@ export interface TurnInput {
   binding: SessionBinding;
   prompt: string;
   mode?: TurnMode;
+  reasoningEffort?: ReasoningEffort;
   materialIds?: string[];
   materials?: MaterialSnapshot[];
   pageIdentity?: DocumentIdentity;
@@ -45,6 +49,7 @@ export interface TurnRecord {
   binding: SessionBinding;
   prompt: string;
   mode?: TurnMode;
+  reasoningEffort?: ReasoningEffort;
   materialIds: string[];
   pageIdentity?: DocumentIdentity;
   citationIds?: string[];
@@ -91,6 +96,7 @@ export function snapshotInput(input: TurnInput): TurnInput & { materialIds: stri
   if (!string(input.requestId, 200) || !string(input.sessionId, 200) || !input.binding ||
       !string(input.binding.connectionRevisionId, 200) || !string(input.binding.modelId, 200) ||
       !string(input.binding.accountRegistrationId, 200) || !string(input.prompt, 100_000) ||
+      (input.reasoningEffort !== undefined && !isReasoningEffort(input.reasoningEffort)) ||
       (input.materialIds !== undefined && (!Array.isArray(input.materialIds) || input.materialIds.length > 100 || input.materialIds.some(id => !string(id, 200))))) {
     throw new ExecutionError("invalid_turn_input");
   }
@@ -99,6 +105,7 @@ export function snapshotInput(input: TurnInput): TurnInput & { materialIds: stri
   if (new Set(materialIds).size !== materialIds.length || materials.some(material => !materialIds.includes(material.id))) throw new ExecutionError("invalid_turn_input");
   return {
     requestId: input.requestId, sessionId: input.sessionId, prompt: input.prompt, mode: turnMode(input.mode),
+    ...(input.reasoningEffort !== undefined ? { reasoningEffort: input.reasoningEffort } : {}),
     binding: {
       connectionRevisionId: input.binding.connectionRevisionId,
       modelId: input.binding.modelId,
@@ -109,5 +116,4 @@ export function snapshotInput(input: TurnInput): TurnInput & { materialIds: stri
     ...(input.pageIdentity ? { pageIdentity: snapshotDocumentIdentity(input.pageIdentity) } : {}),
   };
 }
-import { snapshotDocumentIdentity, snapshotMaterials, type DocumentIdentity, type MaterialSnapshot } from "../materials/types";
 

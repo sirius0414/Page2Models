@@ -176,11 +176,11 @@ test("incomplete scopes and input budgets stop without silently dropping content
 test("draft quotes survive edits, reopening, and session isolation without becoming sent materials", async () => {
   const factory = new IDBFactory(); const name = crypto.randomUUID(); const quote = await material("a", "  code\n    quote", "selection");
   let repo = await TurnRepository.open({ indexedDB: factory, name });
-  await repo.saveDraftState("session", { text: "unsent", materials: [quote] });
+  await repo.saveDraftState("session", { text: "unsent", materials: [quote], reasoningEffort: "medium" });
   await repo.saveDraft("session", "edited without losing reference");
   assert.deepEqual(await repo.listMaterials("session"), []);
   repo.close(); repo = await TurnRepository.open({ indexedDB: factory, name });
-  assert.deepEqual(await repo.getDraftState("session"), { text: "edited without losing reference", materials: [quote], mode: "fast" });
+  assert.deepEqual(await repo.getDraftState("session"), { text: "edited without losing reference", materials: [quote], mode: "fast", reasoningEffort: "medium" });
   assert.deepEqual(await repo.getDraftState("other"), { text: "", materials: [], mode: "fast" });
   await repo.saveDraftState("session", { text: "", materials: [] });
   assert.deepEqual(await repo.getDraftState("session"), { text: "", materials: [], mode: "fast" });

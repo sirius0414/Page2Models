@@ -3,6 +3,16 @@ import { ExecutionError, isTerminal, sameBinding, snapshotInput, turnMode, type 
 import { hashText, sameDocument, sameMaterialVersion, snapshotMaterial, snapshotMaterials, type CitationRecord, type DraftState, type MaterialSnapshot, type SourceRecord, type StoredMaterial } from "../materials/types";
 import { closePendingTools, snapshotAgentState, type AgentState } from "./agent-state";
 import { EXECUTION_FAILURE_CODES } from "./failure-codes";
+import { isReasoningEffort } from "../providers/reasoning";
+
+function snapshotDraft(state: Partial<DraftState>): DraftState {
+  const { reasoningEffort } = state;
+  if (reasoningEffort !== undefined && !isReasoningEffort(reasoningEffort)) throw new ExecutionError("invalid_draft");
+  return {
+    text: state.text ?? "", materials: snapshotMaterials(state.materials), mode: turnMode(state.mode),
+    ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+  };
+}
 
 /** Await one request; callers still wait for transaction completion before reporting success. */
 function result<T>(request: IDBRequest<T>): Promise<T> {
@@ -101,7 +111,10 @@ export class TurnRepository {
       // Request IDs provide idempotency, but cannot be reused to change frozen input.
       const duplicate = await result<TurnRecord | undefined>(turns.index("requestId").get(input.requestId));
       if (duplicate) {
-        if (duplicate.sessionId !== input.sessionId || !sameBinding(duplicate.binding, input.binding) || duplicate.prompt !== input.prompt || turnMode(duplicate.mode) !== turnMode(input.mode) || JSON.stringify(duplicate.materialIds) !== JSON.stringify(input.materialIds) || JSON.stringify(duplicate.pageIdentity) !== JSON.stringify(input.pageIdentity)) {
+        if (duplicate.sessionId !== input.sessionId || !sameBinding(duplicate.binding, input.binding) ||
+            duplicate.prompt !== input.prompt || turnMode(duplicate.mode) !== turnMode(input.mode) ||
+            duplicate.reasoningEffort !== input.reasoningEffort || JSON.stringify(duplicate.materialIds) !== JSON.stringify(input.materialIds) ||
+            JSON.stringify(duplicate.pageIdentity) !== JSON.stringify(input.pageIdentity)) {
           throw new ExecutionError("request_id_conflict");
         }
         return { turn: { ...duplicate, mode: turnMode(duplicate.mode) }, created: false };
@@ -245,13 +258,13 @@ export class TurnRepository {
   async listEvents(turnId: string): Promise<TurnEvent[]> {
     return this.transaction(["events"], "readonly", tx => result(tx.objectStore("events").index("turnId").getAll(turnId)));
   }
-  /** Update draft text while preserving attached materials and the selected mode. */
+  /** Update draft text while preserving attached materials and answer settings. */
   async saveDraft(sessionId: string, text: string): Promise<void> {
     if (typeof text !== "string" || text.length > 100_000 || typeof sessionId !== "string" || !sessionId) throw new ExecutionError("invalid_draft");
     await this.transaction(["drafts"], "readwrite", async tx => {
       const store = tx.objectStore("drafts");
       const previous = await result<(DraftState & { sessionId: string }) | undefined>(store.get(sessionId));
-      await result(store.put({ sessionId, text, materials: previous?.materials ?? [], mode: turnMode(previous?.mode) }));
+      await result(store.put({ sessionId, ...snapshotDraft({ ...previous, text }) }));
     });
   }
   /** Read only draft text for callers that do not need attachment or mode state. */
@@ -262,9 +275,8 @@ export class TurnRepository {
   /** Replace the complete unsent draft after projecting its materials into a safe schema. */
   async saveDraftState(sessionId: string, state: DraftState): Promise<void> {
     if (typeof sessionId !== "string" || !sessionId || sessionId.length > 200 || !state || typeof state.text !== "string" || state.text.length > 100_000) throw new ExecutionError("invalid_draft");
-    const materials = snapshotMaterials(state.materials);
-    const mode = turnMode(state.mode);
-    await this.transaction(["drafts"], "readwrite", async tx => { await result(tx.objectStore("drafts").put({ sessionId, text: state.text, materials, mode })); });
+    const draft = snapshotDraft(state);
+    await this.transaction(["drafts"], "readwrite", async tx => { await result(tx.objectStore("drafts").put({ sessionId, ...draft })); });
   }
 
   /** Restore a complete draft after an optional application-level write queue settles. */
@@ -274,7 +286,7 @@ export class TurnRepository {
     if (afterWrites) await afterWrites;
     return this.transaction(["drafts"], "readonly", async tx => {
       const draft = await result<Partial<DraftState> | undefined>(tx.objectStore("drafts").get(sessionId));
-      return { text: draft?.text ?? "", materials: snapshotMaterials(draft?.materials), mode: turnMode(draft?.mode) };
+      return snapshotDraft(draft ?? {});
     });
   }
 
