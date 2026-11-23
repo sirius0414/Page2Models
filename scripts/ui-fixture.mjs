@@ -29,7 +29,7 @@ await build({
           return { path: join(root, "extension/tests/fixtures/oauth.ts") };
         }
       });
-      plugin.onResolve({ filter: /(?:^\.\/|^\.\.\/)pages\/bridge$/ }, args => {
+      plugin.onResolve({ filter: /(?:^\.\/|^\.\.\/)pages\/(?:bridge|sidebar-bridge)$/ }, args => {
         if (args.importer.startsWith(join(root, "extension/src/"))) {
           return { path: join(root, "extension/tests/fixtures/pages.ts") };
         }
@@ -55,6 +55,7 @@ const files = new Map([
   ["/index.html", ["index.html", "text/html; charset=utf-8"]],
   ["/app.js", ["app.js", "text/javascript; charset=utf-8"]],
   ["/app.css", ["app.css", "text/css; charset=utf-8"]],
+  ["/icons/page-48.png", ["icons/page-48.png", "image/png"]],
   ["/privacy.html", ["privacy.html", "text/html; charset=utf-8"]],
 ]);
 // Use connect-src 'none' to block page scripts from opening fetch, XHR, or WebSocket connections.
@@ -64,10 +65,10 @@ const server = createServer(async (request, response) => {
     response.writeHead(404); response.end(); return;
   }
   try {
-    const body = await readFile(route[0] === "privacy.html" ? policy : join(outdir, route[0]));
+    const body = await readFile(route[0] === "privacy.html" ? policy : route[0].startsWith("icons/") ? join(root, "extension", route[0]) : join(outdir, route[0]));
     response.writeHead(200, {
       "content-type": route[1], "cache-control": "no-store", "x-content-type-options": "nosniff",
-      "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'none'; img-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",
+      "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'none'; img-src 'self' data: blob:; frame-src blob:; object-src 'none'; base-uri 'none'; form-action 'none'",
     });
     // HEAD returns the same status and headers as GET without sending the asset body.
     response.end(request.method === "HEAD" ? undefined : body);

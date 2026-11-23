@@ -4,6 +4,7 @@ import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { ProviderTranscript } from "../providers/adapter";
 import { placeWebCitations, webCitations } from "./web-citations";
+import { placeLocalCitations, type LocalCitation } from "./answer-citations";
 
 /** No relative URL should navigate the privileged extension document. */
 export function safeMarkdownUrl(value: string): string {
@@ -63,6 +64,11 @@ const FootnotePrefix = createContext("");
 /** A citation label and URL confirmed by persisted material or completed request evidence. */
 export interface SourceReference { label: string; url: string }
 const SourceReferences = createContext<SourceReference[] | undefined>(undefined);
+interface CitationActions {
+  sources: ReadonlyMap<string, LocalCitation>;
+  open: (label: string, trigger: HTMLButtonElement) => void;
+}
+const LocalCitations = createContext<CitationActions | undefined>(undefined);
 /** Flatten formatted link children before checking whether the label claims a tracked source ID. */
 function childText(value: React.ReactNode): string {
   if (typeof value === "string" || typeof value === "number") return String(value);
@@ -72,6 +78,14 @@ function childText(value: React.ReactNode): string {
 }
 // Custom renderers control navigation and remote resource loading while preserving readable Markdown.
 const components: Components = {
+  button({ node, children }) {
+    const actions = useContext(LocalCitations);
+    const label = node?.properties.dataCitation;
+    const target = typeof label === "string" ? actions?.sources.get(label) : undefined;
+    if (!actions || !target) return <span>{children}</span>;
+    return <button type="button" className="answer-reference" title={target.title} aria-haspopup="dialog"
+      aria-label={`查看引用 ${label} · ${target.title}`} onClick={event => actions.open(String(label), event.currentTarget)}>{children}</button>;
+  },
   a({ href, children, title, ...props }) {
     const prefix = useContext(FootnotePrefix);
     const sources = useContext(SourceReferences);
@@ -119,13 +133,17 @@ const components: Components = {
 const plugins = [remarkGfm];
 
 /** Memoize answers, disable raw HTML, and scope footnotes and source verification to each message. */
-export const MarkdownAnswer = memo(function MarkdownAnswer({ text, sourceReferences, transcript }: {
-  text: string; sourceReferences?: SourceReference[]; transcript?: ProviderTranscript;
+export const MarkdownAnswer = memo(function MarkdownAnswer({ text, sourceReferences, transcript, localCitations }: {
+  text: string; sourceReferences?: SourceReference[]; transcript?: ProviderTranscript; localCitations?: CitationActions;
 }) {
   // Unique footnote IDs prevent answers from jumping to another message's notes.
   const prefix = `answer-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}-`;
   const citations = webCitations(transcript, text);
-  return <FootnotePrefix.Provider value={prefix}><SourceReferences.Provider value={sourceReferences}><div className="markdown-body"><ReactMarkdown remarkPlugins={plugins} components={components}
-    rehypePlugins={citations.length ? [[placeWebCitations, citations]] : undefined}
-    skipHtml urlTransform={safeMarkdownUrl} remarkRehypeOptions={{ clobberPrefix: prefix, footnoteLabel: "注释", footnoteBackLabel: "返回引用" }}>{text}</ReactMarkdown></div></SourceReferences.Provider></FootnotePrefix.Provider>;
+  const transforms: NonNullable<React.ComponentProps<typeof ReactMarkdown>["rehypePlugins"]> = [];
+  if (citations.length) transforms.push([placeWebCitations, citations]);
+  if (localCitations?.sources.size) transforms.push([placeLocalCitations, localCitations.sources]);
+  return <FootnotePrefix.Provider value={prefix}><SourceReferences.Provider value={sourceReferences}><LocalCitations.Provider value={localCitations}>
+    <div className="markdown-body"><ReactMarkdown remarkPlugins={plugins} components={components} rehypePlugins={transforms}
+      skipHtml urlTransform={safeMarkdownUrl} remarkRehypeOptions={{ clobberPrefix: prefix, footnoteLabel: "注释", footnoteBackLabel: "返回引用" }}>{text}</ReactMarkdown></div>
+  </LocalCitations.Provider></SourceReferences.Provider></FootnotePrefix.Provider>;
 });

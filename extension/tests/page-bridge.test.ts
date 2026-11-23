@@ -549,3 +549,38 @@ test("user-granted broad access with no old search setting survives upgrade", as
   await h.request("current");
   assert.equal(h.origins.has("https://*/*"), true);
 });
+
+test("selected background tabs retain exact document identities and do not activate or consume selections", async () => {
+  const h = await harness();
+  h.tabs.set(2,{id:2,windowId:1,url:"https://second.example/reference",title:"Second",status:"complete"});
+  h.frames.set(2,{url:"https://second.example/reference",documentId:"second-v1",documentLifecycle:"active"});
+  const pages = await h.request("list_tabs",{windowId:1}) as PageInfo[];
+  const secondary = pages.find(item => item.identity.tabId === 2)!;
+  assert.ok(secondary);
+  assert.equal(h.injectionCalls,0);
+  await assert.rejects(h.request("capture_selected",{identity:secondary.identity}),/page_permission_required/);
+  await h.api.permissions.request({origins:["https://second.example/*"]});
+  await h.request("grant_selected",{identity:secondary.identity,addedBrowserPermission:true});
+  const captured=await h.request("capture_selected",{identity:secondary.identity});
+  assert.equal(captured.source.documentId,"second-v1");
+  assert.equal((await h.request("current")).identity.tabId,1);
+  await assert.rejects(h.request("capture",{identity:secondary.identity}),/page_document_changed/);
+  h.frames.set(2,{url:"https://second.example/reference",documentId:"second-v2",documentLifecycle:"active"});
+  await assert.rejects(h.request("capture_selected",{identity:secondary.identity}),/page_document_changed/);
+  const restored = await h.request("reopen_page",{identity:secondary.identity,windowId:1});
+  assert.equal(restored.identity.documentId,"second-v2");
+  assert.equal(restored.permission,"required");
+  assert.equal((await h.request("current")).identity.tabId,1);
+});
+
+test("the selected-page grant on a background document does not accept a pending right-click quote", async () => {
+  const h=await harness();
+  h.api.contextMenus.onClicked.emit({menuItemId:"page2models-add-selection",selectionText:"  selected code",frameId:0},h.tabs.get(1));
+  await tick(); await tick();
+  const pending=await h.request("selections");
+  assert.ok(pending.pending);
+  await h.request("grant_selected",{identity:pending.pending.identity});
+  const inbox=await h.request("selections");
+  assert.equal(inbox.items.length,0);
+  assert.ok(inbox.pending);
+});

@@ -4,7 +4,7 @@ import { ExecutionError } from "../execution/types";
 // These identifiers are the existing primary keys and indexes. All user-facing data is sealed.
 const identityFields = {
   sessions: ["id"], turns: ["id", "requestId", "sessionId"], events: ["turnId", "eventSeq"],
-  drafts: ["sessionId"], materials: ["sessionId", "id"], sources: ["sessionId", "id"],
+  drafts: ["sessionId"], materials: ["sessionId", "id"], attachments: ["sessionId", "id"], sources: ["sessionId", "id"],
   citations: ["id", "turnId", "sessionId"], agentStates: ["turnId", "sessionId"],
 } as const;
 type Store = keyof typeof identityFields;
@@ -13,12 +13,12 @@ const historyName = "page2models-history";
 
 /** Share the same schema setup and resumable migration between the worker and side panel. */
 export async function openHistory(factory: IDBFactory, name = historyName, existingOnly = false) {
-  const request = factory.open(name, 4);
+  const request = factory.open(name, 5);
   request.onupgradeneeded = event => {
     // The user might delete the database after the worker enumerates existing databases.
     if (existingOnly && event.oldVersion === 0) { request.transaction!.abort(); return; }
     const db = request.result;
-    db.createObjectStore(HISTORY_META);
+    if (!db.objectStoreNames.contains(HISTORY_META)) db.createObjectStore(HISTORY_META);
     if (!db.objectStoreNames.contains("sessions")) {
       db.createObjectStore("sessions", { keyPath: "id" });
       const turns = db.createObjectStore("turns", { keyPath: "id" });
@@ -27,7 +27,7 @@ export async function openHistory(factory: IDBFactory, name = historyName, exist
       db.createObjectStore("events", { keyPath: ["turnId", "eventSeq"] }).createIndex("turnId", "turnId");
       db.createObjectStore("drafts", { keyPath: "sessionId" });
     }
-    for (const name of ["materials", "sources"]) {
+    for (const name of ["materials", "sources", "attachments"]) {
       if (!db.objectStoreNames.contains(name)) db.createObjectStore(name, { keyPath: ["sessionId", "id"] }).createIndex("sessionId", "sessionId");
     }
     if (!db.objectStoreNames.contains("citations")) {
@@ -71,6 +71,7 @@ async function encode(db: IDBDatabase, key: CryptoKey, store: Store, value: obje
 /** Read/decrypt just the requested rows; stage writes without opening a long-lived IDB transaction. */
 export class HistoryChange {
   readonly writes: Write[] = [];
+  readonly deletes: { store: Store; key: IDBValidKey }[] = [];
   constructor(private readonly db: IDBDatabase, private readonly key: CryptoKey) {}
 
   private reader(name: Store, index?: string): IDBObjectStore | IDBIndex {
@@ -85,6 +86,10 @@ export class HistoryChange {
     const rows = await requestValue(this.reader(name, index).getAll(id));
     return Promise.all(rows.map(row => unseal<T>(this.key, context(this.db, name, row), row.sealed)));
   }
+  has(store: Store, key: IDBValidKey): Promise<boolean> {
+    return requestValue(this.reader(store).count(key)).then(count => count > 0);
+  }
+  remove(store: Store, key: IDBValidKey) { this.deletes.push({ store, key }); }
   put(store: Store, value: object) { this.writes.push({ store, operation: "put", value }); }
   add(store: Store, value: object) { this.writes.push({ store, operation: "add", value }); }
 }
@@ -104,7 +109,7 @@ export async function historyTransaction<T>(db: IDBDatabase, key: CryptoKey, wor
       if (await currentRevision() !== revision) continue;
       throw error;
     }
-    if (!change.writes.length) {
+    if (!change.writes.length && !change.deletes.length) {
       if (await currentRevision() !== revision) continue;
       if (signal?.aborted) throw new ExecutionError("history_write_cancelled");
       return value;
@@ -112,7 +117,7 @@ export async function historyTransaction<T>(db: IDBDatabase, key: CryptoKey, wor
     const writes = await Promise.all(change.writes.map(async ({ store, operation, value: record }) =>
       ({ store, operation, row: await encode(db, key, store, record) })));
     if (signal?.aborted) throw new ExecutionError("history_write_cancelled");
-    const stores = [...new Set([HISTORY_META, ...writes.map(write => write.store)])];
+    const stores = [...new Set([HISTORY_META, ...writes.map(write => write.store), ...change.deletes.map(item => item.store)])];
     const tx = db.transaction(stores, "readwrite");
     const abort = () => { try { tx.abort(); } catch { /* already completed */ } };
     signal?.addEventListener("abort", abort, { once: true });
@@ -122,6 +127,7 @@ export async function historyTransaction<T>(db: IDBDatabase, key: CryptoKey, wor
       const meta = tx.objectStore(HISTORY_META);
       if (await revisionOf(meta) !== revision) { await done; continue; }
       for (const { store, operation, row } of writes) tx.objectStore(store)[operation](row);
+      for (const item of change.deletes) tx.objectStore(item.store).delete(item.key);
       meta.put(revision + 1, "revision");
       await done;
       return value;

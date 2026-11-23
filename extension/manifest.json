@@ -10,6 +10,7 @@
     "storage",
     "sidePanel",
     "activeTab",
+    "favicon",
     "scripting",
     "contextMenus",
     "webNavigation",

@@ -1,4 +1,5 @@
 /** Material schemas, validation, and deterministic identities for captured source text. */
+import type { AttachmentRef, SharedPage } from "./attachments";
 import type { ReasoningEffort } from "../providers/reasoning";
 
 /** Browser identity is distinct from both a URL and a captured content version. */
@@ -37,6 +38,8 @@ export interface MaterialSnapshot {
 export interface DraftState {
   text: string;
   materials: MaterialSnapshot[];
+  attachments?: AttachmentRef[];
+  sharedPages?: SharedPage[];
   mode?: "fast" | "think";
   reasoningEffort?: ReasoningEffort;
 }
@@ -151,4 +154,20 @@ export function sameMaterialVersion(a: MaterialSnapshot, b: MaterialSnapshot): b
   const { capturedAt: _a, ...first } = snapshotMaterial(a);
   const { capturedAt: _b, ...second } = snapshotMaterial(b);
   return JSON.stringify(first) === JSON.stringify(second);
+}
+
+/** An explicit page list freezes exactly the selected documents, including an empty selection. */
+export function snapshotPageIdentities(pages: DocumentIdentity[]): DocumentIdentity[] {
+  if (!Array.isArray(pages) || pages.length > 100) throw new MaterialError("invalid_document_identity");
+  const values = pages.map(snapshotDocumentIdentity);
+  if (values.some((page, index) => values.slice(0, index).some(other => sameDocument(page, other)))) {
+    throw new MaterialError("invalid_document_identity");
+  }
+  return values;
+}
+
+export function matchesPageSelection(materials: MaterialSnapshot[], pageIdentities?: DocumentIdentity[], legacyPage?: DocumentIdentity): boolean {
+  const pages = materials.filter(item => item.kind === "page");
+  if (!pageIdentities) return !legacyPage || pages.every(page => sameDocument(page.source, legacyPage));
+  return pages.length === pageIdentities.length && pageIdentities.every(identity => pages.some(page => sameDocument(identity, page.source)));
 }

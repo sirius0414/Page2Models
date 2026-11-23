@@ -1,6 +1,7 @@
 /** IndexedDB history with atomic turn transitions and session-scoped evidence storage. */
 import { ExecutionError, isTerminal, sameBinding, snapshotInput, turnMode, type SessionRecord, type TurnEvent, type TurnInput, type TurnRecord } from "./types";
-import { hashText, sameDocument, sameMaterialVersion, snapshotMaterial, snapshotMaterials, type CitationRecord, type DraftState, type MaterialSnapshot, type SourceRecord, type StoredMaterial } from "../materials/types";
+import { readAttachmentFile, snapshotAttachment, snapshotAttachments, snapshotSharedPages, type AttachmentRef, type SharedPage } from "../materials/attachments";
+import { hashText, matchesPageSelection, snapshotDocumentIdentity, sameMaterialVersion, snapshotMaterial, snapshotMaterials, type CitationRecord, type DraftState, type MaterialSnapshot, type SourceRecord, type StoredMaterial } from "../materials/types";
 import { closePendingTools, snapshotAgentState, type AgentState } from "./agent-state";
 import { EXECUTION_FAILURE_CODES } from "./failure-codes";
 import { isReasoningEffort } from "../providers/reasoning";
@@ -12,8 +13,16 @@ function snapshotDraft(state: Partial<DraftState>): DraftState {
   if (reasoningEffort !== undefined && !isReasoningEffort(reasoningEffort)) throw new ExecutionError("invalid_draft");
   return {
     text: state.text ?? "", materials: snapshotMaterials(state.materials), mode: turnMode(state.mode),
+    ...(state.attachments !== undefined ? { attachments: snapshotAttachments(state.attachments) } : {}),
+    ...(state.sharedPages !== undefined ? { sharedPages: snapshotSharedPages(state.sharedPages) } : {}),
     ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
   };
+}
+
+async function attachmentBytes(tx: HistoryChange, sessionId: string, ref: AttachmentRef): Promise<string> {
+  const stored = await tx.get<{ ref: AttachmentRef; dataUrl: string } | undefined>("attachments", [sessionId, ref.id]);
+  if (!stored || JSON.stringify(ref) !== JSON.stringify(stored.ref)) throw new ExecutionError("attachment_not_found");
+  return stored.dataUrl;
 }
 
 /** Owns history persistence without storing provider configuration or credentials. */
@@ -44,7 +53,6 @@ export class TurnRepository {
     for (const material of input.materials ?? []) {
       if (await hashText(material.text) !== material.contentHash) throw new ExecutionError("material_hash_mismatch");
       if (!material.scope.complete) throw new ExecutionError("material_scope_incomplete");
-      if (material.kind === "page" && input.pageIdentity && !sameDocument(material.source, input.pageIdentity)) throw new ExecutionError("material_document_mismatch");
     }
     return this.transaction(async tx => {
       const supplied = new Map((input.materials ?? []).map(material => [material.id, material]));
@@ -56,16 +64,19 @@ export class TurnRepository {
         const snapshot = stored ? snapshotMaterial(stored) : incoming;
         if (!snapshot) throw new ExecutionError("material_not_found");
         if (!snapshot.scope.complete) throw new ExecutionError("material_scope_incomplete");
-        if (snapshot.kind === "page" && input.pageIdentity && !sameDocument(snapshot.source, input.pageIdentity)) throw new ExecutionError("material_document_mismatch");
         snapshots.push(snapshot);
       }
+      if (!matchesPageSelection(snapshots, input.pageIdentities, input.pageIdentity)) throw new ExecutionError("material_document_mismatch");
+      for (const ref of input.attachments ?? []) await attachmentBytes(tx, input.sessionId, ref);
       // Request IDs provide idempotency, but cannot be reused to change frozen input.
       const duplicate = await tx.get<TurnRecord | undefined>("turns", input.requestId, "requestId");
       if (duplicate) {
         if (duplicate.sessionId !== input.sessionId || !sameBinding(duplicate.binding, input.binding) ||
             duplicate.prompt !== input.prompt || turnMode(duplicate.mode) !== turnMode(input.mode) ||
             duplicate.reasoningEffort !== input.reasoningEffort || JSON.stringify(duplicate.materialIds) !== JSON.stringify(input.materialIds) ||
-            JSON.stringify(duplicate.pageIdentity) !== JSON.stringify(input.pageIdentity)) {
+            JSON.stringify(duplicate.pageIdentity) !== JSON.stringify(input.pageIdentity) ||
+            JSON.stringify(duplicate.pageIdentities) !== JSON.stringify(input.pageIdentities) ||
+            JSON.stringify(duplicate.attachments ?? []) !== JSON.stringify(input.attachments ?? [])) {
           throw new ExecutionError("request_id_conflict");
         }
         return { turn: { ...duplicate, mode: turnMode(duplicate.mode) }, created: false };
@@ -222,7 +233,20 @@ export class TurnRepository {
   async saveDraftState(sessionId: string, state: DraftState): Promise<void> {
     if (typeof sessionId !== "string" || !sessionId || sessionId.length > 200 || !state || typeof state.text !== "string" || state.text.length > 100_000) throw new ExecutionError("invalid_draft");
     const draft = snapshotDraft(state);
-    await this.transaction(async tx => { tx.put("drafts", { sessionId, ...draft }); });
+    await this.transaction(async tx => {
+      const previous = await tx.get<DraftState | undefined>("drafts", sessionId);
+      const ids = new Set(draft.attachments?.map(item => item.id));
+      for (const id of ids) {
+        if (!await tx.has("attachments", [sessionId, id])) throw new ExecutionError("attachment_not_found");
+      }
+      const removed = previous?.attachments?.filter(ref => !ids.has(ref.id)) ?? [];
+      if (removed.length) {
+        const turns = await tx.all<TurnRecord>("turns", sessionId, "sessionId");
+        const used = new Set(turns.flatMap(turn => turn.attachments ?? []).map(ref => ref.id));
+        for (const ref of removed) if (!used.has(ref.id)) tx.remove("attachments", [sessionId, ref.id]);
+      }
+      tx.put("drafts", { sessionId, ...draft });
+    });
   }
 
   /** Restore a complete draft after an optional application-level write queue settles. */
@@ -232,7 +256,57 @@ export class TurnRepository {
     if (afterWrites) await afterWrites;
     return this.transaction(async tx => {
       const draft = await tx.get<Partial<DraftState> | undefined>("drafts", sessionId);
-      return snapshotDraft(draft ?? {});
+      const state = snapshotDraft(draft ?? {});
+      if (state.sharedPages === undefined) {
+        const pages = await this.historicalSharedPages(tx, sessionId);
+        if (pages) state.sharedPages = pages;
+      }
+      return state;
+    });
+  }
+
+  /** Derive previous versions' shared pages from committed turns, choosing the newest snapshot per URL. */
+  private async historicalSharedPages(tx: HistoryChange, sessionId: string): Promise<SharedPage[] | undefined> {
+    const turns = (await tx.all<TurnRecord>("turns", sessionId, "sessionId")).sort((a, b) => a.createdAt - b.createdAt);
+    if (!turns.length) return undefined;
+    const pages = new Map<string, SharedPage>();
+    for (const turn of turns) {
+      if (turn.pageIdentities !== undefined) pages.clear();
+      for (const id of turn.materialIds) {
+        const material = await tx.get<StoredMaterial | undefined>("materials", [sessionId, id]);
+        if (!material || material.kind !== "page") continue;
+        pages.set(material.source.url, { identity: snapshotDocumentIdentity(material.source), title: material.source.title, snapshotId: id });
+      }
+    }
+    return pages.size || turns.at(-1)?.pageIdentities !== undefined ? [...pages.values()] : undefined;
+  }
+
+  async getSharedPages(sessionId: string): Promise<SharedPage[] | undefined> {
+    return this.transaction(async tx => {
+      const draft = await tx.get<DraftState | undefined>("drafts", sessionId);
+      return draft?.sharedPages !== undefined ? snapshotSharedPages(draft.sharedPages) : this.historicalSharedPages(tx, sessionId);
+    });
+  }
+
+  async addAttachment(sessionId: string, file: File, source?: SharedPage): Promise<AttachmentRef> {
+    if (!sessionId || sessionId.length > 200) throw new ExecutionError("invalid_draft");
+    const { ref, dataUrl } = await readAttachmentFile(file, source);
+    await this.transaction(async tx => { tx.add("attachments", { sessionId, id: ref.id, ref, dataUrl }); });
+    return ref;
+  }
+
+  async getAttachmentDataUrl(sessionId: string, raw: AttachmentRef): Promise<string> {
+    const ref = snapshotAttachment(raw);
+    return this.transaction(tx => attachmentBytes(tx, sessionId, ref));
+  }
+
+  /** Drop an abandoned picker result; a committed draft or historical turn owns its bytes. */
+  async releaseAttachment(sessionId: string, id: string): Promise<void> {
+    await this.transaction(async tx => {
+      const draft = await tx.get<DraftState | undefined>("drafts", sessionId);
+      if (draft?.attachments?.some(ref => ref.id === id)) return;
+      const turns = await tx.all<TurnRecord>("turns", sessionId, "sessionId");
+      if (!turns.some(turn => turn.attachments?.some(ref => ref.id === id))) tx.remove("attachments", [sessionId, id]);
     });
   }
 

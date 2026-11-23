@@ -342,8 +342,24 @@ export async function listModels(accessToken: string, options: { signal?: AbortS
   if (!models.length) throw new ProtocolError("no_visible_subscription_models");
   return models;
 }
-/** Plain-text conversation input accepted by the provider transport. */
-export interface InputMessage { role: "user" | "assistant" | "system" | "developer"; content: string }
+/** Local material payloads supported by both Responses routes. */
+export type BinaryInput =
+  | { type: "input_image"; image_url: string; detail: "auto" }
+  | { type: "input_file"; filename: string; file_data: string };
+export interface InputMessage {
+  role: "user" | "assistant" | "system" | "developer";
+  content: string;
+  binaries?: BinaryInput[];
+}
+
+/** Text-only conversations retain the original wire format. */
+export function responseMessage(message: InputMessage, role = message.role) {
+  if (!message.binaries?.length) return { role, content: message.content };
+  const binaries = message.binaries.map(part => part.type === "input_image"
+    ? { type: part.type, image_url: part.image_url, detail: part.detail }
+    : { type: part.type, filename: part.filename, file_data: part.file_data });
+  return { role, content: [{ type: "input_text" as const, text: message.content }, ...binaries] };
+}
 /** Send one streaming inference request; cancellation or failure never replays a generation. */
 export async function executeResponse(options: {
   accessToken: string; model: string; input: InputMessage[]; signal: AbortSignal;
@@ -356,7 +372,7 @@ export async function executeResponse(options: {
     response = await (options.fetch ?? fetch)(`${RESOURCE}/responses`, {
       method: "POST", credentials: "omit", cache: "no-store", redirect: "error", signal,
       headers: { Authorization: `Bearer ${options.accessToken}`, "Content-Type": "application/json", Accept: "text/event-stream" },
-      body: JSON.stringify({ model: options.model, input: options.input, store: false, stream: true }),
+      body: JSON.stringify({ model: options.model, input: options.input.map(item => responseMessage(item)), store: false, stream: true }),
     });
   } catch { abortCheck(signal); throw new ProtocolError("responses_network_or_timeout"); }
   abortCheck(signal);

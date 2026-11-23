@@ -64,7 +64,9 @@ function hostedSearchResponse(input: Record<string, unknown>[], namespaced: bool
   const result = input.find(item => item.type === "function_call_output" && item.call_id === "fixture-material");
   if (!result) {
     const lastUser = input.filter(item => item.role === "user").at(-1);
-    const context = JSON.parse(String(lastUser?.content).split("\n").at(-1)!) as { sources: { materialVersionId: string }[] };
+    const content = Array.isArray(lastUser?.content) ? lastUser.content.find(part => part.type === "input_text")?.text : lastUser?.content;
+    const context = JSON.parse(String(content).split("\n").at(-1)!) as { sources: { materialVersionId: string }[] };
+    if (!context.sources?.length) return eventsResponse([{ type: "response.output_text.delta", delta: "已读取本轮附件。" }, { type: "response.completed", response: { status: "completed", output: [] } }]);
     const material = { type: "function_call", id: "fc_fixture", call_id: "fixture-material", ...(namespaced ? { namespace: "page2models" } : {}), name: "read_material",
       arguments: JSON.stringify({ materialVersionId: context.sources[0]!.materialVersionId, start: null, end: null }) };
     return eventsResponse([

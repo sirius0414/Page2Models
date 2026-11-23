@@ -1,6 +1,6 @@
 import { feedbackUrl, privacyPolicyUrl } from "./project-links";
 /** Execution-page entry point: coordinates authentication, persisted conversations, page reads, and UI state. */
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { createSubscription } from "./auth/subscription";
 import type { TokenStatus } from "./auth/token-session";
@@ -16,21 +16,28 @@ import { TaskRunner } from "./execution/runner";
 import { prepareContext } from "./execution/context";
 import { ExecutionError, type SessionRecord, type TurnRecord, type TurnStatus } from "./execution/types";
 import { Diagnostics } from "./diagnostics";
-import { MarkdownAnswer, CopyButton } from "./ui/markdown";
+import { CopyButton } from "./ui/markdown";
+import { AnswerWithSources } from "./ui/answer-with-sources";
 import { MaterialCard, TurnMaterials } from "./ui/materials";
 import { ConnectionsSettings, connectionStore } from "./ui/connections";
 import { credentials, type ConnectionRevision } from "./providers/connections";
 import { createProviderAdapter } from "./providers/adapter";
 import { ReasoningPicker, effortLabels } from "./ui/reasoning-picker";
 import { executeMode } from "./execution/agent";
-import { authorizeSend, requireApiPermission } from "./execution/preflight";
+import { validateSendConnection, requireApiPermission } from "./execution/preflight";
 import { ToolRunner } from "./tools/runner";
 import { ToolError } from "./tools/types";
 import { ToolEvidence, sourceReferences } from "./ui/tool-evidence";
 import type { AgentState } from "./execution/agent-state";
-import { MaterialError, snapshotDocumentIdentity, snapshotMaterials, type MaterialSnapshot, type DraftState } from "./materials/types";
-import { getCurrentPage, capturePage, grantCurrentDocument, rememberSite, listSites, revokeSite, revokeDocument,
+import { MaterialError, sameDocument, snapshotMaterials, type MaterialSnapshot, type DraftState } from "./materials/types";
+import { grantCurrentDocument, rememberSite, listSites, revokeSite, revokeDocument,
   peekSelections, acknowledgeSelections, discardPendingSelection, subscribePageChanges, type PageInfo } from "./pages/bridge";
+import { authorizeSelectedPages, captureSelectedPage, listPageTabs, reopenSelectedPage, watchSidebarContext,
+  type SidebarContext, type SidebarScreenshot } from "./pages/sidebar-bridge";
+import { snapshotAttachments, type AttachmentRef, type SharedPage } from "./materials/attachments";
+import { ChatMenu, ComposerAddMenu, ContextTray, type ContextItem } from "./ui/sidebar-controls";
+import { TurnAttachments } from "./ui/turn-attachments";
+import { resolvePages, screenshotFile, sharedPage } from "./ui/composer-context";
 import "./ui/markdown.css";
 import "./app.css";
 import "./ui/connections.css";
@@ -65,6 +72,14 @@ function safeError(error: unknown): string {
 /** Map recoverable failures to guidance while keeping diagnostic codes available for unknown cases. */
 function message(code: string): string {
   const messages: Record<string, string> = {
+    attachment_type_unsupported: "文件格式或内容不匹配。请选择图片、UTF-8 文本、代码、CSV 或 PDF。",
+    attachment_size_invalid: "请选择非空且不超过 8 MiB 的文件。",
+    attachment_text_encoding: "文本文件须使用 UTF-8 编码。",
+    invalid_attachment: "附件格式无效，请重新选择文件。",
+    attachment_budget_exceeded: "本轮附件与相关历史文件超过 16 MiB，请移除部分附件或新建对话。",
+    attachment_not_found: "找不到已保存的附件，请重新添加。",
+    attachment_input_unsupported: "此模型服务拒绝了图片或文件输入。请将问题和附件放回输入框后调整。",
+    invalid_shared_pages: "选择的页面过多或已失效，请检查标签页列表。",
     credential_storage_failed: "凭据保存或恢复失败，请检查浏览器存储后重试。尚未确认保存成功。",
     credential_restore_invalid: "保存的登录信息不完整，请重新登录；对话和草稿仍保留。",
     credential_rotation_interrupted: "上次令牌更新或退出过程被中断，无法确认会话状态，请重新登录。",
@@ -95,6 +110,9 @@ function message(code: string): string {
     page_permission_denied: "浏览器未授予网页访问权限。草稿已保留，可再次发送。",
     page_permission_revoked: "网页访问权限已撤销。草稿已保留，可再次发送。",
     page_document_changed: "当前网页已切换或重新加载。请核对页面后再次发送，草稿已保留。",
+    page_capture_gesture_required: "请在要截图的网页点击 Chrome 工具栏上的 Page2Models 图标，再从「＋」选择截图。",
+    page_capture_view_changed: "网页的滚动位置、缩放或视口已变化，请重新框选。",
+    page_capture_too_large: "裁图过大，请缩小选框后重试。",
     page_loading: "页面仍在加载，请完成加载后再试；草稿已保留。",
     page_unavailable: "来源标签已关闭或不可访问；草稿和保存摘录仍保留。",
     selection_lost: "选区已消失，请回到原文重新选择。已有草稿未变。",
@@ -233,6 +251,14 @@ function App() {
   // Page revisions discard late bridge responses after navigation or a newer refresh request.
   const [sendRequest, setSendRequest] = useState<SendDisclosure>();
   const [currentPage, setCurrentPage] = useState<PageInfo | null>(null);
+  const [tabs, setTabs] = useState<PageInfo[]>([]);
+  const [selection, setSelection] = useState<MaterialSnapshot | null>(null);
+  const dismissedSelection = useRef<string | undefined>(undefined);
+  const [screenPreview, setScreenPreview] = useState<SidebarScreenshot | null>(null);
+  const sidebar = useRef<SidebarContext | null>(null);
+  const captureInFlight = useRef(false);
+  const [sendAfterCapture, setSendAfterCapture] = useState(false);
+  const queuedScreenSend = useRef(false);
   const [pendingSelection, setPendingSelection] = useState<PageInfo | null>(null);
   const [sites, setSites] = useState<string[]>([]);
   const [pageBusy, setPageBusy] = useState(false);
@@ -262,8 +288,17 @@ function App() {
   // History and draft must both belong to this session before a send can consume either snapshot.
   const canSend = ready && active && !pending && !running && connectionReady && modelAvailable && accountMatches &&
     !pageBusy && draftSession === sessionId && historySession === sessionId;
-  const sendTarget: SendTarget | undefined = canSend && currentPage ? {
-    page: currentPage.identity, connectionId: selectedConnectionId, modelId: selectedModel, sessionId,
+  const selectedPages = draftState.sharedPages ?? [];
+  const resolved = useMemo(() => resolvePages(draftState.sharedPages ?? [], tabs, savedMaterials),
+    [draftState.sharedPages, tabs, savedMaterials]);
+  const attachments = draftState.attachments ?? [];
+  const editing = active && ready && !running && !pending && !pageBusy && draftSession === sessionId;
+  const hasDraft = !!draft.trim() || draftMaterials.length > 0 || attachments.length > 0 || !!selection;
+  const liveSelection = selection && !draftMaterials.some(item => item.id === selection.id) ? selection : null;
+  const contextKey = JSON.stringify(resolved.map(({ page, live, snapshot }) =>
+    [page.identity, live ? "live" : snapshot?.id ?? "missing"]));
+  const sendTarget: SendTarget | undefined = canSend ? {
+    contextKey: sendRequest?.probe ? JSON.stringify(currentPage?.identity) : contextKey, connectionId: selectedConnectionId, modelId: selectedModel, sessionId,
     accountId: usesSubscription ? `${status.clientId}:${status.subject}` : apiConnection!.accountRegistrationId,
   } : undefined;
   const connectionHint = !inExtension ? "当前为界面预览，请在扩展中使用。"
@@ -370,7 +405,16 @@ function App() {
     setDraftSession(null);
     // Restore after queued writes so switching sessions cannot resurrect an older draft.
     const writesBeforeRestore = draftWrites.current;
-    void repository.getDraftState(sessionId, writesBeforeRestore).then(value => {
+    void repository.getDraftState(sessionId, writesBeforeRestore).then(async value => {
+      if (cancelled) return;
+      if (value.sharedPages === undefined) {
+        const previous = (await repository.listSessions()).some(item => item.id === sessionId);
+        const available = !previous && hasPageBridge ? await listPageTabs().catch(() => [] as PageInfo[]) : [];
+        const page = available.find(tab => tab.tabActive);
+        if (cancelled) return;
+        value = { ...value, sharedPages: page ? [sharedPage(page)] : [] };
+        if (active) await persistDraft(value, sessionId);
+      }
       if (!cancelled) { showDraft(value, sessionId); setDraftSession(sessionId); }
     }).catch(() => setNotice("无法恢复草稿，请检查扩展存储。"));
     if (active && inExtension) void chrome.storage.local.set({ activeSessionId: sessionId }).catch(() => setNotice("最近会话尚未保存，扩展存储写入失败。"));
@@ -385,7 +429,7 @@ function App() {
 
   /** Snapshot and serialize draft writes so slow storage cannot overwrite newer typing or citations. */
   function persistDraft(value: DraftState, id = sessionId): Promise<void> {
-    const frozen = { text: value.text, materials: snapshotMaterials(value.materials), mode: value.mode, reasoningEffort: value.reasoningEffort };
+    const frozen = structuredClone(value);
     const write = draftWrites.current.catch(() => {}).then(() => repository.saveDraftState(id, frozen));
     draftWrites.current = write;
     return write;
@@ -404,10 +448,11 @@ function App() {
     if (!hasPageBridge) return;
     const request = ++pageRevision.current;
     try {
-      const page = await getCurrentPage();
-      if (request === pageRevision.current) { setCurrentPage(page); setPageError(""); }
+      const available = await listPageTabs();
+      const page = available.find(tab => tab.tabActive) ?? null;
+      if (request === pageRevision.current) { setCurrentPage(page); setTabs(available); setPageError(""); }
     } catch (error) {
-      if (request === pageRevision.current) { setCurrentPage(null); setPageError(message(safeError(error))); }
+      if (request === pageRevision.current) { setCurrentPage(null); setTabs([]); setPageError(message(safeError(error))); }
     }
   }
 
@@ -449,6 +494,30 @@ function App() {
     return () => { ++pageRevision.current; window.removeEventListener("focus", update); document.removeEventListener("visibilitychange", visible); unsubscribe(); };
   }, [ready, active, sessionId, draftSession, pending, running]);
 
+  // Tie live selection and tab marks to the mounted owner. Ignore stale events across chat switches.
+  useEffect(() => {
+    if (!hasPageBridge || !active || !ready || draftSession !== sessionId) return;
+    let disposed = false;
+    const watcher = watchSidebarContext(sessionId, value => {
+      if (!disposed && value && !actionInFlight && value.id !== dismissedSelection.current) {
+        dismissedSelection.current = undefined; setSelection(value);
+      }
+    });
+    sidebar.current = watcher;
+    return () => {
+      disposed = true; watcher.dispose(); sidebar.current = null; dismissedSelection.current = undefined;
+      setSelection(null); setScreenPreview(null);
+    };
+  }, [active, ready, draftSession, sessionId]);
+  useEffect(() => {
+    sidebar.current?.setPages((draftState.sharedPages ?? []).flatMap(page =>
+      tabs.some(tab => sameDocument(tab.identity, page.identity)) ? [page.identity] : []),
+      view === "chat" && editing && !sendRequest ? currentPage?.identity ?? null : null);
+  }, [draftState.sharedPages, tabs, currentPage, view, editing, sendRequest, draftSession, sessionId]);
+  useEffect(() => {
+    setSelection(null); dismissedSelection.current = undefined;
+  }, [currentPage?.identity.documentId, currentPage?.identity.navigationEpoch, currentPage?.permission, currentPage?.browserPermission]);
+
   // Reload remembered sites when entering a settings page.
   useEffect(() => {
     if (hasPageBridge && view === "settings") void listSites().then(setSites).catch(error => reportError(safeError(error)));
@@ -471,10 +540,11 @@ function App() {
 
   /** Switch context only when no action or unsaved new-session draft would be displaced. */
   function openSession(id: string) {
-    if (!ready || pending || running || pageBusy || actionInFlight || runner?.busy || (id !== sessionId && !session && (!!draft.trim() || !!draftMaterials.length))) return;
+    if (!ready || pending || running || pageBusy || actionInFlight || runner?.busy || (id !== sessionId && !session && hasDraft)) return;
     if (!active && !sessions.some(item => item.id === id)) return;
     if (id !== sessionId) {
-      setDraftSession(null); setHistorySession(null); setTurns([]); setSavedMaterials([]); setAgentStates([]);
+      queuedScreenSend.current = false; setSendAfterCapture(false);
+      setSelection(null); setScreenPreview(null); setDraftSession(null); setHistorySession(null); setTurns([]); setSavedMaterials([]); setAgentStates([]);
       showDraft({ text: "", materials: [] }, id); setSessionId(id);
       followLatest.current = true; setShowLatest(false);
     }
@@ -510,6 +580,119 @@ function App() {
     });
   }
 
+  function toggleTab(tabId: number) {
+    const tab = tabs.find(item => item.identity.tabId === tabId);
+    if (!tab || !editing) return;
+    const pages = draftValue.current.sharedPages ?? [];
+    const included = pages.some(item => sameDocument(item.identity, tab.identity));
+    updateDraft({ sharedPages: included ? pages.filter(item => !sameDocument(item.identity, tab.identity)) : [...pages, sharedPage(tab)] });
+  }
+
+  async function refreshSource(page: SharedPage) {
+    if (!editing) return;
+    setPageBusy(true);
+    try {
+      const live = await reopenSelectedPage(page.identity);
+      if (activeSession.current !== sessionId) return;
+      const pages = draftValue.current.sharedPages ?? [];
+      const alreadySelected = pages.some(item => !sameDocument(item.identity, page.identity) && sameDocument(item.identity, live.identity));
+      updateDraft({ sharedPages: pages.flatMap(item => sameDocument(item.identity, page.identity)
+        ? alreadySelected ? [] : [{ ...sharedPage(live), snapshotId: page.snapshotId }] : [item]) });
+      await refreshPage();
+    } catch (error) { reportError(safeError(error)); }
+    finally { setPageBusy(false); }
+  }
+
+  async function addFiles(files: File[], source?: SharedPage) {
+    if (!files.length || activeSession.current !== sessionId) return false;
+    const added: AttachmentRef[] = [];
+    const errors: string[] = [];
+    setPageBusy(true);
+    try {
+      for (const file of files) {
+        try { added.push(await repository.addAttachment(sessionId, file, source)); }
+        catch (error) { errors.push(file.name + " · " + message(safeError(error))); }
+      }
+      if (activeSession.current !== sessionId || draftValue.current.sessionId !== sessionId) return false;
+      const next = { ...draftValue.current, attachments: snapshotAttachments([...(draftValue.current.attachments ?? []), ...added]) };
+      await persistDraftAfterDisplay(next);
+      if (errors.length) setNotice(errors.join(" / "));
+      return added.length > 0;
+    } catch (error) { reportError(safeError(error)); return false; }
+    finally {
+      await Promise.all(added.filter(ref => !(draftValue.current.sessionId === sessionId &&
+        draftValue.current.attachments?.some(item => item.id === ref.id))).map(ref => repository.releaseAttachment(sessionId, ref.id).catch(() => {})));
+      setPageBusy(false);
+    }
+  }
+
+  async function persistDraftAfterDisplay(next: DraftState) {
+    showDraft(next, sessionId);
+    await persistDraft(next);
+  }
+
+  async function removeAttachment(id: string) {
+    if (!editing) return;
+    try {
+      await persistDraftAfterDisplay({ ...draftValue.current, attachments: (draftValue.current.attachments ?? []).filter(item => item.id !== id) });
+      await repository.releaseAttachment(sessionId, id);
+    } catch (error) { reportError(safeError(error)); }
+  }
+
+  async function selectScreen() {
+    if (!editing || captureInFlight.current || !currentPage || !sidebar.current) return;
+    const controller = sidebar.current;
+    captureInFlight.current = true;
+    try {
+      const page = !currentPage.browserPermission || currentPage.permission === "required" ? await grantCurrentDocument(currentPage) : currentPage;
+      const shot = await controller.captureScreenshot(page, preview => {
+        if (sidebar.current === controller) setScreenPreview(preview);
+      });
+      if (shot && sidebar.current === controller) {
+        const added = await addFiles([screenshotFile(shot.dataUrl, shot.capturedAt)], { identity: shot.source, title: shot.source.title });
+        if (added && queuedScreenSend.current) setSendAfterCapture(true);
+      }
+    } catch (error) { if (sidebar.current === controller) reportError(safeError(error)); }
+    finally { captureInFlight.current = false; queuedScreenSend.current = false; setScreenPreview(null); }
+  }
+
+  function attachmentItem(ref: AttachmentRef, index?: number): ContextItem {
+    return { id: ref.id, kind: ref.kind, title: index === undefined ? ref.name : `A${index + 1} · ${ref.name}`,
+      detail: ref.source?.title ?? `${Math.max(1, Math.ceil(ref.size / 1024))} KB`,
+      url: ref.source?.url, loadDataUrl: () => repository.getAttachmentDataUrl(sessionId, ref) };
+  }
+
+  const draftItems: ContextItem[] = [
+    ...resolved.map(({ page, live, snapshot }): ContextItem => ({
+      id: "page:" + JSON.stringify(page.identity), kind: "page", title: page.title, url: page.identity.url, text: !live ? snapshot?.text : undefined,
+      detail: live ? live.browserPermission && live.permission !== "required" ? "发送时读取" : "发送时授权" :
+        snapshot ? "已存快照 · " + new Date(snapshot.capturedAt).toLocaleString("zh-CN") : "尚无快照",
+      onRemove: editing ? () => updateDraft({ sharedPages: selectedPages.filter(item => !sameDocument(item.identity, page.identity)) }) : undefined,
+      refreshLabel: live ? "允许读取网页" : undefined,
+      onRefresh: !editing ? undefined : !live ? () => void refreshSource(page) :
+        !live.browserPermission || live.permission === "required" ? () => void authorizePage(live) : undefined,
+    })),
+    ...draftMaterials.map((material): ContextItem => ({
+      id: material.id, kind: "selection", title: material.source.title, url: material.source.url, text: material.text, detail: "已固定",
+      onRemove: editing ? () => {
+        dismissedSelection.current = material.id;
+        if (selection?.id === material.id) setSelection(null);
+        updateDraft({ materials: draftValue.current.materials.filter(item => item.id !== material.id) });
+      } : undefined,
+    })),
+    ...(liveSelection ? [{ id: "live-selection", kind: "selection" as const, title: liveSelection.source.title,
+      url: liveSelection.source.url, text: liveSelection.text, detail: "当前选区",
+      onPin: editing ? () => { updateDraft({ materials: [...draftValue.current.materials, liveSelection] }); setSelection(null); } : undefined,
+      onRemove: editing ? () => { dismissedSelection.current = liveSelection.id; setSelection(null); } : undefined }] : []),
+    ...attachments.map(ref => ({ ...attachmentItem(ref), onRemove: editing ? () => void removeAttachment(ref.id) : undefined })),
+    ...(screenPreview ? [{ id: "screen-preview", kind: "image" as const, title: "框选预览", detail: "调整选框或点击输入框完成",
+      previewUrl: screenPreview.dataUrl }] : []),
+  ];
+  useEffect(() => {
+    if (!sendAfterCapture || !canSend || captureInFlight.current) return;
+    setSendAfterCapture(false); send();
+  }, [sendAfterCapture, canSend]);
+
   /** Freeze the send intent, validate access, persist a turn, and execute the chosen answer mode. */
   function send(prompt = draft, consumeDraft = true) {
     if (!runner || !prompt.trim() || !canSend || runner.busy) return;
@@ -520,17 +703,26 @@ function App() {
     const frozenEffort = consumeDraft ? draftValue.current.reasoningEffort : undefined;
     const frozenConnection = apiConnection ? structuredClone(apiConnection) : undefined;
     const frozenSubscription = usesSubscription;
-    const frozenMaterials = consumeDraft ? snapshotMaterials(draftValue.current.materials) : [];
-    if (!hasPageBridge || !currentPage || !sendTarget) {
-      reportError(hasPageBridge ? "page_unsupported" : "page_bridge_unavailable");
-      return;
+    if (captureInFlight.current && consumeDraft) {
+      queuedScreenSend.current = true; sidebar.current?.finishScreenshot(); return;
     }
-    const pageAtSend = { ...currentPage, identity: snapshotDocumentIdentity(currentPage.identity) };
+    if (!hasPageBridge || !sendTarget) { reportError("page_bridge_unavailable"); return; }
+    const frozenMaterials = consumeDraft ? snapshotMaterials([...draftValue.current.materials, ...(liveSelection ? [liveSelection] : [])]) : [];
+    const frozenAttachments = consumeDraft ? structuredClone(draftValue.current.attachments ?? []) : [];
+    const pages = consumeDraft ? resolved : currentPage ? resolvePages([sharedPage(currentPage)], [currentPage], []) : [];
+    const missing = pages.find(item => !item.live && !item.snapshot);
+    if (missing) { setNotice(`「${missing.page.title}」尚无快照。请重新打开并更新，或从本轮移除。`); return; }
     const draftAtSend = draftValue.current;
     setSendRequest({
-      target: { ...sendTarget, page: pageAtSend.identity },
-      title: pageAtSend.title || pageAtSend.origin,
-      url: pageAtSend.identity.url,
+      target: { ...sendTarget, contextKey: consumeDraft ? contextKey : JSON.stringify(currentPage?.identity) },
+      probe: !consumeDraft,
+      sources: [
+        ...pages.map(({ page, live, snapshot }) => ({ name: page.title, url: page.identity.url,
+          detail: live ? "网页背景 · 读取所选文档正文" : "已存网页快照 · " + new Date(snapshot!.capturedAt).toLocaleString("zh-CN") })),
+        ...frozenMaterials.map(item => ({ name: item.source.title, url: item.source.url, detail: "重点引用 · " + item.text.slice(0, 120) })),
+        ...frozenAttachments.map(item => ({ name: item.name, url: item.source?.url, detail: "重点附件 · " + item.mimeType })),
+      ],
+      historyAttachments: turns.filter(turn => turn.status === "completed").reduce((count, turn) => count + (turn.attachments?.length ?? 0), 0),
       recipient: frozenConnection ? new URL(frozenConnection.baseUrl).origin : "https://api.openai.com",
       mode: frozenMode,
       confirm() {
@@ -552,25 +744,32 @@ function App() {
         if (frozenSubscription && !models.some(item => item.id === chosen)) throw new ExecutionError("model_unavailable");
         if (frozenConnection && !credentials.has(frozenConnection.id)) throw new ExecutionError("api_key_required");
         const registration = frozenSubscription ? `${auth.clientId}:${auth.subject}` : frozenConnection!.accountRegistrationId;
-        await authorizeSend(pageAtSend, frozenConnection, frozenMode);
-        const pageIdentity = pageAtSend.identity;
-        // The worker checks this exact document is still active before and after capture.
-        frozenMaterials.push(await capturePage(pageIdentity));
+        validateSendConnection(frozenConnection, frozenMode);
+        await authorizeSelectedPages(pages.flatMap(item => item.live ? [item.live] : []));
+        if (frozenConnection) await requireApiPermission(frozenConnection);
+        for (const { page, live, snapshot } of pages) {
+          try { frozenMaterials.push(live ? await captureSelectedPage(live.identity) : snapshot!); }
+          catch (error) { setNotice(`「${page.title}」：${message(safeError(error))}`); return; }
+        }
+        const pageIdentities = pages.map(item => item.live?.identity ?? item.snapshot!.source);
         const materials = [...new Map(frozenMaterials.map(item => [item.id, item])).values()];
         // Wait for queued draft writes before preparing context from the frozen send snapshot.
         await draftWrites.current;
         const { binding, messages: input, materials: preparedMaterials, manifest } = await prepareContext(repository, {
-          sessionId: frozenSessionId, registrationId: registration, modelId: chosen, prompt: prompt.trim(), materials, pageIdentity, mode: frozenMode,
+          sessionId: frozenSessionId, registrationId: registration, modelId: chosen, prompt: prompt.trim(), materials, pageIdentities, attachments: frozenAttachments, mode: frozenMode,
           binding: { connectionRevisionId: frozenSubscription ? `siwc:${registration}` : frozenConnection!.id, accountRegistrationId: registration, modelId: chosen },
         });
         let usedRefreshCount = 0;
         const result = await runner!.run({ requestId: crypto.randomUUID(), sessionId: frozenSessionId, binding, mode: frozenMode, reasoningEffort: frozenEffort,
-          prompt: prompt.trim(), materials: preparedMaterials, pageIdentity }, async context => {
+          prompt: prompt.trim(), materials: preparedMaterials, pageIdentities, attachments: frozenAttachments }, async context => {
           const { signal } = context;
           signal.throwIfAborted();
           // The runner persisted the turn before this callback, so clearing the draft cannot lose the question.
           if (consumeDraft) {
-            const nextDraft = { text: "", materials: [], mode: frozenMode, reasoningEffort: frozenEffort };
+            const nextDraft = { text: "", materials: [], attachments: [], mode: frozenMode, reasoningEffort: frozenEffort,
+              sharedPages: pages.map(({ page }, index) => ({ ...page, snapshotId: preparedMaterials.find(item =>
+                item.kind === "page" && sameDocument(item.source, pageIdentities[index]))?.id })) };
+            dismissedSelection.current = liveSelection?.id ?? draftValue.current.materials.at(-1)?.id; setSelection(null);
             await persistDraft(nextDraft, frozenSessionId);
             signal.throwIfAborted();
             if (activeSession.current === frozenSessionId) showDraft(nextDraft, frozenSessionId);
@@ -615,12 +814,12 @@ function App() {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  const canOpenConversation = ready && active && !pending && !running && !pageBusy && !(!session && (!!draft.trim() || !!draftMaterials.length));
+  const canOpenConversation = ready && active && !pending && !running && !pageBusy && !(!session && hasDraft);
   const defaultConnection = connections.find(item => item.id === connectionId && !item.deleted);
   const defaultConnectionName = !storeEdition && connectionId === "siwc" ? "ChatGPT 订阅" : defaultConnection?.label ?? "尚未设置";
   const thinkSearchHint = "由所选模型服务托管网页搜索";
   const composerHint = running ? "本轮设置已锁定" : pending ? "正在处理…" : mode === "think" ? thinkSearchHint : "";
-  const pageHint = hasPageBridge && !currentPage ? pageError || "请打开可读取的 HTML 文档。" : "";
+  const pageHint = pageError;
   const promptDescription = [pageHint && "composer-page", composerHint && "composer-hint"].filter(Boolean).join(" ");
 
   /** Navigate within the execution document and optionally reset connection-detail navigation. */
@@ -657,15 +856,10 @@ function App() {
     {sendRequest && <SendConfirmation request={sendRequest} current={sendTarget} onCancel={() => setSendRequest(undefined)} />}
     <section className="chat-view" hidden={view !== "chat"} aria-label="对话">
       <header className="app-header">
-        <div className="wordmark"><span className="brand-mark" aria-hidden="true">p<span>2</span></span><h1>Page2Models</h1></div>
-        <div className="chat-header-actions">
-          <button className="text-button materials-button" title="当前对话材料" onClick={() => setView("materials")}>材料 {savedMaterials.length}</button>
-          <button className="icon-button" aria-label="新建对话" title="新建对话" disabled={!canOpenConversation} onClick={() => openSession(crypto.randomUUID())}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg></button>
-          <button className="icon-button" aria-label="历史对话" title="历史对话" onClick={() => setView("history")}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6M12 7v5l3 2" /></svg></button>
-          <button ref={settingsButton} className="icon-button" aria-label="打开设置" title="设置" onClick={() => openSettings()}>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="m9.5 4 .6-2h3.8l.6 2 2 .9 1.8-.5 1.9 3.2-1.3 1.5.2 2.2 1.4 1.4-1.8 3.3-2-.4-1.8 1.2-.5 2.2h-3.8l-.7-2-2-.9-1.9.5-1.9-3.3 1.4-1.6-.1-2.1-1.5-1.4L6.3 5l2 .4Z" transform="translate(0 1)"/><circle cx="12" cy="12" r="3.2"/></svg>
-          </button>
-        </div>
+        <div className="wordmark"><img className="sidebar-brand-icon" src="icons/page-48.png" alt="" /><h1>Page2Models</h1></div>
+        <ChatMenu sessions={sessions} currentId={sessionId} canSwitch={ready && !pending && !running && !pageBusy && (!!session || !hasDraft)}
+          triggerRef={settingsButton} onSession={openSession} onHistory={() => setView("history")} onMaterials={() => setView("materials")}
+          onSettings={() => openSettings()} />
       </header>
       {(connectionHint || notice) && <div className="connection-notice" role="status">
         <span className="status-dot" aria-hidden="true" /><span>{notice || connectionHint}</span>
@@ -679,32 +873,39 @@ function App() {
         }}>
           <div className="messages-content">
             {!turns.length && <div className="empty-state">
-              <div className="empty-symbol" aria-hidden="true">✳</div>
-              <h2>{ready ? "从一个问题开始" : "正在准备对话"}</h2>
-              <p>把想法写下来，一起理清思路。</p>
+              <img className="empty-symbol" src="icons/page-48.png" width="42" height="42" alt="" />
+              <h2>{ready ? "有什么想了解的？" : "正在准备对话"}</h2>
+              {(liveSelection || draftMaterials.length > 0 || selectedPages.length > 0) && <button type="button" className="empty-suggestion"
+                disabled={!editing || !!draft.trim()} onClick={() => {
+                  updateDraft({ text: liveSelection || draftMaterials.length ? "请结合上下文解释所选内容。" : "请总结所选网页的要点。" });
+                  promptInput.current?.focus();
+                }}>{liveSelection || draftMaterials.length ? "解释所选内容" : "总结所选网页"}</button>}
             </div>}
             {turns.map(turn => {
               const state = agentStates.find(state => state.turnId === turn.id);
               return <article className="turn" key={turn.id} aria-label="问答">
               <div className="user-message"><span className="sr-only">你：</span><div className="prompt">{turn.prompt}</div></div>
-              <TurnMaterials ids={turn.materialIds} materials={savedMaterials} />
               <div className="assistant-message">
                 <div className="assistant-label"><span className="assistant-symbol" aria-hidden="true">✳</span>Page2Models <span className="mode-badge">{turn.mode === "think" ? "Think" : "Fast"}{turn.reasoningEffort && ` · 思考强度 ${effortLabels[turn.reasoningEffort]}`}</span></div>
                 <ToolEvidence state={state} states={agentStates} />
-                {turn.output ? <MarkdownAnswer text={turn.output} transcript={state?.transcript} sourceReferences={sourceReferences(state, agentStates, savedMaterials, turn.materialIds)} /> : <p className="answer-placeholder">{
+                {turn.output ? <AnswerWithSources text={turn.output} transcript={state?.transcript}
+                  materials={turn.materialIds.map(id => savedMaterials.find(material => material.id === id))}
+                  attachments={(turn.attachments ?? []).map((ref, index) => attachmentItem(ref, index))} sourceReferences={sourceReferences(state, agentStates, savedMaterials, turn.materialIds)} /> : <p className="answer-placeholder">{
                   turn.status === "running" ? "正在等待回复…" : turn.status === "queued" ? "问题已保存，等待回答…" : "本轮没有回答内容。"
                 }</p>}
+                <TurnMaterials ids={turn.materialIds} materials={savedMaterials} />
+                <TurnAttachments refs={turn.attachments} describe={attachmentItem} />
                 <div className="answer-actions">
                   <span className={`turn-status ${turn.status}`} role="status">{turnText[turn.status]}</span>
                   {!!turn.output && <CopyButton text={turn.output} label="复制回答" />}
                 </div>
                 {turn.errorCode && <p className="turn-error">{message(turn.errorCode)} {settingsForError(turn.errorCode) && <button className="text-button" onClick={() => openRecovery(settingsForError(turn.errorCode!)!)}>去配置</button>}</p>}
                 {["failed", "interrupted", "cancelled"].includes(turn.status) && <button className="text-button restore-prompt"
-                  disabled={!active || pending || running || draftSession !== sessionId || !!draft.trim() || !!draftMaterials.length}
+                  disabled={!active || pending || running || draftSession !== sessionId || hasDraft}
                   title={draft.trim() ? "请先处理当前草稿，以免覆盖。" : "将问题放回输入框，由你决定是否再次发送"}
                   onClick={() => {
                     updateDraft({ text: turn.prompt, materials: savedMaterials.filter(item => turn.materialIds.includes(item.id) && item.kind === "selection"),
-                      mode: turn.mode ?? "fast", reasoningEffort: turn.reasoningEffort });
+                      attachments: turn.attachments ?? [], mode: turn.mode ?? "fast", reasoningEffort: turn.reasoningEffort });
                     promptInput.current?.focus();
                   }}>将问题放回输入框</button>}
               </div>
@@ -722,12 +923,9 @@ function App() {
             <div className="row"><button type="button" className="text-button" disabled={pageBusy || pending || running || !active} onClick={() => authorizePage(pendingSelection)}>允许加入选区</button>
               <button type="button" className="text-button" disabled={pageBusy} onClick={() => void discardPendingSelection().then(() => setPendingSelection(null)).catch(error => reportError(safeError(error)))}>拒绝</button></div>
           </div>}
-          {!!draftMaterials.length && <div className="draft-materials" aria-label="草稿引用">
-            {draftMaterials.map(material => <MaterialCard key={material.id} material={material}
-              onRemove={!pending && !running && active ? () => updateDraft({ materials: draftValue.current.materials.filter(item => item.id !== material.id) }) : undefined} />)}
-          </div>}
+          <ContextTray items={draftItems} />
           <label className="sr-only" htmlFor="prompt">输入问题</label>
-          <textarea ref={promptInput} id="prompt" rows={2} value={draft} maxLength={50_000}
+          <textarea ref={promptInput} id="prompt" rows={2} value={draft} maxLength={50_000} onFocus={() => sidebar.current?.finishScreenshot()}
             disabled={!active || pending || draftSession !== sessionId} onChange={event => updateDraft({ text: event.target.value })}
             placeholder="想问些什么？" aria-describedby={promptDescription || undefined} onKeyDown={event => {
               if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
@@ -736,6 +934,12 @@ function App() {
             }} />
           <div className="composer-toolbar">
             <div className="composer-options">
+              <ComposerAddMenu tabs={tabs.map(tab => ({ id: tab.identity.tabId, title: tab.title, url: tab.identity.url, iconUrl: tab.cachedIconUrl,
+                current: !!currentPage && sameDocument(tab.identity, currentPage.identity),
+                selected: selectedPages.some(page => sameDocument(page.identity, tab.identity)) }))}
+                canCapture={!!currentPage} canNewChat={canOpenConversation} disabled={!editing}
+                onOpen={() => void refreshPage()} onToggleTab={toggleTab} onCapture={() => void selectScreen()}
+                onFiles={files => void addFiles(files)} onNewChat={() => openSession(crypto.randomUUID())} />
               <div className="mode-selector" role="group" aria-label="本轮回答模式">
                 {(["fast", "think"] as const).map(value => <button key={value} type="button" aria-pressed={mode === value}
                   disabled={!active || pending || running || draftSession !== sessionId}
@@ -764,7 +968,6 @@ function App() {
       </header>
       <div className="settings-scroll" ref={settingsScroll}>
         <div className="settings-content">
-          <p className="section-eyebrow">PAGE2MODELS / {settingsPage === "home" ? "PREFERENCES" : "SETTINGS"}</p>
           <h1 ref={settingsTitle} tabIndex={-1}>{settingsPages[settingsPage].title}</h1>
           <p className="settings-intro">{settingsPages[settingsPage].description}</p>
           {running && <div className="notice running-notice" role="status"><span>回答仍在继续，随时可以返回查看。</span><button className="text-button" onClick={() => { runner?.cancel(); notify(); }}>停止生成</button></div>}
@@ -887,22 +1090,23 @@ function App() {
         <p className="settings-intro">{view === "materials" ? "查看本轮及历史回答引用的页面与选区快照。" : "从之前的阅读和问题继续。"}</p>
         <div hidden={view !== "history"}>
           <section className="conversation-library" aria-labelledby="history-title">
-            <div className="section-heading"><h2 id="history-title">保存在此浏览器</h2><button className="compact-button" disabled={!ready || !active || pending || running || pageBusy || (!!draft.trim() || !!draftMaterials.length) && !session} title={!session && (draft.trim() || draftMaterials.length) ? "请先发送或清空当前新会话的草稿" : "开始一个新的上下文"} onClick={() => openSession(crypto.randomUUID())}>＋ 新建对话</button></div>
+            <div className="section-heading"><h2 id="history-title">保存在此浏览器</h2><button className="compact-button" disabled={!ready || !active || pending || running || pageBusy || hasDraft && !session} title={!session && (draft.trim() || draftMaterials.length) ? "请先发送或清空当前新会话的草稿" : "开始一个新的上下文"} onClick={() => openSession(crypto.randomUUID())}>＋ 新建对话</button></div>
             {!sessions.length && <p className="hint">发送第一个问题后，对话会保存在这里。</p>}
             <div className="history-list" aria-label="历史会话">
               {sessions.map(item => <button className={`history-item ${item.id === sessionId ? "selected" : ""}`} key={item.id}
-                disabled={!ready || pending || running || pageBusy || !session && (!!draft.trim() || !!draftMaterials.length) && item.id !== sessionId}
+                disabled={!ready || pending || running || pageBusy || !session && hasDraft && item.id !== sessionId}
                 aria-current={item.id === sessionId ? "true" : undefined} onClick={() => openSession(item.id)}>
                 <span className="history-title">{item.title}</span><span className="history-meta">{item.binding.modelId}<span>{new Date(item.updatedAt).toLocaleDateString("zh-CN", { month: "short", day: "numeric" })}</span></span>
               </button>)}
             </div>
-            {!session && (!!draft.trim() || !!draftMaterials.length) && <p className="hint">当前新对话还有草稿或引用，请先发送或清空，再切换会话。</p>}
+            {!session && hasDraft && <p className="hint">当前新对话还有草稿或引用，请先发送或清空，再切换会话。</p>}
             {(pending || running) && <p className="hint">当前操作结束后可以新建或切换对话。</p>}
           </section>
 
         </div>
         <div hidden={view !== "materials"}>
-          {savedMaterials.length ? <div className="materials-library">{savedMaterials.map(material => <MaterialCard key={material.id} material={material} />)}</div> : <div className="library-empty"><span aria-hidden="true">▧</span><h2>还没有保存的材料</h2><p>发送问题后，本次使用的网页与引用会出现在这里。</p></div>}
+          {view === "materials" && turns.some(turn => turn.attachments?.length) && <ContextTray items={[...new Map(turns.flatMap(turn => turn.attachments ?? []).map(ref => [ref.id, ref])).values()].map(ref => attachmentItem(ref))} />}
+          {savedMaterials.length ? <div className="materials-library">{savedMaterials.map(material => <MaterialCard key={material.id} material={material} />)}</div> : !turns.some(turn => turn.attachments?.length) && <div className="library-empty"><span aria-hidden="true">▧</span><h2>还没有保存的材料</h2><p>发送问题后，本次使用的网页与引用会出现在这里。</p></div>}
         </div>
       </div></div>
     </section>

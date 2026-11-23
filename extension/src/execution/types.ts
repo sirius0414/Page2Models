@@ -1,6 +1,7 @@
 /** Closed history schemas and input snapshots shared by the runner and repository. */
 import { isReasoningEffort, type ReasoningEffort } from "../providers/reasoning";
-import { snapshotDocumentIdentity, snapshotMaterials, type DocumentIdentity, type MaterialSnapshot } from "../materials/types";
+import { snapshotAttachments, type AttachmentRef } from "../materials/attachments";
+import { snapshotPageIdentities, snapshotDocumentIdentity, snapshotMaterials, type DocumentIdentity, type MaterialSnapshot } from "../materials/types";
 
 export type TurnStatus = "queued" | "running" | "completed" | "cancelled" | "failed" | "interrupted";
 /** Fast uses supplied context; Think may request registered read-only tools. */
@@ -30,6 +31,8 @@ export interface TurnInput {
   materialIds?: string[];
   materials?: MaterialSnapshot[];
   pageIdentity?: DocumentIdentity;
+  pageIdentities?: DocumentIdentity[];
+  attachments?: AttachmentRef[];
 }
 
 /** Conversation metadata, with activity timestamps for listing recent sessions first. */
@@ -52,6 +55,8 @@ export interface TurnRecord {
   reasoningEffort?: ReasoningEffort;
   materialIds: string[];
   pageIdentity?: DocumentIdentity;
+  pageIdentities?: DocumentIdentity[];
+  attachments?: AttachmentRef[];
   citationIds?: string[];
   output: string;
   status: TurnStatus;
@@ -113,6 +118,8 @@ export function snapshotInput(input: TurnInput): TurnInput & { materialIds: stri
     },
     materialIds,
     ...(materials.length ? { materials } : {}),
+    ...(input.pageIdentities !== undefined ? { pageIdentities: snapshotPageIdentities(input.pageIdentities) } : {}),
+    ...(input.attachments !== undefined ? { attachments: snapshotAttachments(input.attachments) } : {}),
     ...(input.pageIdentity ? { pageIdentity: snapshotDocumentIdentity(input.pageIdentity) } : {}),
   };
 }

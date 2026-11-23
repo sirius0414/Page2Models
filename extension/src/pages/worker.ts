@@ -1,8 +1,9 @@
 /** Trusted service-worker coordinator for document grants, capture, and selection delivery. */
 import { createMaterialSnapshot, snapshotDocumentIdentity, snapshotMaterial, type DocumentIdentity, type MaterialSnapshot } from "../materials/types";
 import { readOrigins, writeOrigins } from "../storage/local-value";
+import { createSidebarWorker } from "./sidebar-worker";
 import { pageDocumentAction } from "./extract";
-import { documentKey, isKnownPublicDocument, isSiwcCallbackUrl, isTrustedPageSender, pageUrl, permissionPattern, permissionPatternCovers, sameDocument, type PageInfo } from "./policy";
+import { cachedFavicon, documentKey, isKnownPublicDocument, isSiwcCallbackUrl, isTrustedPageSender, pageUrl, permissionPattern, permissionPatternCovers, sameDocument, type PageInfo } from "./policy";
 import type { SelectionInbox, SourceLocationResult } from "./bridge";
 
 // Bind asynchronous cleanup to the browser instance that issued the original grant.
@@ -34,7 +35,14 @@ const failedGrantWrites = new WeakMap<DocumentIdentity, DocumentIdentity | undef
 let initialized = false;
 // A revoke/regrant cycle must still invalidate captures started under the earlier permission.
 const permissionRevisions = new Map<string, number>();
-const bumpPermission = (origin: string) => permissionRevisions.set(origin, (permissionRevisions.get(origin) ?? 0) + 1);
+const bumpPermission = (origin: string) => {
+  permissionRevisions.set(origin, (permissionRevisions.get(origin) ?? 0) + 1);
+  sidebar.invalidateOrigins(value => value === origin);
+};
+const sidebar = createSidebarWorker(chrome, {
+  info, readable, selection: identity => capture(identity, "selection"),
+  captureGesture: identity => !!state.gestures[String(identity.tabId)] && sameDocument(identity, state.gestures[String(identity.tabId)]),
+});
 // Restore trusted state before handling events or exposing page metadata.
 const ready = (async () => {
   await chrome.storage.session.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
@@ -114,6 +122,7 @@ async function releaseUnusedOrigin(origin: string): Promise<void> {
 }
 /** Advance identity and clear document-scoped authorization after navigation. */
 function invalidate(tabId: number, url?: string, documentId?: string): void {
+  sidebar.invalidateTab(tabId);
   const key = String(tabId);
   const previous = state.navigation[key];
   const nextUrl = url ?? previous?.url ?? "";
@@ -157,7 +166,7 @@ async function info(identity: DocumentIdentity): Promise<PageInfo> {
   const browserPermission = durable || !!gesture && sameDocument(gesture, identity);
   const grant = state.grants[String(identity.tabId)];
   const permission = sites.includes(origin) && durable ? "site" : grant && sameDocument(grant, identity) ? "document" : isKnownPublicDocument(identity.url) ? "public" : "required";
-  return { identity, title: (tab.title ?? origin).slice(0, 2000), origin, permission, browserPermission };
+  return { identity, title: (tab.title ?? origin).slice(0, 2000), origin, permission, browserPermission, cachedIconUrl: cachedFavicon(chrome.runtime,identity.url), tabActive: tab.active };
 }
 /** Ignore browser-internal tabs and unsupported URLs in the active window. */
 async function currentPage(): Promise<PageInfo | null> {
@@ -182,11 +191,11 @@ async function readable(expected: DocumentIdentity, activeOnly = false): Promise
   return page;
 }
 /** Bind the injection result to one document and permission revision across every await. */
-async function capture(expected: DocumentIdentity, kind: "page" | "selection", expectedText?: string): Promise<MaterialSnapshot> {
+async function capture(expected: DocumentIdentity, kind: "page" | "selection", expectedText?: string, activeOnly = kind === "page"): Promise<MaterialSnapshot> {
   const origin = pageUrl(expected.url)!.origin;
   const permissionRevision = permissionRevisions.get(origin) ?? 0;
   const assertPermissionRevision = () => { if ((permissionRevisions.get(origin) ?? 0) !== permissionRevision) fail("page_permission_revoked"); };
-  await readable(expected, kind === "page"); assertPermissionRevision();
+  await readable(expected, activeOnly); assertPermissionRevision();
   let results;
   try {
     results = await chrome.scripting.executeScript({
@@ -194,7 +203,7 @@ async function capture(expected: DocumentIdentity, kind: "page" | "selection", e
       func: pageDocumentAction, args: [{ action: "capture", mode: kind, expectedUrl: expected.url, maxChars: 100_000, ...(expectedText !== undefined ? { expectedSelection: expectedText } : {}) }],
     });
   } catch { fail("page_read_failed"); }
-  await readable(expected, kind === "page"); assertPermissionRevision();
+  await readable(expected, activeOnly); assertPermissionRevision();
   const result = results[0];
   if (results.length !== 1 || result.frameId !== 0 || result.documentId !== expected.documentId) fail("page_document_changed");
   const data = result.result;
@@ -207,7 +216,7 @@ async function capture(expected: DocumentIdentity, kind: "page" | "selection", e
     kind, source: { ...expected, title: data.title }, capturedAt: Date.now(), text: data.text,
     scope: data.scope, ...(data.anchor ? { anchor: data.anchor } : {}),
   });
-  await readable(expected, kind === "page"); assertPermissionRevision();
+  await readable(expected, activeOnly); assertPermissionRevision();
   return material;
 }
 /** Persist a bounded inbox entry before notifying the UI that a delivery is ready. */
@@ -277,15 +286,59 @@ async function locate(raw: MaterialSnapshot): Promise<SourceLocationResult> {
 }
 
 /** Dispatch requests after initialization, projecting identities at the trust boundary. */
+/** Open or reuse an explicitly requested historical URL without disturbing the active tab. */
+const reopening = new Map<string, Promise<PageInfo>>();
+async function reopenPage(identity: DocumentIdentity, windowId: number): Promise<PageInfo> {
+  if (!pageUrl(identity.url) || !Number.isInteger(windowId) || windowId < 0) fail("page_invalid_message");
+  const key = JSON.stringify([windowId, identity.url]);
+  const inFlight = reopening.get(key);
+  if (inFlight) return inFlight;
+  const open = (async () => {
+    const tabs = await chrome.tabs.query({ windowId });
+    const matches = tabs.filter(tab => (tab.pendingUrl ?? tab.url) === identity.url);
+    const tab = matches.find(tab => tab.id === identity.tabId) ?? matches[0] ??
+      await chrome.tabs.create({ windowId, url: identity.url, active: false });
+    if (tab.id === undefined) fail("page_unavailable");
+    const deadline = Date.now() + 12_000;
+    do {
+      const current = await chrome.tabs.get(tab.id).catch(() => undefined);
+      if (!current) fail("page_unavailable");
+      if (current.pendingUrl && current.pendingUrl !== identity.url) fail("page_document_changed");
+      if (current.status !== "loading" && current.url === identity.url) {
+        const live = await identityFor(tab.id);
+        if (live.url !== identity.url) fail("page_document_changed");
+        return info(live);
+      }
+      if (current.status === "complete" && current.url && current.url !== identity.url) fail("page_document_changed");
+      await new Promise(resolve => setTimeout(resolve, 150));
+    } while (Date.now() < deadline);
+    return fail("page_loading");
+  })();
+  reopening.set(key,open);
+  try { return await open; } finally { reopening.delete(key); }
+}
 async function handle(message: Record<string, unknown>): Promise<unknown> {
   await ready;
   const expected = () => snapshotDocumentIdentity(message.identity as DocumentIdentity);
   switch (message.type) {
     case "current": return currentPage();
+    case "list_tabs": {
+      const windowId = Number(message.windowId);
+      if (!Number.isInteger(windowId) || windowId < 0) fail("page_invalid_message");
+      const tabs = await chrome.tabs.query({ windowId });
+      tabs.sort((a,b) => Number(!!b.active)-Number(!!a.active) || (b.lastAccessed ?? 0)-(a.lastAccessed ?? 0));
+      const pages = await Promise.all(tabs.filter(tab => tab.id !== undefined && pageUrl(tab.url)).map(async tab => {
+        try { return await info(await identityFor(tab.id!)); } catch { return null; }
+      }));
+      return pages.filter(page => page !== null);
+    }
+    case "reopen_page": return reopenPage(expected(), Number(message.windowId));
+    case "capture_selected": return capture(expected(), "page", undefined, false);
     case "page": return info(expected());
     case "capture": return capture(expected(), "page");
     // Roll back newly added host access if navigation or validation defeats the grant.
     case "grant":
+    case "grant_selected":
     case "grant_for_send": {
       const identity = expected();
       const key = String(identity.tabId);
@@ -382,6 +435,7 @@ export function installPageWorker(): void {
     // Keep the runtime response channel open while the asynchronous handler completes.
     return true;
   });
+  sidebar.install();
   const navigation = (event: { tabId: number; frameId: number; url: string; documentId?: string }) => {
     if (event.frameId !== 0) return;
     // Catch A→B→A while the entry's first getFrame call is pending, even on a
@@ -397,11 +451,22 @@ export function installPageWorker(): void {
   chrome.webNavigation.onHistoryStateUpdated.addListener(navigation);
   chrome.webNavigation.onReferenceFragmentUpdated.addListener(navigation);
   chrome.tabs.onRemoved.addListener(tabId => { void ready.then(() => { if (state.navigation[String(tabId)]) { invalidate(tabId); delete state.navigation[String(tabId)]; void save(); } }); });
-  chrome.tabs.onActivated.addListener(() => changed());
-  chrome.windows.onFocusChanged.addListener(() => changed());
+  chrome.tabs.onActivated.addListener(event => { sidebar.activation(event?.windowId, event?.tabId); changed(); });
+  chrome.windows.onFocusChanged.addListener(() => { sidebar.activation(); changed(); });
   chrome.tabs.onUpdated.addListener((_id, change) => { if (change.status === "complete" || change.title) changed(); });
   chrome.action.onClicked.addListener(tab => {
-    if (tab.id !== undefined && pageUrl(tab.url)) void ready.then(async () => { const identity = await identityFor(tab.id!); state.gestures[String(tab.id!)] = identity; await save(); changed(); }).catch(() => {});
+    if (tab.id === undefined) return;
+    void chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => {});
+    const tabId = tab.id, url = pageUrl(tab.url)?.href;
+    if (!url) return;
+    const observation = selectionEntryNavigations.get(tabId) ?? { readers: 0, revision: 0 };
+    observation.readers++; selectionEntryNavigations.set(tabId,observation);
+    const revision = observation.revision;
+    void identityFor(tabId).then(async identity => {
+      if (identity.url !== url || observation.revision !== revision) return;
+      state.gestures[String(tabId)] = identity;
+      await save(); changed();
+    }).catch(() => {}).finally(() => { if (--observation.readers === 0) selectionEntryNavigations.delete(tabId); });
   });
   // Open the panel inside the browser gesture, before selection handling reaches an await.
   chrome.contextMenus.onClicked.addListener((event, tab) => {

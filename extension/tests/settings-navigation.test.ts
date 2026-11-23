@@ -280,21 +280,21 @@ test("the per-send disclosure shows the destination and page before either decis
     let approved = 0;
     let cancelled = 0;
     const page = { tabId: 1, frameId: 0 as const, documentId: "doc", navigationEpoch: 2, documentKey: "doc", url: "https://docs.example.test/guide?q=one" };
-    const target = { page, connectionId: "api:one", accountId: "account", modelId: "model", sessionId: "session" };
-    const request = { target, title: "API 文档", url: "https://docs.example.test/guide?q=one", recipient: "https://model.example.test",
+    const target = { contextKey: JSON.stringify([page]), connectionId: "api:one", accountId: "account", modelId: "model", sessionId: "session" };
+    const request = { target, historyAttachments: 1, sources: [{ name: "API 文档", url: page.url, detail: "读取网页正文" }], recipient: "https://model.example.test",
       mode: "think" as const, confirm: () => { approved++; } };
     await act(async () => root.render(React.createElement(SendConfirmation, { request, current: target, onCancel: () => { cancelled++; } })));
     const dialog = container.querySelector("dialog[open]")!;
-    assert.ok(dialog.textContent?.includes(request.url));
+    assert.ok(dialog.textContent?.includes(page.url));
     assert.ok(dialog.textContent?.includes(request.recipient));
-    assert.match(dialog.textContent!, /正文.*引用.*对话历史/);
+    assert.match(dialog.textContent!, /历史上下文还包含 1 个已发送的附件/);
     assert.match(dialog.textContent!, /搜索网页/);
     assert.equal(approved, 0);
     // A native Escape raises cancel on the dialog.
     await act(async () => { dialog.dispatchEvent(new window.Event("cancel", { bubbles: false, cancelable: true })); });
     assert.equal(cancelled, 1);
     assert.equal(approved, 0);
-    for (const current of [{ ...target, connectionId: "api:other" }, { ...target, page: { ...page, navigationEpoch: 3 } }]) {
+    for (const current of [{ ...target, connectionId: "api:other" }, { ...target, contextKey: JSON.stringify([{ ...page, navigationEpoch: 3 }]) }]) {
       await act(async () => root.render(React.createElement(SendConfirmation, { request, current, onCancel: () => { cancelled++; } })));
       assert.equal(control("同意并发送").disabled, true);
       assert.ok(dialog.querySelector('[role="alert"]'));

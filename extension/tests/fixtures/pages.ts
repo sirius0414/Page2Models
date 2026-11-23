@@ -2,6 +2,7 @@
 import { ExecutionError } from "../../src/execution/types";
 import { createMaterialSnapshot, sameDocument, snapshotMaterial, type DocumentIdentity, type MaterialSnapshot } from "../../src/materials/types";
 import type { PageInfo } from "../../src/pages/policy";
+import type { SidebarContext } from "../../src/pages/sidebar-bridge";
 import type { SelectionInbox, SourceLocationResult } from "../../src/pages/bridge";
 export type { PageInfo } from "../../src/pages/policy";
 export type { SelectionInbox, SourceLocationResult } from "../../src/pages/bridge";
@@ -56,8 +57,8 @@ function event(type: string, page?: SyntheticPage, status?: string) {
   fixture.events.push({ type, ...(page ? { url: page.identity.url } : {}), ...(status ? { status } : {}) });
 }
 /** Build real material snapshots from synthetic content, including exact selection anchors. */
-async function capture(identity: DocumentIdentity, kind: "page" | "selection", selection?: string): Promise<MaterialSnapshot> {
-  if (kind === "page") requireActive(identity);
+async function capture(identity: DocumentIdentity, kind: "page" | "selection", selection?: string, activeOnly = true): Promise<MaterialSnapshot> {
+  if (kind === "page" && activeOnly) requireActive(identity);
   const page = readable(identity);
   if (fixture.nextCaptureError) {
     const code = fixture.nextCaptureError; fixture.nextCaptureError = undefined;
@@ -75,7 +76,7 @@ async function capture(identity: DocumentIdentity, kind: "page" | "selection", s
   });
   // Snapshot hashing is asynchronous, so navigation or revoked consent must be checked again.
   readable(identity);
-  if (kind === "page") requireActive(identity);
+  if (kind === "page" && activeOnly) requireActive(identity);
   fixture.captures.push({ kind, url: identity.url, documentId: identity.documentId, text });
   event("capture", page, kind);
   return snapshot;
@@ -94,7 +95,10 @@ async function resolvePending(identity: DocumentIdentity) {
 }
 
 /** Expose scenario controls and observations to the browser harness through a dedicated global. */
+let previewSelection: ((value: MaterialSnapshot | null) => void) | undefined;
 const fixture = {
+  async highlight(text: string) { previewSelection?.(await capture(pages[active].identity, "selection", text)); },
+  markedTabs: [] as number[],
   evidence: "offline_synthetic_pages_not_real_extension_permissions_or_document_capture" as const,
   nextPermission: "allow" as "allow" | "deny" | Promise<"allow" | "deny">,
   nextCaptureError: undefined as string | undefined,
@@ -234,4 +238,33 @@ export async function returnToSource(raw: MaterialSnapshot): Promise<SourceLocat
     permission_required: "来源授权已失效，请重新授权；保存摘录仍可查看。",
   };
   return { status, message: messages[status] };
+}
+
+export async function listPageTabs(): Promise<PageInfo[]> {
+  return Object.values(pages).filter(page => !page.closed).map(page => ({ ...info(page), tabActive: page === pages[active] }));
+}
+export async function captureSelectedPage(identity: DocumentIdentity) {
+  return capture(identity, "page", undefined, false);
+}
+export async function authorizeSelectedPages(selected: PageInfo[]) {
+  for (const page of selected) {
+    if (!page.browserPermission || page.permission === "required") await grantCurrentDocument(page);
+  }
+}
+export async function reopenSelectedPage(identity: DocumentIdentity) {
+  const page = Object.values(pages).find(item => item.identity.url === identity.url);
+  if (!page) throw new ExecutionError("page_unavailable");
+  if (page.closed) { page.closed = false; page.identity = newIdentity(identity.url, page.identity.tabId); }
+  emit(); return info(page);
+}
+export function watchSidebarContext(_session: string, onSelection: (value: MaterialSnapshot | null) => void): SidebarContext {
+  return {
+    setPages(identities, current) {
+      previewSelection = current ? onSelection : undefined;
+      fixture.markedTabs = identities.map(item => item.tabId);
+    },
+    async captureScreenshot() { throw new ExecutionError("page_bridge_unavailable"); },
+    finishScreenshot() {},
+    dispose() { previewSelection = undefined; fixture.markedTabs = []; },
+  };
 }

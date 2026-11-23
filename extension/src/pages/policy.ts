@@ -10,6 +10,8 @@ export interface PageInfo {
   origin: string;
   permission: PagePermission;
   browserPermission: boolean;
+  cachedIconUrl?: string;
+  tabActive?: boolean;
 }
 
 /** Only our fixed SIWC redirect route, not arbitrary loopback documents. */
@@ -75,4 +77,12 @@ export function permissionPatternCovers(pattern: string, origin: string): boolea
   if (!match || (match[1] !== "*" && `${match[1]}:` !== url.protocol)) return false;
   const host = match[2];
   return host === "*" || host === url.hostname || (host.startsWith("*.") && (url.hostname === host.slice(2) || url.hostname.endsWith(host.slice(1))));
+}
+
+/** Extension-local Chrome cache. No request is sent to the website or an icon service. */
+export function cachedFavicon(api: typeof chrome.runtime, page: string): string {
+  const resource = new URL(api.getURL("_favicon/"));
+  resource.searchParams.set("pageUrl",page);
+  resource.searchParams.set("size","32");
+  return resource.href;
 }

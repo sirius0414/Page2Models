@@ -1,20 +1,26 @@
-/* Shared light-theme tokens and layouts for the persistent execution-page shell. */
+@import "./ui/sidebar-controls.css";
+
+/* Colors are shared across conversation, attachment previews and model settings. */
 :root {
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
-  color: #24282f;
-  background: #fcfcfd;
+  font-family: Roboto, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+  color: var(--text);
+  background: var(--surface);
   color-scheme: light dark;
   font-synthesis: none;
   line-height: 1.6;
-  --surface: #fcfcfd;
+  --surface: #f8fafd;
   --card: #fff;
-  --soft: #f3f4f6;
-  --hover: #eceef1;
-  --border: #e5e7eb;
-  --text: #24282f;
-  --muted: #707782;
-  --accent: #356fdb;
-  --accent-soft: #edf3ff;
+  --soft: #edf1f8;
+  --hover: #e5eaf3;
+  --border: #dce2ec;
+  --text: #202733;
+  --muted: #596577;
+  --accent: #325fa5;
+  --accent-soft: #e8f0ff;
+  --menu-bg: #fff;
+  --menu-divider: #d8dee6;
+  --chip-bg: #f4f7fc;
+  --welcome-glow: #e8efff;
   --warning: #9a5c22;
   --warning-bg: #fff6eb;
   --danger: #b83c45;
@@ -39,8 +45,11 @@ h2 { font-size: 14px; margin-bottom: 12px; font-weight: 600; }
 /* Constrain the shell to the viewport; each panel owns its scrolling region. */
 .app-shell { height: 100vh; height: 100dvh; width: 100%; overflow: hidden; }
 .chat-view, .settings-view, .library-view { display: flex; flex-direction: column; height: 100%; min-height: 0; }
-.app-header { height: 62px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 20px; }
+.chat-view { background: var(--surface); }
+.chat-view:has(.empty-state) { background: radial-gradient(ellipse at 25% 40%, var(--welcome-glow), transparent 60%), var(--surface); }
+.app-header { height: 56px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 17px; }
 .wordmark { display: flex; align-items: center; gap: 9px; }
+.sidebar-brand-icon { width: 28px; height: 28px; object-fit: contain; }
 .wordmark h1 { font-size: 15px; font-weight: 600; letter-spacing: -.35px; margin: 0; }
 .brand-mark { display: inline-flex; align-items: baseline; font-size: 23px; font-weight: 650; color: var(--accent); letter-spacing: -2px; line-height: 1; padding-right: 2px; }
 .brand-mark span { font-size: 15px; transform: translateY(-7px); }
@@ -58,14 +67,17 @@ h2 { font-size: 14px; margin-bottom: 12px; font-weight: 600; }
 .messages-scroll { height: 100%; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-gutter: stable; }
 .messages-content { width: 100%; max-width: 760px; min-height: 100%; margin: auto; padding: 12px 20px 24px; display: flex; flex-direction: column; }
 .empty-state { flex: 1; display: flex; flex-direction: column; justify-content: center; align-items: center; padding: 30px 0 64px; text-align: center; }
-.empty-symbol { color: var(--accent); font-size: 40px; line-height: 1; margin-bottom: 24px; font-weight: 300; }
-.empty-state h2 { font-size: 21px; letter-spacing: -.5px; font-weight: 500; margin: 0 0 9px; }
+.empty-symbol { display: grid; place-items: center; width: 48px; height: 48px; color: var(--accent); font-size: 38px; line-height: 1; margin-bottom: 18px; font-weight: 300; }
+.empty-symbol.brand-mark { display: inline-flex; align-items: center; justify-content: center; font-weight: 550; }
+.empty-symbol.brand-mark span { font-size: 20px; transform: translateY(-10px); }
+.empty-state h2 { font-size: clamp(22px, 6vw, 30px); letter-spacing: -.6px; font-weight: 550; margin: 0 0 12px; }
+.empty-suggestion { border: 1px solid var(--border); border-radius: 22px; background: var(--card); padding: 8px 15px; color: var(--accent); font-size: 12px; }
 .empty-state p { color: var(--muted); font-size: 12px; margin-bottom: 0; }
 /* Message grouping, streamed-answer status, and recovery actions. */
 .turn { min-width: 0; margin-bottom: 30px; }
 .turn:last-child { margin-bottom: 0; }
 .user-message { display: flex; justify-content: flex-end; margin: 12px 0 24px; }
-.prompt { background: var(--soft); border-radius: 18px 18px 5px 18px; padding: 11px 15px; max-width: 92%; font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.prompt { background: var(--soft); border-radius: 20px 20px 5px 20px; padding: 11px 16px; max-width: 92%; font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .assistant-message { min-width: 0; }
 .assistant-label { display: flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 600; margin-bottom: 12px; color: var(--text); }
 .assistant-symbol { font-size: 21px; line-height: 1; color: var(--accent); }
@@ -78,19 +90,19 @@ h2 { font-size: 14px; margin-bottom: 12px; font-weight: 600; }
 .restore-prompt { margin-top: 8px; }
 .jump-latest { position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); white-space: nowrap; border-radius: 20px; box-shadow: 0 3px 12px #0000000c; font-size: 12px; padding: 7px 14px; }
 /* Keep input controls visible and respect the device safe area at the bottom edge. */
-.composer-dock { flex-shrink: 0; padding: 10px 16px max(16px, env(safe-area-inset-bottom)); background: var(--surface); }
-.composer { max-width: 728px; margin: auto; background: var(--card); border: 1px solid var(--border); border-radius: 20px; padding: 12px 12px 10px; box-shadow: 0 3px 18px #00000004; }
+.composer-dock { flex-shrink: 0; position: relative; padding: 6px 12px max(12px, env(safe-area-inset-bottom)); }
+.composer { max-width: 728px; margin: auto; background: var(--card); border: 1px solid var(--border); border-radius: 24px; padding: 12px 12px 9px; box-shadow: 0 2px 9px rgb(33 52 84 / 6%); }
 .composer:focus-within { border-color: var(--focus); box-shadow: 0 0 0 2px color-mix(in srgb, var(--focus) 10%, transparent); }
 .composer textarea { width: 100%; display: block; min-height: 48px; max-height: min(160px, 26dvh); resize: none; border: 0; padding: 0 2px; background: transparent; color: var(--text); font-size: 14px; line-height: 1.6; outline: none; overflow-y: auto; }
 .composer textarea::placeholder { color: var(--muted); opacity: .85; }
 .composer textarea:disabled { opacity: .65; }
 .composer-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 9px; }
 .composer-toolbar > span { color: var(--muted); font-size: 10px; }
-.composer-options { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 12px; min-width: 0; }
+.composer-options { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; }
 .composer-options > span { color: var(--muted); font-size: 10px; }
 /* Per-turn mode controls share styling with the mode badge on persisted answers. */
-.mode-selector { display: inline-flex; padding: 3px; gap: 2px; background: var(--soft); border-radius: 9px; }
-.mode-selector button { padding: 3px 10px; border: 0; border-radius: 6px; background: transparent; font-size: 11px; color: var(--muted); }
+.mode-selector { display: inline-flex; padding: 2px; gap: 1px; background: var(--soft); border-radius: 18px; }
+.mode-selector button { padding: 4px 9px; border: 0; border-radius: 14px; background: transparent; font-size: 11px; color: var(--muted); }
 .mode-selector button[aria-pressed="true"] { background: var(--card); color: var(--accent); box-shadow: 0 1px 3px #0000000d; }
 .mode-badge { padding: 1px 6px; border-radius: 5px; background: var(--soft); color: var(--muted); font-size: 10px; font-weight: 400; }
 .settings-card input:not([type="checkbox"]) { display: block; width: 100%; min-width: 0; border: 1px solid var(--border); border-radius: 8px; padding: 8px 9px; font-size: 12px; color: var(--text); background: var(--surface); }
@@ -207,7 +219,7 @@ select { width: 100%; min-width: 0; border: 1px solid var(--border); border-radi
 }
 /* Dark mode replaces shared tokens and adjusts filled-control contrast. */
 @media (prefers-color-scheme: dark) {
-  :root { --surface: #131720; --card: #1a202c; --soft: #232b39; --hover: #2b3545; --border: #303a4a; --text: #e7ebf3; --muted: #a1adc0; --accent: #8bb6ff; --accent-soft: #243654; --warning: #e6b582; --warning-bg: #392e23; --danger: #f08b92; --success: #70c9a7; --focus: #8bb6ff; color: var(--text); background: var(--surface); }
+  :root { --surface: #17191d; --card: #222429; --soft: #2b2e34; --hover: #32363e; --border: #383d45; --text: #e6e8ee; --muted: #acb2bf; --accent: #a6c8ff; --accent-soft: #27374d; --menu-bg: #202124; --menu-divider: #414349; --chip-bg: #292d34; --welcome-glow: #222c3c; --warning: #e6b582; --warning-bg: #392e23; --danger: #f08b92; --success: #70c9a7; --focus: #8bb6ff; }
   .send-button, .primary { color: #14223c; }
   .stop-button { color: var(--card); }
 }
@@ -217,7 +229,7 @@ select { width: 100%; min-width: 0; border: 1px solid var(--border); border-radi
 }
 
 /* Settings navigation shares the execution page: switching panels never reloads it. */
-.chat-view .app-header { border-bottom: 1px solid var(--border); }
+.chat-view .app-header { border-bottom: 1px solid transparent; }
 .chat-header-actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
 .chat-header-actions .icon-button { width: 32px; height: 32px; padding: 6px; }
 .materials-button { padding: 5px 6px; white-space: nowrap; }
@@ -229,9 +241,9 @@ select { width: 100%; min-width: 0; border: 1px solid var(--border); border-radi
 .settings-overview small { font-size: 10px; color: var(--muted); }
 .settings-overview strong { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
 .settings-overview div > span { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.settings-categories { display: flex; flex-direction: column; gap: 2px; }
+.settings-categories { display: flex; flex-direction: column; gap: 1px; padding: 4px; background: var(--card); border: 1px solid var(--border); border-radius: 16px; }
 .settings-category { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; border: 0; background: transparent; padding: 15px 9px; border-radius: 11px; }
-.category-icon { display: grid; place-items: center; width: 34px; height: 34px; flex-shrink: 0; border: 1px solid var(--border); background: var(--card); border-radius: 9px; color: var(--muted); font-size: 19px; }
+.category-icon { display: grid; place-items: center; width: 34px; height: 34px; flex-shrink: 0; background: var(--soft); border-radius: 12px; color: var(--accent); font-size: 19px; }
 .settings-category > span:nth-child(2) { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 3px; }
 .settings-category strong { font-size: 13px; font-weight: 600; }
 .settings-category small { font-size: 11px; line-height: 1.5; color: var(--muted); }
