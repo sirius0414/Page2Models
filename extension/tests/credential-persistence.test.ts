@@ -4,6 +4,8 @@ import { CredentialVault, CREDENTIAL_STORAGE_KEY } from "../src/auth/credential-
 import { ExtensionCredentialStore } from "../src/providers/connections";
 import { TokenSession, type SavedTokenSession } from "../src/auth/token-session";
 import { AUTH_ORIGIN, type OAuthTokenResponse } from "../src/auth/protocol";
+import { IDBFactory } from "fake-indexeddb";
+import { deviceKey } from "../src/storage/device-key";
 import { MemoryCredentialStorage } from "./fixtures/credential-storage";
 
 const identity = { clientId: "issued-synthetic-client", subject: "synthetic-account", nonce: "synthetic-nonce" };
@@ -16,9 +18,10 @@ const revokeEndpoint = `${AUTH_ORIGIN}/api/accounts/oauth/revoke`;
 
 async function setup() {
   const local = new MemoryCredentialStorage(), session = new MemoryCredentialStorage();
+  const factory = new IDBFactory();
   let now = initialTime;
-  const create = async () => {
-    const vault = new CredentialVault(() => ({ local, session })); await vault.open();
+  const create = async (sessionOnly = false) => {
+    const vault = new CredentialVault(() => ({ local, session }), () => deviceKey(factory), sessionOnly); await vault.open();
     const keys = new ExtensionCredentialStore(vault); keys.restore();
     const login = (fetcher: typeof fetch = async () => { throw new Error("unexpected request"); }) => new TokenSession({
       now: () => now, fetch: fetcher, storage: {
@@ -32,7 +35,7 @@ async function setup() {
 
 test("default storage restores keys and login after closing a page, without writing secrets to disk", async () => {
   const f = await setup();
-  await f.keys.save("model-1", "synthetic-api-key"); await f.keys.save("brave-search", "synthetic-search-key");
+  await f.keys.save("model-1", "synthetic-api-key");
   const login = f.login(); login.install(tokens(), identity); await login.save();
   const expiry = login.status().expiresAt;
   f.setTime(initialTime + 30_000);
@@ -41,7 +44,6 @@ test("default storage restores keys and login after closing a page, without writ
   assert.equal(await restored.restore(), true);
   assert.equal(restored.status().expiresAt, expiry);
   assert.equal(reopened.keys.get("model-1"), "synthetic-api-key");
-  assert.equal(reopened.keys.get("brave-search"), "synthetic-search-key");
   assert.equal(await restored.accessToken(), "synthetic-access-1");
   assert.ok(!JSON.stringify(f.local.values).includes("synthetic"));
   assert.ok(f.local.trusted && f.session.trusted);
@@ -58,6 +60,7 @@ test("browser restart clears default credentials; opting in retains keys and log
   await active.keys.save("model", "synthetic-key");
   const login = active.login(); login.install(tokens(), identity); await login.save();
   await active.vault.setRememberDevice(true);
+  assert.ok(!JSON.stringify(f.local.values).includes("synthetic"));
   f.session.values = {};
   const restarted = await f.create();
   assert.equal(restarted.vault.rememberDevice, true);
@@ -257,4 +260,36 @@ test("logout scrubs a stale session copy left by interrupted device migration", 
   f.session.failWrites = false;
   await login.revoke(revokeEndpoint);
   assert.ok(!JSON.stringify([f.local.values, f.session.values]).includes("synthetic-refresh"));
+});
+
+test("upgrading old disk records encrypts the development vault and removes the old search key", async () => {
+  const f = await setup();
+  f.local.values[CREDENTIAL_STORAGE_KEY] = {
+    version: 1, epoch: "old", rememberDevice: true,
+    values: { "api:example": "keep-model-key", "api:brave-search": "discard-search-key", subscription: "keep-login" },
+  };
+  const { keys, vault } = await f.create();
+  assert.equal(keys.get("example"), "keep-model-key");
+  assert.equal(keys.has("brave-search"), false);
+  assert.equal(vault.get("subscription"), "keep-login");
+  assert.equal(JSON.stringify(f.local.values).includes("keep-"), false);
+  assert.equal(JSON.stringify(f.local.values).includes("discard-search-key"), false);
+  assert.equal((await f.create()).keys.get("example"), "keep-model-key");
+});
+
+test("store upgrades move only supported keys into the browser session and keep disk retention unavailable", async () => {
+  const f = await setup();
+  f.local.values[CREDENTIAL_STORAGE_KEY] = {
+    version: 1, epoch: "old", rememberDevice: true,
+    values: { "api:example": "user-key", "api:brave-search": "old-search-key", subscription: "old-token" },
+  };
+  const { keys, vault } = await f.create(true);
+  assert.equal(keys.get("example"), "user-key");
+  assert.equal(vault.rememberDevice, false);
+  assert.deepEqual(vault.entries(), [["api:example", "user-key"]]);
+  assert.equal(JSON.stringify(f.local.values).includes("user-key"), false);
+  assert.ok(!JSON.stringify(f.session.values).includes("old-"));
+  await assert.rejects(vault.setRememberDevice(true), { code: "credential_storage_failed" });
+  f.session.values = {};
+  assert.deepEqual((await f.create(true)).vault.entries(), []);
 });

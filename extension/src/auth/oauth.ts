@@ -1,5 +1,6 @@
 /** Coordinates one browser authorization attempt and transfers verified credentials to its owner. */
 
+import { readSettings, writeSettings } from "../storage/local-value";
 import {
   TOKEN, ProtocolError, abortCheck, authorizeUrl, fetchJwks, fetchMetadata, inspectCallback,
   makeAttempt, object, requestJson, revokeUnclaimedSession, tokenBody, verifyIdToken,
@@ -109,11 +110,11 @@ export class OAuthClient {
   /** Reuse only non-secret registration metadata and bind the attempt to its newly created tab. */
   async #start(run: Run): Promise<void> {
     await this.#browser.storage.local.setAccessLevel?.({ accessLevel: "TRUSTED_CONTEXTS" });
-    const stored = await this.#browser.storage.local.get(["hostId", "registration"]);
+    const stored = await readSettings(this.#browser.storage.local, ["hostId", "registration"]);
     this.#check(run);
     const hostId = typeof stored.hostId === "string" && stored.hostId.startsWith("urn:uuid:")
       ? stored.hostId : `urn:uuid:${crypto.randomUUID()}`;
-    if (hostId !== stored.hostId) await this.#browser.storage.local.set({ hostId });
+    if (hostId !== stored.hostId) await writeSettings(this.#browser.storage.local, { hostId });
     this.#check(run);
     const saved = object(stored.registration);
     const registration: Registration | null = typeof saved.clientId === "string" && !!saved.clientId &&
@@ -215,7 +216,7 @@ export class OAuthClient {
       throw new ProtocolError("subscription_scope_not_granted");
     }
     this.#stage("subscription_scope_verified");
-    await this.#browser.storage.local.set({ registration: { clientId: callback.clientId, subject: claims.sub } });
+    await writeSettings(this.#browser.storage.local, { registration: { clientId: callback.clientId, subject: claims.sub } });
     this.#check(run);
     const identity: OAuthIdentity = { clientId: callback.clientId, subject: claims.sub, nonce: attempt.nonce };
     this.#finish(run, undefined, { tokens, identity, metadata });

@@ -1,11 +1,13 @@
-/** DOM-level regressions for connection recovery, form preservation, and independent search permissions. */
+/** DOM-level regressions for connection recovery, form preservation, and edition-specific settings. */
 import test, { afterEach, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import React, { act } from "react";
+import "fake-indexeddb/auto";
 import { parseHTML } from "linkedom";
-import { createConnectionRevision, credentials, SEARCH_CREDENTIAL_ID, type ConnectionRevision } from "../src/providers/connections";
+import { createConnectionRevision, credentials, type ConnectionRevision } from "../src/providers/connections";
 import { settingsForError } from "../src/ui/settings-navigation";
 import { credentialVault } from "../src/auth/credential-vault";
+import { SendConfirmation } from "../src/ui/send-disclosure";
 import { CredentialSettings } from "../src/ui/credential-settings";
 import { MemoryCredentialStorage } from "./fixtures/credential-storage";
 
@@ -19,7 +21,7 @@ Object.assign(globalThis, {
 // Advertise input-event support before importing ReactDOM so it selects the normal event path.
 document.oninput = null;
 const { createRoot } = await import("react-dom/client");
-const { ConnectionsSettings, SearchSettings, connectionStore } = await import("../src/ui/connections");
+const { ConnectionsSettings, connectionStore } = await import("../src/ui/connections");
 
 let saved: Record<string, unknown>;
 let allowPermission: boolean;
@@ -89,18 +91,6 @@ async function fill(selector: string, value: string) {
     element.dispatchEvent(new window.Event("input", { bubbles: true }));
   });
 }
-/** Apply the selected option before dispatching the change event consumed by React. */
-async function select(selector: string, value: string) {
-  const element = container.querySelector<HTMLSelectElement>(selector);
-  assert.ok(element && visible(element), `Missing visible select ${selector}`);
-  await act(async () => {
-    for (const option of element.options) option.selected = false;
-    const option = [...element.options].find(item => item.value === value);
-    assert.ok(option, `Missing option ${value}`);
-    option.selected = true;
-    element.dispatchEvent(new window.Event("change", { bubbles: true }));
-  });
-}
 /** Resolve a checkbox from its visible label and dispatch the event used by React change tracking. */
 async function setChecked(label: string, checked: boolean) {
   const wrapper = [...container.querySelectorAll("label")].find(item => item.textContent?.trim() === label);
@@ -129,25 +119,21 @@ test("repair links target the setting responsible for the failure without routin
   assert.equal(settingsForError("model_unavailable"), "connections");
   assert.equal(settingsForError("think_tools_unavailable"), "connections");
   assert.equal(settingsForError("hosted_web_search_unavailable"), "connections");
-  assert.equal(settingsForError("think_search_unconfigured"), "tools");
-  assert.equal(settingsForError("think_read_permission_required"), "tools");
   assert.equal(settingsForError("page_permission_denied"), null, "Send can request current-page access again from the composer");
   assert.equal(settingsForError("request_timeout"), null);
   assert.equal(settingsForError("未知的新错误码"), null);
 });
 
-test("connection filters and subscription details keep API/search forms out of the overview", async () => {
+test("connection filters and subscription details keep key forms out of the overview", async () => {
   const original = connection();
   await act(async () => root.render(React.createElement(ConnectionsSettings, props([original]))));
   assert.ok(control("查看 工作 API 连接详情"));
   assert.equal(container.querySelector("#api-key"), null);
-  assert.equal(container.querySelector("#search-key"), null);
   await click(/^订阅/);
   assert.equal([...container.querySelectorAll("button")].some(button => visible(button) && button.getAttribute("aria-label") === "查看 工作 API 连接详情"), false);
   await click("查看 ChatGPT 订阅连接详情");
   assert.ok(control("订阅授权入口"));
   assert.equal(container.querySelector("#api-key"), null);
-  assert.equal(container.querySelector("#search-key"), null);
 });
 
 test("returning from an API form preserves its draft and does not persist credentials", async () => {
@@ -158,14 +144,13 @@ test("returning from an API form preserves its draft and does not persist creden
   await fill("#api-base", "https://models.example.test/v1");
   await fill("#api-model", "draft-model");
   await fill("#api-key", "synthetic-draft-key");
-  await select("#api-protocol", "chat-completions");
   await click(/全部连接/);
   await click("添加连接");
   await click(/自定义 API/);
   assert.equal(container.querySelector<HTMLInputElement>("#api-label")?.value, "稍后完成的连接");
   assert.equal(container.querySelector<HTMLInputElement>("#api-base")?.value, "https://models.example.test/v1");
   assert.equal(container.querySelector<HTMLInputElement>("#api-model")?.value, "draft-model");
-  assert.equal(container.querySelector<HTMLSelectElement>("#api-protocol")?.value, "chat-completions");
+  assert.equal(container.querySelector("#api-protocol"), null);
   assert.equal(storageWrites, 0);
   assert.equal(permissionRequests.length, 0);
   assert.equal(JSON.stringify(saved).includes("synthetic-draft-key"), false);
@@ -177,6 +162,8 @@ test("denied API permission keeps the draft; retry saves a new revision without 
   const storedBefore = structuredClone(original);
   const choices: string[] = [];
   const created: ConnectionRevision[] = [];
+  let savedCallback!: () => void;
+  const completedSave = new Promise<void>(resolve => { savedCallback = resolve; });
   // Model the parent catalog/default refresh while leaving the active conversation bound to the original revision.
   function Manager() {
     const [connections, setConnections] = React.useState([original]);
@@ -184,7 +171,7 @@ test("denied API permission keeps the draft; retry saves a new revision without 
     return React.createElement(ConnectionsSettings, {
       ...props(connections), selected, currentConnectionId: original.id,
       onSelect(id) { choices.push(id); setSelected(id); },
-      async onSaved(value) { if (value) created.push(value); setConnections(await connectionStore.list()); },
+      async onSaved(value) { if (value) created.push(value); setConnections(await connectionStore.list()); savedCallback(); },
     });
   }
   await act(async () => root.render(React.createElement(Manager)));
@@ -204,12 +191,14 @@ test("denied API permission keeps the draft; retry saves a new revision without 
   assert.match(container.textContent ?? "", /未授予|拒绝|权限/);
   allowPermission = true;
   await click("保存为新连接");
+  await act(async () => completedSave);
   assert.equal(created.length, 1);
   assert.notEqual(created[0]!.id, original.id);
   assert.equal(created[0]!.modelId, "new-model");
   assert.deepEqual((await connectionStore.list()).find(item => item.id === original.id), storedBefore);
   assert.equal(credentials.get(created[0]!.id), "synthetic-new-key");
   assert.equal(JSON.stringify(saved).includes("synthetic-new-key"), false);
+  assert.doesNotMatch(JSON.stringify(saved), /second\.example\.test|original-model|new-model/);
   assert.equal(choices.length, 0, "Saving alone must not silently change the new-chat default");
   assert.deepEqual(permissionRequests.map(request => request.origins), [
     ["https://second.example.test/*"], ["https://second.example.test/*"],
@@ -257,50 +246,69 @@ test("restoring a key requires permission and preserves the original connection 
   assert.equal(container.querySelector<HTMLInputElement>("#restore-api-key")?.value, "");
 });
 
-test("subscription search settings explain hosted search without reporting missing Brave configuration", async () => {
-  await act(async () => root.render(React.createElement(SearchSettings, {
-    busy: false, subscription: true, externalEnabled: false, toolsAvailable: false, onNotice() {}, async onExternalChange() {},
-  })));
-  const readiness = container.querySelector(".search-readiness")?.textContent ?? "";
-  assert.match(readiness, /OpenAI/);
-  assert.match(readiness, /无需 Brave Key/);
-  assert.doesNotMatch(readiness, /待填写|未开启|未启用/);
+test("API-only edition adds a Responses connection directly and keeps old Chat Completions bindings read-only", async () => {
+  const legacy: ConnectionRevision = { ...connection(), protocol: "chat-completions" };
+  await act(async () => root.render(React.createElement(ConnectionsSettings, { ...props([legacy]), selected: "", subscription: undefined })));
+  assert.doesNotMatch(container.textContent ?? "", /ChatGPT|订阅|记住这台设备/);
+  await click("查看 工作 API 连接详情");
+  assert.equal(container.querySelector("#restore-api-key"), null);
+  assert.equal(control("设为新对话默认").disabled, true);
+  await click(/全部连接/);
+  await click("添加连接");
+  assert.ok(container.querySelector("#api-key"));
+  assert.doesNotMatch(container.textContent ?? "", /Chat Completions|记住这台设备/);
+  assert.match(container.textContent ?? "", /Responses API/);
   assert.equal(permissionRequests.length, 0);
 });
 
-test("custom API search configuration requires permission and clears its key when disabled", async () => {
-  const changes: boolean[] = [];
-  // Persist enabled state through the public callback, independently of model connection settings.
-  function SearchPanel() {
-    const [enabled, setEnabled] = React.useState(false);
-    return React.createElement(SearchSettings, {
-      busy: false, subscription: false, externalEnabled: enabled, toolsAvailable: false, onNotice() {},
-      async onExternalChange(value) { changes.push(value); setEnabled(value); },
-    });
-  }
-  await act(async () => root.render(React.createElement(SearchPanel)));
-  assert.equal(container.querySelector("#api-key"), null);
-  await click("启用搜索与公开资料读取");
+test("opening an old subscription binding in the store edition offers only API connections", async () => {
+  await act(async () => root.render(React.createElement(ConnectionsSettings, {
+    ...props(), selected: "", currentConnectionId: "siwc", focusConnection: { id: "siwc", request: 1 }, subscription: undefined,
+  })));
+  assert.doesNotMatch(container.textContent ?? "", /ChatGPT|订阅|账号授权/);
+  await click("添加连接");
+  assert.ok(container.querySelector("#api-base"));
   assert.equal(permissionRequests.length, 0);
-  assert.match(container.querySelector('[role="alert"]')?.textContent ?? "", /请先填写/);
-  await fill("#search-key", "synthetic-search-key");
-  allowPermission = false;
-  await click("启用搜索与公开资料读取");
-  assert.equal(credentials.has(SEARCH_CREDENTIAL_ID), false);
-  assert.deepEqual(changes, []);
-  assert.equal(container.querySelector<HTMLInputElement>("#search-key")?.value, "synthetic-search-key");
-  allowPermission = true;
-  await click("启用搜索与公开资料读取");
-  assert.equal(credentials.get(SEARCH_CREDENTIAL_ID), "synthetic-search-key");
-  assert.deepEqual(changes, [true]);
-  assert.match(container.textContent ?? "", /当前模型未启用/);
-  assert.doesNotMatch(container.textContent ?? "", /Think 已就绪|测试通过/);
-  assert.equal(container.querySelector<HTMLInputElement>("#search-key")?.value, "");
-  await click("停用并清除搜索密钥");
-  assert.equal(credentials.has(SEARCH_CREDENTIAL_ID), false);
-  assert.deepEqual(changes, [true, false]);
-  assert.deepEqual(permissionRequests.map(request => request.origins), [["https://*/*"], ["https://*/*"]]);
-  assert.doesNotMatch(JSON.stringify(saved), /synthetic-search-key/);
+});
+
+test("the per-send disclosure shows the destination and page before either decision", async () => {
+  // Linkedom has no top layer. Emulate only the open attribute set by showModal().
+  const dialogPrototype = Object.getPrototypeOf(document.createElement("dialog"));
+  const original = dialogPrototype.showModal;
+  dialogPrototype.showModal = function(this: Element) { this.setAttribute("open", ""); };
+  try {
+    let approved = 0;
+    let cancelled = 0;
+    const page = { tabId: 1, frameId: 0 as const, documentId: "doc", navigationEpoch: 2, documentKey: "doc", url: "https://docs.example.test/guide?q=one" };
+    const target = { page, connectionId: "api:one", accountId: "account", modelId: "model", sessionId: "session" };
+    const request = { target, title: "API 文档", url: "https://docs.example.test/guide?q=one", recipient: "https://model.example.test",
+      mode: "think" as const, confirm: () => { approved++; } };
+    await act(async () => root.render(React.createElement(SendConfirmation, { request, current: target, onCancel: () => { cancelled++; } })));
+    const dialog = container.querySelector("dialog[open]")!;
+    assert.ok(dialog.textContent?.includes(request.url));
+    assert.ok(dialog.textContent?.includes(request.recipient));
+    assert.match(dialog.textContent!, /正文.*引用.*对话历史/);
+    assert.match(dialog.textContent!, /搜索网页/);
+    assert.equal(approved, 0);
+    // A native Escape raises cancel on the dialog.
+    await act(async () => { dialog.dispatchEvent(new window.Event("cancel", { bubbles: false, cancelable: true })); });
+    assert.equal(cancelled, 1);
+    assert.equal(approved, 0);
+    for (const current of [{ ...target, connectionId: "api:other" }, { ...target, page: { ...page, navigationEpoch: 3 } }]) {
+      await act(async () => root.render(React.createElement(SendConfirmation, { request, current, onCancel: () => { cancelled++; } })));
+      assert.equal(control("同意并发送").disabled, true);
+      assert.ok(dialog.querySelector('[role="alert"]'));
+      assert.equal(approved, 0);
+    }
+    await click("取消");
+    assert.equal(cancelled, 2);
+    await act(async () => root.render(React.createElement(SendConfirmation, { request, current: target, onCancel: () => { cancelled++; } })));
+    assert.equal(approved, 0);
+    await click("同意并发送");
+    assert.equal(approved, 1);
+  } finally {
+    if (original) dialogPrototype.showModal = original; else delete dialogPrototype.showModal;
+  }
 });
 
 test("remember-device control migrates current credentials and removing an API key survives restoration", async () => {
@@ -316,10 +324,10 @@ test("remember-device control migrates current credentials and removing an API k
   }
   await act(async () => root.render(React.createElement(Manager)));
   assert.equal(JSON.stringify(saved).includes("synthetic-retained-key"), false);
-  await setChecked("记住这台设备", true);
+  await act(async () => { await setChecked("记住这台设备", true); await credentialVault.flush(); });
   assert.equal(credentialVault.rememberDevice, true);
-  assert.equal(JSON.stringify(saved).includes("synthetic-retained-key"), true);
-  await setChecked("记住这台设备", false);
+  assert.equal(JSON.stringify(saved).includes("synthetic-retained-key"), false);
+  await act(async () => { await setChecked("记住这台设备", false); await credentialVault.flush(); });
   assert.equal(JSON.stringify(saved).includes("synthetic-retained-key"), false);
   assert.equal(credentials.has(original.id), true);
   await click("清除此连接密钥");

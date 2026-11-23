@@ -1,4 +1,4 @@
-/** Normalizes SIWC, Responses, and Chat Completions into validated text/tool continuation turns. */
+/** Streams Responses requests and validates live and historical provider transcripts. */
 
 import { abortCheck, object, ProtocolError, providerErrorCode, RESOURCE, type Fetcher, type InputMessage } from "../auth/protocol";
 import { safeSourceUrl } from "../materials/types";
@@ -148,8 +148,8 @@ function snapshotItem(raw: unknown, subscription: boolean, keepCitations = subsc
 export function snapshotProviderTranscript(raw: ProviderTranscript): ProviderTranscript {
   if (!raw || !["siwc", "responses", "chat-completions"].includes(raw.protocol) || !Array.isArray(raw.items) || raw.items.length > 300 ||
       !Array.isArray(raw.pendingCalls) || raw.pendingCalls.length > 12) throw new ProtocolError("invalid_provider_transcript");
-  const transcript = { protocol: raw.protocol, items: raw.items.map(item => snapshotItem(item, raw.protocol === "siwc")), pendingCalls: raw.pendingCalls.map(callSnapshot) };
-  if (transcript.items.some(item => (raw.protocol === "chat-completions") !== (item.type === "chat_message") || item.type === "web_search_call" && raw.protocol !== "siwc") ||
+  const transcript = { protocol: raw.protocol, items: raw.items.map(item => snapshotItem(item, raw.protocol === "siwc", raw.protocol !== "chat-completions")), pendingCalls: raw.pendingCalls.map(callSnapshot) };
+  if (transcript.items.some(item => (raw.protocol === "chat-completions") !== (item.type === "chat_message")) ||
       new Set(transcript.pendingCalls.map(call => call.id)).size !== transcript.pendingCalls.length || JSON.stringify(transcript).length > MAX_TRANSCRIPT) throw new ProtocolError("invalid_provider_transcript");
   // Reconstruct unresolved calls from history instead of trusting separately stored pending metadata.
   const pending = new Map<string, ToolCall>();
@@ -293,13 +293,6 @@ function deduplicateCompletedCalls(items: TranscriptItem[]): TranscriptItem[] {
   for (const item of items) {
     if (item.type === "function_call" && !includeCall({ id: item.call_id, name: item.name, arguments: item.arguments })) continue;
     if (item.type === "function_call_output" && !includeResult(item.call_id, item.output)) continue;
-    if (item.type === "chat_message" && item.role === "assistant" && item.tool_calls) {
-      const calls = item.tool_calls.filter(call => includeCall({ id: call.id, name: call.function.name, arguments: call.function.arguments }));
-      if (!calls.length && !item.content) continue;
-      result.push({ type: "chat_message", role: "assistant", content: item.content, ...(calls.length ? { tool_calls: calls } : {}) });
-      continue;
-    }
-    if (item.type === "chat_message" && item.role === "tool" && !includeResult(item.tool_call_id, item.content)) continue;
     result.push(item);
   }
   const outputIds = new Map<string, string>();
@@ -475,97 +468,37 @@ async function consumeResponses(response: Response, request: ProviderRequest, su
   return { calls, items };
 }
 
-/** Assemble indexed Chat Completions fragments and require both a valid finish reason and DONE. */
-async function consumeChat(response: Response, request: ProviderRequest): Promise<{ calls: ToolCall[]; items: TranscriptItem[] }> {
-  const fragments = new Map<number, { id: string; name: string; arguments: string }>();
-  let text = "", finish: string | undefined;
-  await consumeSse(response.body, request.signal, async data => {
-    if (data === "[DONE]") {
-      if (!finish) throw new ProtocolError("chat_stream_incomplete");
-      return true;
-    }
-    const value = jsonEvent(data);
-    if (value.error) throw new ProtocolError(responseErrorCode(value, request) ?? "response_error");
-    if (!Array.isArray(value.choices)) throw new ProtocolError("invalid_sse_json");
-    for (const raw of value.choices) {
-      const choice = object(raw), delta = object(choice.delta);
-      if (choice.index !== 0 || finish) throw new ProtocolError("chat_stream_incomplete");
-      if (delta.function_call) throw new ProtocolError(request.tools?.length ? "unsupported_tool_call" : "fast_tool_call_received");
-      if (delta.content !== undefined && delta.content !== null) {
-        const part = requiredString(delta.content, 1_000_000, true); text += part;
-        if (text.length > 1_000_000) throw new ProtocolError("response_output_budget_exceeded");
-        await request.onDelta(part); abortCheck(request.signal);
-      }
-      if (delta.refusal !== undefined && delta.refusal !== null) {
-        const part = requiredString(delta.refusal, 1_000_000, true); text += part;
-        if (text.length > 1_000_000) throw new ProtocolError("response_output_budget_exceeded");
-        await request.onDelta(part); abortCheck(request.signal);
-      }
-      if (delta.tool_calls !== undefined) {
-        if (!request.tools?.length) throw new ProtocolError("fast_tool_call_received");
-        if (!Array.isArray(delta.tool_calls)) throw new ProtocolError("invalid_tool_call");
-        for (const rawTool of delta.tool_calls) {
-          const tool = object(rawTool), fn = object(tool.function);
-          if (!Number.isSafeInteger(tool.index) || Number(tool.index) < 0 || Number(tool.index) > 11 || tool.type !== undefined && tool.type !== "function") throw new ProtocolError("invalid_tool_call");
-          const index = Number(tool.index), entry = fragments.get(index) ?? { id: "", name: "", arguments: "" };
-          if (tool.id !== undefined && tool.id !== null) {
-            const id = requiredString(tool.id, 200);
-            if (entry.id && entry.id !== id) throw new ProtocolError("invalid_tool_call");
-            entry.id = id;
-          }
-          if (fn.name !== undefined && fn.name !== null) entry.name += requiredString(fn.name, 200);
-          if (fn.arguments !== undefined && fn.arguments !== null) entry.arguments += requiredString(fn.arguments, 32_000, true);
-          if (entry.name.length > 200 || entry.arguments.length > 32_000) throw new ProtocolError("invalid_tool_arguments");
-          fragments.set(index, entry);
-        }
-      }
-      if (choice.finish_reason !== undefined && choice.finish_reason !== null) {
-        if (!["stop", "tool_calls"].includes(String(choice.finish_reason))) throw new ProtocolError("response_incomplete");
-        finish = String(choice.finish_reason);
-      }
-    }
-    return false;
-  });
-  const calls = [...fragments.entries()].sort(([a], [b]) => a - b).map(([, call]) => callSnapshot(call));
-  if ((finish === "tool_calls") !== (calls.length > 0)) throw new ProtocolError("invalid_tool_call");
-  checkCalls(calls, request.tools);
-  if (!calls.length && !text.trim()) throw new ProtocolError("response_empty_output");
-  return { calls, items: [{ type: "chat_message", role: "assistant", content: text || null,
-    ...(calls.length ? { tool_calls: calls.map(call => ({ id: call.id, type: "function" as const, function: { name: call.name, arguments: call.arguments } })) } : {}) }] };
-}
-
 /** Bind one protocol/endpoint while acquiring credentials only when an actual request is ready. */
 export function createProviderAdapter(options: {
   protocol: ProviderProtocol; baseUrl?: string; getCredential: () => Promise<string> | string; fetch?: Fetcher;
 }): ProviderAdapter {
-  if (!["siwc", "responses", "chat-completions"].includes(options.protocol)) throw new ProtocolError("invalid_connection");
-  const endpoint = options.protocol === "siwc" ? `${RESOURCE}/responses` : connectionEndpoint({ protocol: options.protocol, baseUrl: options.baseUrl ?? "" });
+  if (options.protocol === "chat-completions") throw new ProtocolError("legacy_connection_read_only");
+  const subscription = (typeof __STORE_EDITION__ === "undefined" || !__STORE_EDITION__) && options.protocol === "siwc";
+  if (!subscription && options.protocol !== "responses") throw new ProtocolError("invalid_connection");
+  const endpoint = (typeof __STORE_EDITION__ === "undefined" || !__STORE_EDITION__) && options.protocol === "siwc"
+    ? `${RESOURCE}/responses`
+    : connectionEndpoint({ protocol: "responses", baseUrl: options.baseUrl ?? "" });
   const fetcher = options.fetch ?? globalThis.fetch.bind(globalThis);
   return {
     async request(request) {
       abortCheck(request.signal);
       if (request.reasoningEffort !== undefined && !isReasoningEffort(request.reasoningEffort)) throw new ProtocolError("invalid_provider_request");
-      if (request.hostedWebSearch && (options.protocol !== "siwc" || request.tools?.some(tool => tool.name !== "read_material"))) throw new ProtocolError("invalid_provider_request");
+      if (request.tools?.some(tool => tool.name !== "read_material")) throw new ProtocolError("invalid_provider_request");
       const prior = request.transcript ? snapshotProviderTranscript(request.transcript) : { protocol: options.protocol, items: [], pendingCalls: [] };
       if (prior.protocol !== options.protocol || prior.pendingCalls.length) throw new ProtocolError("unpaired_tool_calls");
       if (!isString(request.model, 200, false) || !Array.isArray(request.messages) || request.messages.length > 1000) throw new ProtocolError("invalid_provider_request");
       const messages = request.messages.map(message => {
         if (!["user", "assistant", "system", "developer"].includes(message.role) || !isString(message.content, 100_000, true)) throw new ProtocolError("invalid_provider_request");
-        return { role: options.protocol === "siwc" && message.role === "system" ? "developer" : message.role, content: message.content };
+        return { role: subscription && message.role === "system" ? "developer" : message.role, content: message.content };
       });
-      // Responses and Chat Completions encode the same function schemas differently; SIWC adds a namespace.
       const functions = (request.tools ?? []).map(tool => ({ type: "function", name: tool.name, description: tool.description, parameters: tool.parameters, strict: true }));
-      const responseTools = options.protocol === "siwc" ? [
+      const responseTools = [
         ...(request.hostedWebSearch ? [{ type: "web_search" }] : []),
-        ...(functions.length ? [{ type: "namespace", name: NAMESPACE, description: "Read-only Page2Models tools.", tools: functions }] : []),
-      ] : functions;
-      const body = options.protocol === "chat-completions"
-        ? { model: request.model, messages: [...messages, ...prior.items.map(item => { const { type: _type, ...message } = item; return message; })], stream: true,
-          ...(request.reasoningEffort ? { reasoning_effort: request.reasoningEffort } : {}),
-          ...(functions.length ? { tools: functions.map(({ type, ...fn }) => ({ type, function: fn })) } : {}) }
-        : { model: request.model, input: [...messages, ...prior.items], store: false, stream: true,
-          ...(request.reasoningEffort ? { reasoning: { effort: request.reasoningEffort } } : {}),
-          ...(responseTools.length ? { tools: responseTools, include: ["reasoning.encrypted_content"] } : {}) };
+        ...(subscription && functions.length ? [{ type: "namespace", name: NAMESPACE, description: "Read-only Page2Models tools.", tools: functions }] : functions),
+      ];
+      const body = { model: request.model, input: [...messages, ...prior.items], store: false, stream: true,
+        ...(request.reasoningEffort ? { reasoning: { effort: request.reasoningEffort } } : {}),
+        ...(responseTools.length ? { tools: responseTools, include: ["reasoning.encrypted_content"] } : {}) };
       if (JSON.stringify(body).length > MAX_TRANSCRIPT) throw new ProtocolError("input_budget_exceeded");
       const credential = await options.getCredential();
       abortCheck(request.signal);
@@ -585,7 +518,7 @@ export function createProviderAdapter(options: {
         void response.body?.cancel().catch(() => {}); throw new ProtocolError("responses_unexpected_content_type");
       }
       let result: { calls: ToolCall[]; items: TranscriptItem[] };
-      try { result = options.protocol === "chat-completions" ? await consumeChat(response, request) : await consumeResponses(response, request, options.protocol === "siwc"); }
+      try { result = await consumeResponses(response, request, subscription); }
       catch (error) { abortCheck(request.signal); if (error instanceof ProtocolError) throw error; throw new ProtocolError("responses_stream_interrupted"); }
       abortCheck(request.signal);
       return { calls: result.calls, transcript: snapshotProviderTranscript({ protocol: options.protocol, items: [...prior.items, ...result.items], pendingCalls: result.calls }) };
@@ -595,9 +528,7 @@ export function createProviderAdapter(options: {
       const transcript = snapshotProviderTranscript(raw);
       if (transcript.protocol !== options.protocol || results.length !== transcript.pendingCalls.length || new Set(results.map(result => result.callId)).size !== results.length ||
           results.some(result => !transcript.pendingCalls.some(call => call.id === result.callId) || !isString(result.output))) throw new ProtocolError("unpaired_tool_calls");
-      const items: TranscriptItem[] = results.map(result => options.protocol === "chat-completions"
-        ? { type: "chat_message", role: "tool", tool_call_id: result.callId, content: result.output }
-        : { type: "function_call_output", call_id: result.callId, output: result.output });
+      const items: TranscriptItem[] = results.map(result => ({ type: "function_call_output", call_id: result.callId, output: result.output }));
       const paired = snapshotProviderTranscript({ ...transcript, items: [...transcript.items, ...items], pendingCalls: [] });
       return snapshotProviderTranscript({ ...paired, items: deduplicateCompletedCalls(paired.items) });
     },

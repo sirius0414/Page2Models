@@ -184,11 +184,12 @@ test("executor output is sealed before the final database writes finish", async 
 test("Stop during the success transaction rolls it back and commits cancelled instead", async () => {
   const { repository, owner, runner } = await setup();
   // Cancel during the uncommitted success write to test rollback rather than a late Stop.
+  let materializedUpdates = 0;
   const original = IDBObjectStore.prototype.put;
   IDBObjectStore.prototype.put = function (...args) {
     const request = original.apply(this, args);
-    const value = args[0] as { status?: string };
-    if (this.name === "turns" && value.status === "completed") runner.cancel();
+    // Encrypted rows expose only indexes. Updates are started, flushed delta, then completed.
+    if (this.name === "turns" && ++materializedUpdates === 3) runner.cancel();
     return request;
   };
   let turn: TurnRecord;

@@ -1,4 +1,5 @@
 /** Offline coverage for immutable captures, citation transactions, draft isolation, and upgrades. */
+import { upgradeExistingHistory } from "../src/storage/history-store";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { IDBFactory, IDBObjectStore } from "fake-indexeddb";
@@ -237,11 +238,10 @@ test("material normalization cannot borrow a version from another session or rep
   repo.close();
 });
 
-test("schema v1 upgrades preserve original history and legacy text drafts", async () => {
-  const factory = new IDBFactory(); const name = crypto.randomUUID();
+async function seedLegacyHistory(factory: IDBFactory, name: string, version: number) {
   // Recreate the historical schema explicitly so opening the current repository runs migration.
   const old = await new Promise<IDBDatabase>((resolve, reject) => {
-    const request = factory.open(name, 1);
+    const request = factory.open(name, version);
     request.onupgradeneeded = () => {
       const db = request.result;
       db.createObjectStore("sessions", { keyPath: "id" });
@@ -261,6 +261,11 @@ test("schema v1 upgrades preserve original history and legacy text drafts", asyn
     tx.oncomplete = () => resolve(); tx.onerror = () => reject(tx.error);
   });
   old.close();
+}
+
+test("schema v1 upgrades preserve original history and legacy text drafts", async () => {
+  const factory = new IDBFactory(), name = crypto.randomUUID();
+  await seedLegacyHistory(factory, name, 1);
   const repo = await TurnRepository.open({ indexedDB: factory, name });
   assert.equal((await repo.listSessions())[0].title, "Old chat");
   assert.deepEqual(await repo.getDraftState("legacy"), { text: "Original unsent draft", materials: [], mode: "fast" });
@@ -268,5 +273,69 @@ test("schema v1 upgrades preserve original history and legacy text drafts", asyn
   assert.equal((await repo.listTurns("legacy"))[0].mode, "fast");
   await repo.startTurn(input([await material()], "legacy"));
   assert.equal((await repo.listMaterials("legacy")).length, 1);
+  repo.close();
+});
+
+test("history seals all user content on disk with fresh IVs and rejects modified ciphertext", async () => {
+  const factory = new IDBFactory(), name = crypto.randomUUID();
+  const history = await TurnRepository.open({ indexedDB: factory, name });
+  const db = await new Promise<IDBDatabase>((resolve, reject) => {
+    const request = factory.open(name);
+    request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error);
+  });
+  const raw = (id: string) => new Promise<any>((resolve, reject) => {
+    const request = db.transaction("drafts").objectStore("drafts").get(id);
+    request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error);
+  });
+  const draft = { text: "private question", materials: [await material("page", "private document body")] };
+  await history.saveDraftState("session", draft);
+  const first = await raw("session");
+  assert.deepEqual(Object.keys(first).sort(), ["sealed", "sessionId"]);
+  assert.equal(first.sealed.iv.byteLength, 12);
+  assert.equal(Buffer.from(first.sealed.ciphertext).includes(Buffer.from("private")), false);
+  await history.saveDraftState("session", draft);
+  const second = await raw("session");
+  assert.notDeepEqual(second.sealed.iv, first.sealed.iv);
+  new Uint8Array(second.sealed.ciphertext)[0] ^= 1;
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction("drafts", "readwrite"); tx.objectStore("drafts").put(second);
+    tx.oncomplete = () => resolve(); tx.onabort = () => reject(tx.error);
+  });
+  await assert.rejects(history.getDraftState("session"), { name: "OperationError" });
+  db.close(); history.close();
+});
+
+test("two open sidebars agree on one committed submission and both decrypt its records", async () => {
+  const indexedDB = new IDBFactory(), name = crypto.randomUUID();
+  const [a, b] = await Promise.all([TurnRepository.open({ indexedDB, name }), TurnRepository.open({ indexedDB, name })]);
+  const request = input([await material("shared", "shared material")], "shared-session");
+  const results = await Promise.all([a.startTurn(request), b.startTurn(request)]);
+  assert.equal(results[0].turn.id, results[1].turn.id);
+  assert.equal(results.filter(entry => entry.created).length, 1);
+  assert.equal((await a.listMaterials("shared-session"))[0].text, "shared material");
+  assert.deepEqual(await a.listTurns(), await b.listTurns());
+  a.close(); b.close();
+});
+
+
+test("extension updates encrypt existing history before opening a sidebar and skip unused databases", async () => {
+  const factory = new IDBFactory(), name = crypto.randomUUID();
+  await upgradeExistingHistory(factory, name);
+  assert.deepEqual(await factory.databases(), []);
+  await seedLegacyHistory(factory, name, 3);
+  await upgradeExistingHistory(factory, name);
+  const db = await new Promise<IDBDatabase>((resolve, reject) => {
+    const request = factory.open(name);
+    request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error);
+  });
+  const row = await new Promise<{ text?: string; sealed?: { ciphertext: ArrayBuffer } }>((resolve, reject) => {
+    const request = db.transaction("drafts").objectStore("drafts").get("legacy");
+    request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error);
+  });
+  assert.equal(row.text, undefined);
+  assert.ok(row.sealed?.ciphertext.byteLength);
+  db.close();
+  const repo = await TurnRepository.open({ indexedDB: factory, name });
+  assert.equal((await repo.getDraftState("legacy")).text, "Original unsent draft");
   repo.close();
 });

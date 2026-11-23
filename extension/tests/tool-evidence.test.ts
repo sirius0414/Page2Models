@@ -35,18 +35,18 @@ test("body evidence resolves by immutable evidence ID, preserves historical labe
   assert.match(pendingHtml, /尚未确认模型接收/);
 });
 
-test("SIWC citations reopen inline from history with per-part offsets and no fabricated body evidence", async () => {
+for (const protocol of ["responses", "siwc"] as const) test(`${protocol} citations reopen inline from history with per-part offsets and no fabricated body evidence`, async () => {
   const options = { name: crypto.randomUUID(), indexedDB: new IDBFactory() };
   let repository = await TurnRepository.open(options);
   const { turn } = await repository.startTurn({ requestId: "request", sessionId: "session", prompt: "查材料", mode: "think",
-    binding: { connectionRevisionId: "siwc:account", accountRegistrationId: "account", modelId: "fixture" } });
+    binding: { connectionRevisionId: protocol === "siwc" ? "siwc:account" : "api:fixture", accountRegistrationId: "account", modelId: "fixture" } });
   const identity = { protocolVersion: 1 as const, sessionId: turn.sessionId, turnId: turn.id, requestId: turn.requestId, at: Date.now() };
   await repository.appendEvent({ ...identity, type: "started", eventSeq: 1 });
   const intro = "先查一下。\n\n", prefix = "材料显示：", claim = "🌐规则已更新";
   const detail = claim + "，旧版仍可查。";
   const citation: UrlCitation = { type: "url_citation", title: "规则 <2026>", url: "https://docs.example.org/rules",
     start_index: 0, end_index: Array.from(claim).length };
-  const transcript: ProviderTranscript = { protocol: "siwc", pendingCalls: [], items: [
+  const transcript: ProviderTranscript = { protocol, pendingCalls: [], items: [
     { type: "message", role: "assistant", phase: "commentary", content: [{ type: "output_text", text: intro, annotations: [] }] },
     { type: "web_search_call", id: "ws", status: "completed", action: { type: "open_page", url: citation.url } },
     { type: "message", role: "assistant", content: [{ type: "output_text", text: prefix, annotations: [] },
@@ -64,7 +64,7 @@ test("SIWC citations reopen inline from history with per-part offsets and no fab
   assert.match(html, /🌐规则已更新<a href="https:\/\/docs.example.org\/rules"[^>]*title="规则 &lt;2026&gt;"[^>]*target="_blank"[^>]*rel="noopener noreferrer"[^>]*>docs.example.org<\/a>，旧版仍可查/);
   assert.doesNotMatch(html, /javascript:/);
   const evidence = renderToStaticMarkup(React.createElement(ToolEvidence, { state: restoredState, states: [restoredState] }));
-  assert.match(evidence, /OpenAI · 打开搜索结果 · 已完成/);
+  assert.ok(evidence.includes(`${protocol === "siwc" ? "OpenAI" : "模型服务"} · 打开搜索结果 · 已完成`));
   assert.ok(evidence.includes(citation.url));
   assert.doesNotMatch(evidence, /已读取正文范围|查看保存摘录/);
 });

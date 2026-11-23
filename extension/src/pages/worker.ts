@@ -1,9 +1,12 @@
 /** Trusted service-worker coordinator for document grants, capture, and selection delivery. */
 import { createMaterialSnapshot, snapshotDocumentIdentity, snapshotMaterial, type DocumentIdentity, type MaterialSnapshot } from "../materials/types";
+import { readOrigins, writeOrigins } from "../storage/local-value";
 import { pageDocumentAction } from "./extract";
 import { documentKey, isKnownPublicDocument, isSiwcCallbackUrl, isTrustedPageSender, pageUrl, permissionPattern, permissionPatternCovers, sameDocument, type PageInfo } from "./policy";
 import type { SelectionInbox, SourceLocationResult } from "./bridge";
 
+// Bind asynchronous cleanup to the browser instance that issued the original grant.
+const chrome = globalThis.chrome;
 const SESSION_KEY = "pageAccessSessionV1";
 const SITE_KEY = "pageRememberedOriginsV1";
 const TEMP_HOST_KEY = "pageTemporaryHostOriginsV1";
@@ -35,7 +38,18 @@ const bumpPermission = (origin: string) => permissionRevisions.set(origin, (perm
 // Restore trusted state before handling events or exposing page metadata.
 const ready = (async () => {
   await chrome.storage.session.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
-  const [session, local, temporary] = await Promise.all([chrome.storage.session.get(SESSION_KEY), chrome.storage.local.get(SITE_KEY), chrome.storage.local.get(TEMP_HOST_KEY)]);
+  const [session, remembered, temporary, previous] = await Promise.all([
+    chrome.storage.session.get(SESSION_KEY), readOrigins(SITE_KEY, chrome.storage.local), readOrigins(TEMP_HOST_KEY, chrome.storage.local),
+    chrome.storage.local.get("externalReadingEnabled"),
+  ]);
+  // Previous versions explicitly requested this single blanket grant for external search.
+  // Chrome may report individual origins as contained by a wildcard, so inspect the exact grant.
+  if (typeof previous.externalReadingEnabled === "boolean") {
+    const permissions = await chrome.permissions.getAll();
+    const cleared = !permissions.origins?.includes("https://*/*") ||
+      await chrome.permissions.remove({ origins: ["https://*/*"] }).catch(() => false);
+    if (cleared) await chrome.storage.local.remove("externalReadingEnabled");
+  }
   const saved = session[SESSION_KEY] as PageState | undefined;
   if (saved?.navigation && saved.grants && saved.gestures && Array.isArray(saved.temporaryOrigins) && Array.isArray(saved.selections)) state = saved;
   // Older development builds treated the OAuth redirect as a document. Remove
@@ -51,16 +65,16 @@ const ready = (async () => {
   const retainedSelections = state.selections.filter(item => !isSiwcCallbackUrl(item.material?.source?.url));
   if (retainedSelections.length !== state.selections.length) { state.selections = retainedSelections; scrubbedCallback = true; }
   if (scrubbedCallback) await chrome.storage.session.set({ [SESSION_KEY]: structuredClone(state) });
-  sites = Array.isArray(local[SITE_KEY]) ? local[SITE_KEY].filter((value: unknown) => typeof value === "string" && pageUrl(value)?.origin === value) : [];
+  sites = remembered.filter(value => pageUrl(value)?.origin === value);
   // storage.session is cleared by a browser restart. Remove host permissions
   // this temporary flow added; the durable cleanup list contains origins only.
-  if (!saved && Array.isArray(temporary[TEMP_HOST_KEY])) {
-    for (const origin of temporary[TEMP_HOST_KEY]) {
+  if (!saved && temporary.length) {
+    for (const origin of temporary) {
       if (typeof origin === "string" && pageUrl(origin)?.origin === origin && !sites.some(site => permissionPattern(site) === permissionPattern(origin))) {
         await chrome.permissions.remove({ origins: [permissionPattern(origin)] }).catch(() => false);
       }
     }
-    await chrome.storage.local.set({ [TEMP_HOST_KEY]: [] });
+    await writeOrigins(TEMP_HOST_KEY, [], chrome.storage.local);
   }
   initialized = true;
 })();
@@ -68,7 +82,7 @@ const ready = (async () => {
 function save(): Promise<void> {
   const snapshot = structuredClone(state);
   writes = writes.catch(() => {}).then(async () => {
-    await chrome.storage.local.set({ [TEMP_HOST_KEY]: snapshot.temporaryOrigins });
+    await writeOrigins(TEMP_HOST_KEY, snapshot.temporaryOrigins, chrome.storage.local);
     await chrome.storage.session.set({ [SESSION_KEY]: snapshot });
   });
   return writes;
@@ -313,7 +327,7 @@ async function handle(message: Record<string, unknown>): Promise<unknown> {
       const identity = expected(); await assertIdentity(identity);
       const origin = pageUrl(identity.url)!.origin;
       if (!await chrome.permissions.contains({ origins: [permissionPattern(origin)] })) fail("page_permission_denied");
-      if (!sites.includes(origin)) { sites.push(origin); await chrome.storage.local.set({ [SITE_KEY]: sites }); }
+      if (!sites.includes(origin)) { sites.push(origin); await writeOrigins(SITE_KEY, sites, chrome.storage.local); }
       state.temporaryOrigins = state.temporaryOrigins.filter(item => item !== origin);
       await save(); await finishPending(identity); changed(); return info(identity);
     }
@@ -327,7 +341,7 @@ async function handle(message: Record<string, unknown>): Promise<unknown> {
       for (const [key, gesture] of Object.entries(state.gestures)) if (pageUrl(gesture.url)?.origin === origin) delete state.gestures[key];
       if (pendingSelection && pageUrl(pendingSelection.identity.url)?.origin === origin) pendingSelection = undefined;
       state.temporaryOrigins = state.temporaryOrigins.filter(item => item !== origin);
-      await chrome.storage.local.set({ [SITE_KEY]: sites }); await save();
+      await writeOrigins(SITE_KEY, sites, chrome.storage.local); await save();
       if (!sites.some(item => permissionPattern(item) === permissionPattern(origin)) && !Object.values(state.grants).some(item => permissionPattern(pageUrl(item.url)!.origin) === permissionPattern(origin))) await chrome.permissions.remove({ origins: [permissionPattern(origin)] });
       changed(); return;
     }
@@ -402,6 +416,9 @@ export function installPageWorker(): void {
   });
   chrome.permissions.onRemoved.addListener(removed => {
     const revoke = () => {
+      // A removed blanket grant does not revoke separately granted origins. Keep their
+      // saved preferences; info() still verifies browser access before every capture.
+      const explicitlyRemoved = (origin: string) => (removed.origins ?? []).some(pattern => pattern !== "https://*/*" && permissionPatternCovers(pattern, origin));
       const affected = (origin: string) => (removed.origins ?? []).some(pattern => permissionPatternCovers(pattern, origin));
       const candidates = new Set([...sites, ...state.temporaryOrigins, ...Object.values(state.navigation).map(item => pageUrl(item.url)?.origin).filter((value): value is string => !!value), ...Object.values(state.grants).map(item => pageUrl(item.url)!.origin), ...Object.values(state.gestures).map(item => pageUrl(item.url)!.origin)]);
       // Invalidate synchronously before any storage/permissions awaits. A read
@@ -410,9 +427,9 @@ export function installPageWorker(): void {
       for (const [key, identity] of Object.entries(state.grants)) if (affected(pageUrl(identity.url)!.origin)) delete state.grants[key];
       for (const [key, identity] of Object.entries(state.gestures)) if (affected(pageUrl(identity.url)!.origin)) delete state.gestures[key];
       if (pendingSelection && affected(pageUrl(pendingSelection.identity.url)!.origin)) pendingSelection = undefined;
-      sites = sites.filter(origin => !affected(origin));
-      state.temporaryOrigins = state.temporaryOrigins.filter(origin => !affected(origin));
-      void chrome.storage.local.set({ [SITE_KEY]: sites }).then(() => save()).catch(() => {}); changed();
+      sites = sites.filter(origin => !explicitlyRemoved(origin));
+      state.temporaryOrigins = state.temporaryOrigins.filter(origin => !explicitlyRemoved(origin));
+      void writeOrigins(SITE_KEY, sites, chrome.storage.local).then(() => save()).catch(() => {}); changed();
     };
     if (initialized) revoke(); else void ready.then(revoke).catch(() => {});
   });

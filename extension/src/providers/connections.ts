@@ -1,14 +1,13 @@
 /** Stores non-secret provider revisions separately from privately retained API credentials. */
 
+import { readSettings, writeSettings } from "../storage/local-value";
 import { ProtocolError } from "../auth/protocol";
 import { credentialVault, type CredentialVault } from "../auth/credential-vault";
 
-/** Wire formats supported by configurable API connections. */
+/** On-disk protocol values. Existing Chat Completions revisions remain available for reading history. */
 export type ApiProtocol = "responses" | "chat-completions";
 /** SIWC uses the subscription transport; the other protocols use a configured API endpoint. */
 export type ProviderProtocol = "siwc" | ApiProtocol;
-/** Reserved Brave credential for custom API connections using Think. */
-export const SEARCH_CREDENTIAL_ID = "brave-search";
 /** Immutable connection settings captured by sessions; deletion is represented by a tombstone. */
 export interface ConnectionRevision {
   id: string;
@@ -38,8 +37,8 @@ export function normalizeBaseUrl(value: string): string {
 
 /** Append the protocol-specific route to a validated API base URL. */
 export function connectionEndpoint(connection: Pick<ConnectionRevision, "protocol" | "baseUrl">): string {
-  if (!["responses", "chat-completions"].includes(connection.protocol)) throw new ProtocolError("invalid_connection");
-  return `${normalizeBaseUrl(connection.baseUrl)}/${connection.protocol === "responses" ? "responses" : "chat/completions"}`;
+  if (connection.protocol !== "responses") throw new ProtocolError("legacy_connection_read_only");
+  return `${normalizeBaseUrl(connection.baseUrl)}/responses`;
 }
 
 /** Copy only supported configuration fields so incidental data and credentials cannot persist. */
@@ -57,6 +56,7 @@ export function snapshotConnectionRevision(input: ConnectionRevision): Connectio
 export function createConnectionRevision(input: Omit<ConnectionRevision, "id" | "connectionId" | "accountRegistrationId" | "createdAt"> & {
   connectionId?: string; accountRegistrationId?: string;
 }): ConnectionRevision {
+  if (input.protocol !== "responses") throw new ProtocolError("legacy_connection_read_only");
   const connectionId = input.connectionId ?? crypto.randomUUID();
   return snapshotConnectionRevision({ ...input, connectionId, id: `api:${crypto.randomUUID()}`,
     accountRegistrationId: input.accountRegistrationId ?? `api:${connectionId}`, createdAt: Date.now() });
@@ -74,7 +74,10 @@ export class ConnectionStore {
   // Serialize read-modify-write operations within this store to avoid losing concurrent updates.
   private writes: Promise<void> = Promise.resolve();
   constructor(options: { storage?: ConnectionStorage } = {}) {
-    this.storage = options.storage ?? chrome.storage.local;
+    this.storage = options.storage ?? {
+      get: field => typeof chrome === "undefined" ? Promise.resolve({}) : readSettings(chrome.storage.local, [field]),
+      set: values => writeSettings(chrome.storage.local, values),
+    };
   }
   /** Include tombstones and wait for queued writes before returning validated revisions. */
   async list(): Promise<ConnectionRevision[]> {
@@ -89,6 +92,7 @@ export class ConnectionStore {
   }
   /** Append a revision, accepting an exact duplicate but refusing mutation under an existing ID. */
   save(input: ConnectionRevision): Promise<void> {
+    if (input.protocol !== "responses") return Promise.reject(new ProtocolError("legacy_connection_read_only"));
     const revision = snapshotConnectionRevision(input);
     const write = this.writes.catch(() => {}).then(async () => {
       const previous = await this.read();

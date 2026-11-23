@@ -1,7 +1,7 @@
 /** Runs Fast answers and bounded Think continuations with durable evidence before I/O. */
 import type { InputMessage } from "../auth/protocol";
 import { snapshotProviderTranscript, type ProviderAdapter, type ToolCall } from "../providers/adapter";
-import { thinkTools, ToolError, TOOL_ERROR_CODES, type ToolResult } from "../tools/types";
+import { THINK_TOOLS, ToolError, TOOL_ERROR_CODES, type ToolResult } from "../tools/types";
 import { externalManifest } from "./context";
 import { snapshotManifestEntry, type AgentState, type ContextManifestEntry, type ToolRecord } from "./agent-state";
 import type { TurnRepository } from "./repository";
@@ -30,7 +30,7 @@ export async function executeMode(options: {
   const { signal, turn } = context;
   const mode = turnMode(turn.mode), now = options.clock ?? Date.now;
   if (mode === "think" && !toolRunner) throw new ExecutionError("think_tools_unavailable");
-  const toolConfig = mode === "think" ? thinkTools(turn.binding.connectionRevisionId) : undefined;
+  const toolConfig = mode === "think" ? THINK_TOOLS : undefined;
   const messages = options.messages.map(message => ({ role: message.role, content: message.content }));
   // Context is prepared before a turn ID exists; resolve its placeholder only here.
   const initialManifest = (options.manifest ?? []).map(entry => snapshotManifestEntry({ ...entry,

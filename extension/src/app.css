@@ -265,3 +265,11 @@ kbd { font: 10px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(
   .settings-category { padding-left: 4px; padding-right: 4px; gap: 10px; }
   .settings-overview { padding: 13px; gap: 10px; }
 }
+
+.send-disclosure { width: min(400px, calc(100% - 24px)); max-height: calc(100dvh - 24px); overflow: auto; color: var(--text); background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 20px; font-size: 13px; }
+.send-disclosure::backdrop { background: rgb(0 0 0 / 42%); }
+.send-disclosure h2 { font-size: 17px; }
+.send-disclosure strong { overflow-wrap: anywhere; }
+.disclosure-page { margin-bottom: 14px; padding: 8px 12px; border-left: 3px solid var(--accent); background: var(--soft); overflow-wrap: anywhere; }
+.disclosure-page small { display: block; max-height: 6em; overflow: auto; color: var(--muted); }
+.disclosure-actions { display: flex; gap: 8px; justify-content: flex-end; }

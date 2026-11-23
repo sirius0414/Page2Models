@@ -8,7 +8,7 @@ export const EXECUTION_FAILURE_CODES = [
   "chat_stream_incomplete", "chat_finish_reason_invalid", "chat_unexpected_content_type", "provider_unexpected_content_type",
   "provider_protocol_error", "provider_output_budget_exceeded", "provider_event_budget_exceeded",
   "unsupported_tool_call", "unpaired_tool_calls", "invalid_provider_transcript", "unsupported_provider_output", "api_key_missing", "input_budget_exceeded", "invalid_provider_request",
-  "api_key_required", "api_permission_required", "connection_unavailable",
+  "api_key_required", "api_permission_required", "connection_unavailable", "legacy_connection_read_only",
   "response_empty_output", "hosted_web_search_unavailable", "reasoning_effort_unsupported",
   "credential_storage_failed", "credential_restore_invalid", "credential_rotation_interrupted",
 ] as const;

@@ -3,8 +3,8 @@
 // Pin credential-bearing requests and discovery validation to the expected authorization service.
 export const AUTH_ORIGIN = "https://auth.openai.com";
 export const RESOURCE = "https://api.openai.com/v1";
-export const AUTHORIZE = `${AUTH_ORIGIN}/api/accounts/authorize`;
-export const TOKEN = `${AUTH_ORIGIN}/api/accounts/oauth/token`;
+export const AUTHORIZE = "https://auth.openai.com/api/accounts/authorize";
+export const TOKEN = "https://auth.openai.com/api/accounts/oauth/token";
 export const SCOPE = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
 
 /** Accepted token endpoint fields; callers still validate their values before installation. */

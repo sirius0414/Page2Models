@@ -12,11 +12,10 @@
 
 双模式 fixture 支持以下离线场景。
 
-- **订阅 Think** 使用合成账号登录后即可发送，无需 Brave Key。首个合成 Responses 返回 `web_search_call` 和本地 `read_material`。续轮收到搜索项及材料结果后，返回带 `url_citation` 的回答，链接指向 React use 文档。可以刷新页面验证引用恢复。
-- **自定义 API Think** 添加 `https://models.fixture.test/v1` 的 Responses 或 Chat Completions 连接，模型填写 `fixture-api`，key 用合成字符串并勾选工具能力。在搜索设置中填写合成 Brave Key，启用公开资料读取后再发送。合成模型调用本地搜索取得 sourceId，再调用 `read_source` 读取模拟正文。
-- **Fast** 直接返回文本。所有模型与外部读取请求都由 fixture 在本地响应。
-
-`window.__page2modelsFixture.toolDelayMs = 10000` 可观察工具活动和停止；`externalPermission = false` 模拟外部工具权限撤销。请求列表包含 `search` / `read` 与实际声明的 `tools`。刷新后 key、登录、草稿模式及已提交历史保留；重置模拟 session 区域后，只有勾选「记住这台设备」的凭据继续恢复。重载恢复测试应先等待 IndexedDB 草稿事务提交，不把 DOM 输入更新当成落盘确认。
+- **订阅模式**仅在开发版提供，使用合成授权登录和固定模型目录。
+- **API Key 模式**在两个版本中可用。商店版 fixture 运行 `node scripts/ui-fixture.mjs --store`。在连接设置中添加 Responses API，根地址填写 `https://models.fixture.test/v1`，模型 ID 和 API Key 使用合成字符串。
+- **Fast** 返回合成文字流。**Think** 请为自定义连接勾选「此服务支持 Responses 托管网页搜索」。合成服务通过 Responses SSE 返回网页搜索事件、读取本会话材料的工具调用和带引用的回答。
+- 每次发送都经过数据告知窗口。「取消」保留草稿，「同意并发送」后才请求页面权限、采集正文并提交给合成服务。可以检查 `window.__page2modelsFixture.requests` 和 `window.__page2modelsPagesFixture.captures`。刷新页面前请等待当前草稿事务提交。
 
 浏览器控制台或自动化可以设置下一轮响应模式，再通过产品 UI 主动发送：
 

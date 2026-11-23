@@ -1,9 +1,18 @@
 /** MV3 worker bootstrap for side-panel entry points and document-scoped reading permissions. */
+import { upgradeExistingHistory } from "./storage/history-store";
+import { providerSettingFields, readSettings } from "./storage/local-value";
+import { credentialVault } from "./auth/credential-vault";
 import { installPageWorker } from "./pages/worker";
-// Worker owns entry points and document permissions only. No token, stream or keep-alive lives here.
+// The worker handles entry points and upgrade cleanup. Inference runs in the side panel.
 chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
 // Reapply installation-time behavior and keep extension storage inaccessible to content scripts.
-chrome.runtime.onInstalled.addListener(() => {
+chrome.runtime.onInstalled.addListener(({ reason }) => {
+  if (reason === "update") {
+    // The next panel open retries an upgrade interrupted by worker suspension.
+    void upgradeExistingHistory().catch(() => {});
+    void readSettings(chrome.storage.local, providerSettingFields).catch(() => {});
+    void credentialVault.open(true).catch(() => {}).finally(() => credentialVault.dispose());
+  }
   void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
   void chrome.storage.local.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
 });

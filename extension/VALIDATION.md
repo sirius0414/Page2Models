@@ -1,3 +1,13 @@
+# 0.3 双版本与商店包验证（2026-11-20）
+
+`npm run validate` 通过 TypeScript 检查、251 项扩展测试、7 项 OAuth PoC 测试和两个构建。检查最终商店 ZIP 的 manifest、worker 和 UI bundle，确认 API Key 版本未包含订阅授权服务、回调监听器、外部搜索请求或 Chat Completions 端点。升级测试覆盖 v3 历史和旧凭据迁移、取消、权限收回及加密后的恢复。
+
+在 macOS 的隔离 Chrome for Testing 149.0.7827.55 配置中加载商店扩展，从浏览器工具栏打开实际侧栏，使用本机演示文档和流式 Responses 服务。取消后草稿保留、材料数为零；同意后 Fast 完成。Think 显示托管搜索活动与 MDN 引用，重开侧栏后两轮历史和引用均能恢复。测试仅授权本机示例站点。另在独立 UI fixture 核对取消时模型请求数为零，Fast 确认后发送一次，Think 能续传本机材料工具结果。新测试使用确定性本机服务，未调用付费模型或重新测试开发版真实订阅授权。测试方法见[审核人员测试说明](../store/LISTING.md)。
+
+以下条目是各自日期及版本的历史记录。
+
+---
+
 # ChatGPT 订阅 Think 托管搜索（2026-11-19）
 
 在 macOS 的 Google Chrome 中加载并重新加载当前工作区的 `extension/dist`，用真实 ChatGPT 订阅授权和模型 `gpt-6.2-sol` 验证。Brave Search API Key 留空。发送时 Chrome 仅提示授予 `example.com` 单站权限。

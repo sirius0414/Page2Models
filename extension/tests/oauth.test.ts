@@ -2,6 +2,8 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import "fake-indexeddb/auto";
+import { readSettings } from "../src/storage/local-value";
 import { OAuthClient, type AuthBrowser } from "../src/auth/oauth";
 import {
   AUTH_ORIGIN, AUTHORIZE, RESOURCE, TOKEN, ProtocolError, base64url, challenge,
@@ -292,7 +294,8 @@ test("OAuth verifies a real signed ID token and persists only non-secret registr
   assert.equal(result.identity.clientId, "issued-client"); assert.equal(result.identity.subject, "subject");
   assert.equal(result.tokens.access_token, "synthetic-access"); assert.equal(exchanges, 1);
   assert.deepEqual(Object.keys(b.values).sort(), ["hostId", "registration"]);
-  assert.deepEqual(b.values.registration, { clientId: "issued-client", subject: "subject" });
+  assert.equal(JSON.stringify(b.values).includes("issued-client"), false);
+  assert.deepEqual((await readSettings(b.browser.storage.local, ["registration"])).registration, { clientId: "issued-client", subject: "subject" });
   assert.doesNotMatch(JSON.stringify(b.writes), /synthetic-(access|refresh|code)|code_verifier|nonce|id_token/);
   assert.equal(b.listeners.size, 0);
   client.dispose();
@@ -408,7 +411,8 @@ test("reauthorization reuses the saved client and refuses a different subject wi
   b.callback(callbackUrl(b.navigations[0]!));
   await rejected;
   await until(() => revoked);
-  assert.deepEqual(b.values.registration, { clientId: "issued-client", subject: "original-subject" });
+  assert.equal(JSON.stringify(b.values).includes("issued-client"), false);
+  assert.deepEqual((await readSettings(b.browser.storage.local, ["registration"])).registration, { clientId: "issued-client", subject: "original-subject" });
   assertTabsRetained(b);
 });
 

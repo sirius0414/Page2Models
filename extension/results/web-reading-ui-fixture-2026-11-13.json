@@ -517,8 +517,8 @@
         }
       },
       "screenshots": [
-        "/Users/siyuezhang/Documents/ChatGPT/浏览器Assist插件开发/extension/results/screenshots/web-reading-fixture-light-380-2026-11-13.png",
-        "/Users/siyuezhang/Documents/ChatGPT/浏览器Assist插件开发/extension/results/screenshots/web-reading-fixture-dark-320-2026-11-13.png"
+        "screenshots/web-reading-fixture-light-380-2026-11-13.png",
+        "screenshots/web-reading-fixture-dark-320-2026-11-13.png"
       ]
     },
     {
@@ -584,8 +584,8 @@
       },
       "note": "Browser zoom is 1.25; CDP metrics adjusted to actual innerWidth/innerHeight. Earlier narrower screenshots retained as raw evidence.",
       "screenshots": [
-        "/Users/siyuezhang/Documents/ChatGPT/浏览器Assist插件开发/extension/results/screenshots/web-reading-fixture-light-380css-2026-11-13.png",
-        "/Users/siyuezhang/Documents/ChatGPT/浏览器Assist插件开发/extension/results/screenshots/web-reading-fixture-dark-320css-2026-11-13.png"
+        "screenshots/web-reading-fixture-light-380css-2026-11-13.png",
+        "screenshots/web-reading-fixture-dark-320css-2026-11-13.png"
       ]
     },
     {
@@ -605,7 +605,7 @@
             "formBottom": 804,
             "background": "rgb(252, 252, 253)"
           },
-          "screenshot": "/Users/siyuezhang/Documents/ChatGPT/浏览器Assist插件开发/extension/results/screenshots/web-reading-fixture-light-380css-full-2026-11-13.png",
+          "screenshot": "screenshots/web-reading-fixture-light-380css-full-2026-11-13.png",
           "pngWidth": 475,
           "pngHeight": 1025
         },
@@ -622,7 +622,7 @@
             "formBottom": 784,
             "background": "rgb(25, 27, 30)"
           },
-          "screenshot": "/Users/siyuezhang/Documents/ChatGPT/浏览器Assist插件开发/extension/results/screenshots/web-reading-fixture-dark-320css-full-2026-11-13.png",
+          "screenshot": "screenshots/web-reading-fixture-dark-320css-full-2026-11-13.png",
           "pngWidth": 400,
           "pngHeight": 1000
         }

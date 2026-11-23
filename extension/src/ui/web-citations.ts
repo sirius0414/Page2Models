@@ -1,4 +1,4 @@
-/** Place OpenAI's URL annotations in the rendered answer without changing its Markdown or saved text. */
+/** Place the provider's URL annotations in the rendered answer without changing its Markdown or saved text. */
 import type { Element, Root } from "hast";
 import type { ProviderTranscript } from "../providers/adapter";
 
@@ -6,7 +6,7 @@ interface CitationLink { end: number; url: string; title: string }
 
 /** Responses offsets belong to one output_text part. A turn may contain several parts and requests. */
 export function webCitations(transcript: ProviderTranscript | undefined, answer: string): CitationLink[] {
-  if (transcript?.protocol !== "siwc") return [];
+  if (!transcript || transcript.protocol === "chat-completions") return [];
   const links: CitationLink[] = [];
   let cursor = 0;
   for (const item of transcript.items) {

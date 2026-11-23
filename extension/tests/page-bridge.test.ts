@@ -1,11 +1,12 @@
 /** Exercise page-worker consent, document identity, selection delivery, and restart behavior. */
 import test from "node:test";
+import "fake-indexeddb/auto";
 import assert from "node:assert/strict";
 import { isKnownPublicDocument, isTrustedPageSender, pageUrl, permissionPattern, sameDocument } from "../src/pages/policy";
 import type { PageInfo } from "../src/pages/policy";
 import { authorizePageForSend, capturePage, getCurrentPage } from "../src/pages/bridge";
 import { authorizeSend } from "../src/execution/preflight";
-import { createConnectionRevision, credentials, SEARCH_CREDENTIAL_ID } from "../src/providers/connections";
+import { createConnectionRevision } from "../src/providers/connections";
 import type { DocumentIdentity } from "../src/materials/types";
 
 /** Minimal event bus lets tests inject browser lifecycle events in a controlled order. */
@@ -30,7 +31,7 @@ async function harness(seed: { session?: Record<string, any>; local?: Record<str
   let beforeFrameRead: (() => Promise<void>) | undefined;
   const nav = { onBeforeNavigate: event(), onCommitted: event(), onHistoryStateUpdated: event(), onReferenceFragmentUpdated: event(), getFrame: async ({ tabId }: { tabId: number }) => { const before = beforeFrameRead; beforeFrameRead = undefined; if (before) await before(); return frames.get(tabId); } };
   const permissions = {
-    onRemoved: event(), contains: async ({ origins: requested }: { origins: string[] }) => requested.every(value => origins.has(value)),
+    getAll: async () => ({ origins: [...origins] }), onRemoved: event(), contains: async ({ origins: requested }: { origins: string[] }) => requested.every(value => origins.has(value)),
     request: async ({ origins: requested }: { origins: string[] }) => {
       permissionRequests.push(requested);
       if (seed.denyHostRequest) return false;
@@ -39,7 +40,7 @@ async function harness(seed: { session?: Record<string, any>; local?: Record<str
     },
     remove: async ({ origins: requested }: { origins: string[] }) => { requested.forEach(value => origins.delete(value)); permissions.onRemoved.emit({ origins: requested }); return true; },
   };
-  const storage = (data: Record<string, any>) => ({ setAccessLevel: async () => {}, get: async (key: string) => ({ [key]: structuredClone(data[key]) }), set: async (input: Record<string, any>) => { Object.assign(data, structuredClone(input)); } });
+  const storage = (data: Record<string, any>) => ({ remove: async (key: string) => { delete data[key]; }, setAccessLevel: async () => {}, get: async (key: string) => ({ [key]: structuredClone(data[key]) }), set: async (input: Record<string, any>) => { Object.assign(data, structuredClone(input)); } });
   const api = {
     runtime: { id: "extension-test", getURL: (path: string) => `chrome-extension://extension-test/${path}`, onMessage, onInstalled: event(), onStartup: event(), sendMessage: async (message: Record<string, unknown>) => {
       if (message.channel !== "page2models.pages") return;
@@ -140,38 +141,33 @@ test("Send requests missing browser access in its click and authorizes only the 
   assert.equal((await getCurrentPage())!.permission, "required");
 });
 
-test("subscription Think without a Brave key only needs consent for the displayed document", async () => {
+test("subscription Think only needs consent for the displayed document", async () => {
   const h = await harness();
-  assert.equal(credentials.has(SEARCH_CREDENTIAL_ID), false);
   const page = (await getCurrentPage())!;
-  const sending = authorizeSend(page, undefined, "think", false);
+  const sending = authorizeSend(page, undefined, "think");
   assert.deepEqual(h.permissionRequests, [["https://private.example/*"]], "prompt within the Send gesture");
   await sending;
   assert.equal((await capturePage(page.identity)).text, "Document A body");
   assert.deepEqual([...h.origins], ["https://private.example/*"]);
 
   const denied = await harness({ denyHostRequest: true });
-  await assert.rejects(authorizeSend((await getCurrentPage())!, undefined, "think", false), /page_permission_denied/);
+  await assert.rejects(authorizeSend((await getCurrentPage())!, undefined, "think"), /page_permission_denied/);
   assert.equal(denied.injectionCalls, 0);
 });
 
-for (const protocol of ["responses", "chat-completions"] as const) test(`${protocol} Think checks the Brave key and public-read permission, Fast only checks model and document access`, async t => {
+test("Responses Think uses the configured model host and document grants exclusively", async () => {
   const h = await harness({ origins: ["https://models.example/*"] });
-  const connection = createConnectionRevision({ label: "API", protocol, modelId: "example", toolsEnabled: true, baseUrl: "https://models.example/v1" });
+  const connection = createConnectionRevision({ label: "API", protocol: "responses", modelId: "example", toolsEnabled: true, baseUrl: "https://models.example/v1" });
   const page = (await getCurrentPage())!;
-  await assert.rejects(authorizeSend(page, { ...connection, toolsEnabled: false }, "think", true), /think_tools_unavailable/);
-  await assert.rejects(authorizeSend(page, connection, "think", true), /think_search_unconfigured/);
+  await assert.rejects(authorizeSend(page, { ...connection, toolsEnabled: false }, "think"), /think_tools_unavailable/);
+  await assert.rejects(authorizeSend(page, { ...connection, protocol: "chat-completions" }, "fast"), /legacy_connection_read_only/);
   assert.equal(h.permissionRequests.length, 0);
-  await authorizeSend(page, { ...connection, toolsEnabled: false }, "fast", false);
+  await authorizeSend(page, connection, "think");
+  assert.deepEqual(h.permissionRequests, [["https://private.example/*"]]);
   const authorized = (await getCurrentPage())!;
-  t.after(() => credentials.delete(SEARCH_CREDENTIAL_ID));
-  credentials.set(SEARCH_CREDENTIAL_ID, "synthetic-search-key");
-  await assert.rejects(authorizeSend(authorized, connection, "think", false), /think_read_permission_required/);
-  await assert.rejects(authorizeSend(authorized, connection, "think", true), /think_read_permission_required/);
-  h.origins.add("https://*/*");
-  await authorizeSend(authorized, connection, "think", true);
+  await authorizeSend(authorized, { ...connection, toolsEnabled: false }, "fast");
   h.origins.delete("https://models.example/*");
-  await assert.rejects(authorizeSend(authorized, connection, "fast", false), /api_permission_required/);
+  await assert.rejects(authorizeSend(authorized, connection, "fast"), /api_permission_required/);
 });
 
 test("denying the browser's Send request leaves the document unread", async () => {
@@ -533,4 +529,23 @@ test("worker startup scrubs old callback metadata while preserving unrelated pag
   assert.deepEqual(restored.grants["2"], normalIdentity); assert.deepEqual(restored.gestures["2"], normalIdentity);
   assert.equal(restored.grants["1"], undefined); assert.equal(restored.gestures["1"], undefined);
   assert.deepEqual(inbox.items.map((item: { deliveryId: string }) => item.deliveryId), ["keep-local"]);
+});
+
+test("search feature upgrade removes only the old wildcard and keeps individually remembered sites", async () => {
+  const h = await harness({
+    origins: ["https://*/*", "https://private.example/*"],
+    local: { externalReadingEnabled: false, pageRememberedOriginsV1: ["https://private.example"] },
+  });
+  const page = await h.request("current");
+  assert.equal(page.permission, "site");
+  assert.equal(h.origins.has("https://*/*"), false);
+  assert.equal(h.origins.has("https://private.example/*"), true);
+  assert.equal(h.local.externalReadingEnabled, undefined);
+  assert.equal(JSON.stringify(h.local).includes("private.example"), false);
+});
+
+test("user-granted broad access with no old search setting survives upgrade", async () => {
+  const h = await harness({ origins: ["https://*/*"] });
+  await h.request("current");
+  assert.equal(h.origins.has("https://*/*"), true);
 });

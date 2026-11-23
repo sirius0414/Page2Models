@@ -66,7 +66,7 @@ export function ToolEvidence({ state, states }: { state?: AgentState; states: Ag
     {!!activityCount && <details className="tool-activity" open={state.tools.some(tool => tool.status === "started")}>
       <summary>工具活动 · {activityCount} 次{state.tools.some(tool => tool.status === "started") ? " · 执行中" : ""}</summary>
       <ul>{hosted.map(({ id, action, status }, index) => <li key={id ?? `hosted-${index}`} role="status">
-        OpenAI · {action ? { search: "网页搜索", open_page: "打开搜索结果", find_in_page: "在网页中查找" }[action.type] : "网页工具"}
+        {state.transcript?.protocol === "siwc" ? "OpenAI" : "模型服务"} · {action ? { search: "网页搜索", open_page: "打开搜索结果", find_in_page: "在网页中查找" }[action.type] : "网页工具"}
         {" · "}{status ? hostedStatuses[status] : "服务端已记录"}
         {action?.type === "search" && <div>{action.queries?.join("、") || action.query}</div>}
         {action?.type === "find_in_page" && <div>{action.pattern}</div>}

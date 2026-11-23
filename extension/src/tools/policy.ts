@@ -1,4 +1,4 @@
-/** Screen public-search inputs and source URLs before they leave the extension. */
+/** Validate and normalize public source URLs when loading evidence saved by older versions. */
 import { ToolError } from "./errors";
 
 const sensitive = /(?:bearer\s+\S+|\b(?:sk|pk|ghp|github_pat|xox[baprs])[-_][\w-]{8,}|\beyJ[\w-]+\.[\w-]+\.[\w-]+|(?:password|passwd|secret|token|api[_-]?key|authorization|signature|credential|session[_-]?id)\s*[:=]\s*\S+|-----BEGIN [\w ]*PRIVATE KEY-----)/i;
@@ -32,21 +32,4 @@ export function publicSourceUrl(value: unknown): string {
   // Fragments are browser-local anchors and do not belong in fetch identities.
   url.hash = "";
   return url.href;
-}
-
-/** Allow concise public topics while rejecting recognizable secrets and copied private text. */
-export function publicSearchQuery(value: unknown, materialTexts: readonly string[] = []): string {
-  if (typeof value !== "string") throw new ToolError("invalid_tool_arguments");
-  const query = value.trim();
-  const screened = screeningText(query);
-  if (!query || query.length > 240 || query.split(/\s+/).length > 35 || /[\r\n\u0000-\u001f]/.test(query) ||
-      sensitive.test(screened) || /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/i.test(screened) ||
-      /(?:https?:\/\/|file:\/\/|[A-Za-z]:\\|\/Users\/|\/home\/)/i.test(screened) ||
-      /\b(?:account|customer|tenant|employee|user)[_-]?(?:id|number)\s*[:=]\s*\S+/i.test(screened) ||
-      /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i.test(screened) ||
-      /\b(?:\d{1,3}\.){3}\d{1,3}\b/.test(screened) || /\b[A-Za-z0-9_+/=-]{32,}\b/.test(screened)) throw new ToolError("search_query_restricted");
-  // Copying a paragraph out to the search provider is not needed for public topic search.
-  const compact = screened.replace(/\s+/g, " ").toLowerCase();
-  if (compact.length >= 80 && materialTexts.some(text => screeningText(text).replace(/\s+/g, " ").toLowerCase().includes(compact))) throw new ToolError("search_query_restricted");
-  return query;
 }
