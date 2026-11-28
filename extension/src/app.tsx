@@ -17,6 +17,7 @@ import { prepareContext } from "./execution/context";
 import { ExecutionError, type SessionRecord, type TurnRecord, type TurnStatus } from "./execution/types";
 import { Diagnostics } from "./diagnostics";
 import { MarkdownAnswer, CopyButton } from "./ui/markdown";
+import { HandoffPanel } from "./ui/handoff-panel";
 import { MaterialCard, TurnMaterials } from "./ui/materials";
 import { ConnectionsSettings, connectionStore } from "./ui/connections";
 import { credentials, type ConnectionRevision } from "./providers/connections";
@@ -34,6 +35,7 @@ import { getCurrentPage, capturePage, grantCurrentDocument, rememberSite, listSi
 import "./ui/markdown.css";
 import "./app.css";
 import "./ui/connections.css";
+import "./ui/handoff-panel.css";
 import { settingsPages, settingsForError, type SettingsPage } from "./ui/settings-navigation";
 
 // Services live for this document; changing the visible panel does not recreate credentials or execution state.
@@ -195,7 +197,8 @@ function claim(): Promise<boolean> {
 /** Keep chat, settings, and history in one mounted execution document. */
 function App() {
   // Navigation and focus refs preserve keyboard access when switching between mounted panels.
-  const [view, setView] = useState<"chat" | "settings" | "history" | "materials">("chat");
+  const [view, setView] = useState<"chat" | "settings" | "history" | "materials" | "handoff">("chat");
+  const [handoffTurnId, setHandoffTurnId] = useState<string>();
   const [settingsPage, setSettingsPage] = useState<SettingsPage>("home");
   const [focusConnection, setFocusConnection] = useState<{ id: string; request: number }>();
   const settingsScroll = useRef<HTMLDivElement>(null);
@@ -288,6 +291,7 @@ function App() {
 
   // Focus the newly visible panel, falling back to usable controls when the composer is disabled.
   useEffect(() => {
+    if (view === "handoff") return;
     if (view === "settings") settingsTitle.current?.focus();
     else if (view !== "chat") auxiliaryTitle.current?.focus();
     else if (!promptInput.current?.disabled) promptInput.current?.focus();
@@ -623,6 +627,11 @@ function App() {
   const pageHint = hasPageBridge && !currentPage ? pageError || "请打开可读取的 HTML 文档。" : "";
   const promptDescription = [pageHint && "composer-page", composerHint && "composer-hint"].filter(Boolean).join(" ");
 
+  function openHandoff(turnId?: string) {
+    setHandoffTurnId(turnId);
+    setView("handoff");
+  }
+
   /** Navigate within the execution document and optionally reset connection-detail navigation. */
   function openSettings(page: SettingsPage = "home", resetConnection = true) {
     if (page === "connections" && resetConnection) setFocusConnection(current => ({ id: "", request: (current?.request ?? 0) + 1 }));
@@ -660,6 +669,7 @@ function App() {
         <div className="wordmark"><span className="brand-mark" aria-hidden="true">p<span>2</span></span><h1>Page2Models</h1></div>
         <div className="chat-header-actions">
           <button className="text-button materials-button" title="当前对话材料" onClick={() => setView("materials")}>材料 {savedMaterials.length}</button>
+          <button className="text-button handoff-button" title="交接给 Agent" disabled={!ready} onClick={() => openHandoff()}>交接</button>
           <button className="icon-button" aria-label="新建对话" title="新建对话" disabled={!canOpenConversation} onClick={() => openSession(crypto.randomUUID())}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg></button>
           <button className="icon-button" aria-label="历史对话" title="历史对话" onClick={() => setView("history")}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6M12 7v5l3 2" /></svg></button>
           <button ref={settingsButton} className="icon-button" aria-label="打开设置" title="设置" onClick={() => openSettings()}>
@@ -696,6 +706,7 @@ function App() {
                 }</p>}
                 <div className="answer-actions">
                   <span className={`turn-status ${turn.status}`} role="status">{turnText[turn.status]}</span>
+                  {turn.status === "completed" && <button className="text-button" onClick={() => openHandoff(turn.id)}>交接给 Agent</button>}
                   {!!turn.output && <CopyButton text={turn.output} label="复制回答" />}
                 </div>
                 {turn.errorCode && <p className="turn-error">{message(turn.errorCode)} {settingsForError(turn.errorCode) && <button className="text-button" onClick={() => openRecovery(settingsForError(turn.errorCode!)!)}>去配置</button>}</p>}
@@ -757,6 +768,10 @@ function App() {
       </footer>
     </section>
 
+    {view === "handoff" && <HandoffPanel key={sessionId} sessionId={sessionId} currentPage={currentPage}
+      draft={draftState.sessionId === sessionId ? draft : ""} draftMaterials={draftState.sessionId === sessionId ? draftMaterials : []}
+      savedMaterials={historySession === sessionId ? savedMaterials : []} turns={historySession === sessionId ? turns : []}
+      agentStates={historySession === sessionId ? agentStates : []} focusTurnId={handoffTurnId} onBack={() => setView("chat")} />}
     <section className="settings-view" hidden={view !== "settings"} aria-label="设置">
       <header className="app-header settings-header">
         <button className="back-button" onClick={() => settingsPage === "home" ? setView("chat") : openSettings()}><span aria-hidden="true">←</span> {settingsPage === "home" ? "返回对话" : "全部设置"}</button>
