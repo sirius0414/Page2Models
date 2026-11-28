@@ -8,7 +8,7 @@ import { ProtocolError } from "./auth/protocol";
 import { readSettings, writeSettings } from "./storage/local-value";
 import { storeEdition } from "./edition";
 import { credentialVault } from "./auth/credential-vault";
-import { SendConfirmation, type SendDisclosure, type SendTarget } from "./ui/send-disclosure";
+import { sameSendTarget, SendConfirmation, type SendDisclosure, type SendTarget } from "./ui/send-disclosure";
 import { CredentialSettings } from "./ui/credential-settings";
 import { ExecutionOwner } from "./execution/owner";
 import { TurnRepository } from "./execution/repository";
@@ -23,14 +23,15 @@ import { credentials, type ConnectionRevision } from "./providers/connections";
 import { createProviderAdapter } from "./providers/adapter";
 import { ReasoningPicker, effortLabels } from "./ui/reasoning-picker";
 import { executeMode } from "./execution/agent";
-import { authorizeSend, requireApiPermission } from "./execution/preflight";
+import { authorizeSend, hasApiPermission, requireApiPermission } from "./execution/preflight";
 import { ToolRunner } from "./tools/runner";
 import { ToolError } from "./tools/types";
 import { ToolEvidence, sourceReferences } from "./ui/tool-evidence";
 import type { AgentState } from "./execution/agent-state";
 import { MaterialError, snapshotDocumentIdentity, snapshotMaterials, type MaterialSnapshot, type DraftState } from "./materials/types";
-import { getCurrentPage, capturePage, grantCurrentDocument, rememberSite, listSites, revokeSite, revokeDocument,
-  peekSelections, acknowledgeSelections, discardPendingSelection, subscribePageChanges, type PageInfo } from "./pages/bridge";
+import { hasSendConsent } from "./pages/send-consent";
+import { getCurrentPage, getPage, capturePage, grantCurrentDocument, rememberSite, listSites, revokeSite, revokeDocument,
+  peekSelections, acknowledgeSelections, discardPendingSelection, subscribePageChanges, subscribeComposerFocus, type PageInfo } from "./pages/bridge";
 import "./ui/markdown.css";
 import "./app.css";
 import "./ui/connections.css";
@@ -153,6 +154,8 @@ function message(code: string): string {
     refresh_timing_invalid: "续期令牌在验证期间已到刷新时间或过期，自动续期已暂停。请检查系统时间后重新登录。",
     request_timeout: "回答超时，已保留收到的内容。可以将问题放回输入框后重新发送。",
     execution_context_lost: "上次回答因执行页面关闭而中断，已保留收到的内容。",
+    turn_not_retryable: "这轮对话已更新，请重新查看历史。",
+    draft_in_use: "请先处理当前草稿，以免覆盖。",
     history_unavailable: "无法打开本机历史存储，请检查浏览器的存储权限。",
     history_write_failed: "历史保存失败，本轮已停止。请检查扩展存储空间。",
   };
@@ -196,6 +199,8 @@ function claim(): Promise<boolean> {
 function App() {
   // Navigation and focus refs preserve keyboard access when switching between mounted panels.
   const [view, setView] = useState<"chat" | "settings" | "history" | "materials">("chat");
+  const currentView = useRef(view);
+  currentView.current = view;
   const [settingsPage, setSettingsPage] = useState<SettingsPage>("home");
   const [focusConnection, setFocusConnection] = useState<{ id: string; request: number }>();
   const settingsScroll = useRef<HTMLDivElement>(null);
@@ -232,6 +237,8 @@ function App() {
   const draftWrites = useRef<Promise<void>>(Promise.resolve());
   // Page revisions discard late bridge responses after navigation or a newer refresh request.
   const [sendRequest, setSendRequest] = useState<SendDisclosure>();
+  const checkingSend = useRef(false);
+  const focusRestoredDraft = useRef(false);
   const [currentPage, setCurrentPage] = useState<PageInfo | null>(null);
   const [pendingSelection, setPendingSelection] = useState<PageInfo | null>(null);
   const [sites, setSites] = useState<string[]>([]);
@@ -266,6 +273,10 @@ function App() {
     page: currentPage.identity, connectionId: selectedConnectionId, modelId: selectedModel, sessionId,
     accountId: usesSubscription ? `${status.clientId}:${status.subject}` : apiConnection!.accountRegistrationId,
   } : undefined;
+  const liveTarget = useRef(sendTarget);
+  liveTarget.current = sendTarget;
+  const recipient = apiConnection ? new URL(apiConnection.baseUrl).origin : usesSubscription ? "https://api.openai.com" : "";
+  const consentRemembered = !!currentPage && hasSendConsent(currentPage.sendConsents ?? [], currentPage, recipient, mode);
   const connectionHint = !inExtension ? "当前为界面预览，请在扩展中使用。"
     : !ready ? (notice ? "初始化未完成，请查看设置。" : "正在恢复会话…")
     : !active ? "另一页面正在使用连接，此页可查看历史。"
@@ -293,6 +304,13 @@ function App() {
     else if (!promptInput.current?.disabled) promptInput.current?.focus();
     else (stopButton.current ?? settingsButton.current)?.focus();
   }, [view, settingsPage, draftSession]);
+
+  useEffect(() => {
+    if (!pending && focusRestoredDraft.current) {
+      focusRestoredDraft.current = false;
+      if (currentView.current === "chat") promptInput.current?.focus();
+    }
+  }, [pending, draftState]);
 
   // Streaming must not pull a reader away from older messages they deliberately scrolled to.
   useEffect(() => {
@@ -429,6 +447,7 @@ function App() {
       // typing during storage work always includes the newly appended citations.
       const updated = { ...value, materials };
       showDraft(updated, receivingSession);
+      if (currentView.current === "chat" && !promptInput.current?.disabled) promptInput.current?.focus();
       await persistDraft(updated, receivingSession);
       // Failed persistence leaves delivery pending; merging by material version ID makes a later retry safe.
       await acknowledgeSelections(inbox.items.map(item => item.deliveryId));
@@ -448,6 +467,15 @@ function App() {
     document.addEventListener("visibilitychange", visible);
     return () => { ++pageRevision.current; window.removeEventListener("focus", update); document.removeEventListener("visibilitychange", visible); unsubscribe(); };
   }, [ready, active, sessionId, draftSession, pending, running]);
+
+  useEffect(() => {
+    if (!hasPageBridge) return;
+    return subscribeComposerFocus(() => {
+      if (!active || !ready || pending || running || pageBusy || actionInFlight || sendRequest || promptInput.current?.disabled) return;
+      if (currentView.current === "chat") promptInput.current?.focus();
+      else setView("chat");
+    });
+  }, [active, ready, pending, running, pageBusy, sendRequest]);
 
   // Reload remembered sites when entering a settings page.
   useEffect(() => {
@@ -491,6 +519,18 @@ function App() {
     finally { actionInFlight = false; setPending(false); notify(); }
   }
 
+  function restorePrompt(turn: TurnRecord) {
+    return action("history", async () => {
+      await draftWrites.current;
+      const materials = await repository.getMaterials(sessionId, turn.materialIds);
+      const restored = { text: turn.prompt, materials: materials.filter(item => item.kind === "selection"),
+        mode: turn.mode ?? "fast", reasoningEffort: turn.reasoningEffort };
+      await repository.deleteIncompleteTurn(sessionId, turn.id, restored);
+      focusRestoredDraft.current = true;
+      showDraft(restored, sessionId);
+    });
+  }
+
   /** Refresh the account catalog and retain the default model only while it remains available. */
   async function loadModels(preferred = model) {
     if (!subscription) return;
@@ -511,8 +551,8 @@ function App() {
   }
 
   /** Freeze the send intent, validate access, persist a turn, and execute the chosen answer mode. */
-  function send(prompt = draft, consumeDraft = true) {
-    if (!runner || !prompt.trim() || !canSend || runner.busy) return;
+  async function send(prompt = draft, consumeDraft = true) {
+    if (!runner || !prompt.trim() || !canSend || runner.busy || actionInFlight || checkingSend.current || sendRequest) return;
     // Snapshot mutable selections before awaiting; later UI changes must not redirect this request.
     const frozenSessionId = sessionId;
     const frozenModelId = selectedModel;
@@ -525,24 +565,36 @@ function App() {
       reportError(hasPageBridge ? "page_unsupported" : "page_bridge_unavailable");
       return;
     }
-    const pageAtSend = { ...currentPage, identity: snapshotDocumentIdentity(currentPage.identity) };
+    const target = { ...sendTarget, page: snapshotDocumentIdentity(currentPage.identity) };
     const draftAtSend = draftValue.current;
-    setSendRequest({
-      target: { ...sendTarget, page: pageAtSend.identity },
-      title: pageAtSend.title || pageAtSend.origin,
-      url: pageAtSend.identity.url,
-      recipient: frozenConnection ? new URL(frozenConnection.baseUrl).origin : "https://api.openai.com",
-      mode: frozenMode,
-      confirm() {
-        setSendRequest(undefined);
-        if (activeSession.current !== frozenSessionId || (consumeDraft && draftValue.current !== draftAtSend)) {
-          setNotice("对话或草稿已更新，请核对后再次发送。");
-          return;
-        }
-        void submit();
-      },
-    });
-    async function submit() {
+    const intentIsCurrent = () => sameSendTarget(liveTarget.current, target) &&
+      (!consumeDraft || draftValue.current === draftAtSend) && !closing && !actionInFlight;
+    checkingSend.current = true;
+    try {
+      const [page, apiGranted] = await Promise.all([
+        getPage(target.page), frozenConnection ? hasApiPermission(frozenConnection) : true,
+      ]);
+      if (!intentIsCurrent()) return;
+      if (apiGranted && hasSendConsent(page.sendConsents ?? [], page, recipient, frozenMode)) {
+        void submit(page, false, false);
+      } else {
+        setSendRequest({
+          target, title: page.title || page.origin, url: page.identity.url, recipient, mode: frozenMode,
+          rememberSite: page.permission === "site",
+          confirm() {
+            setSendRequest(undefined);
+            if (!intentIsCurrent()) {
+              setNotice("对话或草稿已更新，请核对后再次发送。");
+              return;
+            }
+            void submit(page, true, !apiGranted);
+          },
+        });
+      }
+    } catch (error) { reportError(safeError(error)); }
+    finally { checkingSend.current = false; }
+
+    async function submit(pageAtSend: PageInfo, confirmed: boolean, requestApiHost: boolean) {
       followLatest.current = true; setShowLatest(false);
       await action("inference", async () => {
         const chosen = frozenModelId;
@@ -552,10 +604,12 @@ function App() {
         if (frozenSubscription && !models.some(item => item.id === chosen)) throw new ExecutionError("model_unavailable");
         if (frozenConnection && !credentials.has(frozenConnection.id)) throw new ExecutionError("api_key_required");
         const registration = frozenSubscription ? `${auth.clientId}:${auth.subject}` : frozenConnection!.accountRegistrationId;
-        await authorizeSend(pageAtSend, frozenConnection, frozenMode);
+        await authorizeSend(pageAtSend, frozenConnection, frozenMode, requestApiHost);
         const pageIdentity = pageAtSend.identity;
         // The worker checks this exact document is still active before and after capture.
-        frozenMaterials.push(await capturePage(pageIdentity));
+        frozenMaterials.push(await capturePage(pageIdentity, {
+          recipient, mode: frozenMode, confirmed, rememberSite: pageAtSend.permission === "site",
+        }));
         const materials = [...new Map(frozenMaterials.map(item => [item.id, item])).values()];
         // Wait for queued draft writes before preparing context from the frozen send snapshot.
         await draftWrites.current;
@@ -621,7 +675,7 @@ function App() {
   const thinkSearchHint = "由所选模型服务托管网页搜索";
   const composerHint = running ? "本轮设置已锁定" : pending ? "正在处理…" : mode === "think" ? thinkSearchHint : "";
   const pageHint = hasPageBridge && !currentPage ? pageError || "请打开可读取的 HTML 文档。" : "";
-  const promptDescription = [pageHint && "composer-page", composerHint && "composer-hint"].filter(Boolean).join(" ");
+  const promptDescription = [currentPage && "page-context", pageHint && "composer-page", composerHint && "composer-hint"].filter(Boolean).join(" ");
 
   /** Navigate within the execution document and optionally reset connection-detail navigation. */
   function openSettings(page: SettingsPage = "home", resetConnection = true) {
@@ -702,11 +756,7 @@ function App() {
                 {["failed", "interrupted", "cancelled"].includes(turn.status) && <button className="text-button restore-prompt"
                   disabled={!active || pending || running || draftSession !== sessionId || !!draft.trim() || !!draftMaterials.length}
                   title={draft.trim() ? "请先处理当前草稿，以免覆盖。" : "将问题放回输入框，由你决定是否再次发送"}
-                  onClick={() => {
-                    updateDraft({ text: turn.prompt, materials: savedMaterials.filter(item => turn.materialIds.includes(item.id) && item.kind === "selection"),
-                      mode: turn.mode ?? "fast", reasoningEffort: turn.reasoningEffort });
-                    promptInput.current?.focus();
-                  }}>将问题放回输入框</button>}
+                  onClick={() => void restorePrompt(turn)}>将问题放回输入框</button>}
               </div>
             </article>;
             })}
@@ -716,6 +766,16 @@ function App() {
       </div>
       <footer className="composer-dock">
         <form className="composer" onSubmit={event => { event.preventDefault(); if (canSend) void send(); }}>
+          {currentPage && <div className="page-context">
+            <div id="page-context" role="status">
+              <span className="page-context-title" title={currentPage.identity.url}>{currentPage.title || currentPage.origin}</span>
+              {currentPage.permission !== "required" && <span>{{ public: "公开文档", document: "仅当前文档", site: "已记住站点" }[currentPage.permission]}</span>}
+              <span title={recipient}>{consentRemembered ? "已授权 · 后续追问免弹窗" : "首次发送需确认"}</span>
+            </div>
+            {(currentPage.permission === "required" || !currentPage.browserPermission) &&
+              <button type="button" className="text-button" disabled={pageBusy || pending || running || !active}
+                onClick={() => authorizePage(currentPage)}>允许读取当前文档</button>}
+          </div>}
           {pageHint && <p className="page-hint" id="composer-page">{pageHint}</p>}
           {pendingSelection && <div className="selection-consent" role="status">
             <span>引用来自 {pendingSelection.title || pendingSelection.origin}，需允许读取该文档。</span>
@@ -849,7 +909,14 @@ function App() {
             {!hasPageBridge && <p className="hint">请在浏览器扩展中管理网页授权。</p>}
           </div>
           <div hidden={settingsPage !== "help"}>
-            <section className="settings-card help-card"><h2>围绕网页提问</h2><p>发送问题时自动结合当前网页。选中文字或代码，可以把它作为提问重点。</p><div className="shortcut-row"><span>引用选中内容</span><kbd>Alt / ⌥ + Shift + Q</kbd></div><p className="hint">也可以使用右键“引用到 Page2Models”。添加引用后，补充问题并手动发送。快捷键可在浏览器扩展快捷键设置中调整。</p><div className="shortcut-row"><span>发送问题</span><kbd>Enter</kbd></div><div className="shortcut-row"><span>输入换行</span><kbd>Shift + Enter</kbd></div></section>
+            <section className="settings-card help-card">
+              <h2>围绕网页提问</h2><p>发送问题时自动结合当前网页。选中文字或代码，可以把它作为提问重点。</p>
+              <div className="shortcut-row"><span>打开侧栏并聚焦输入框</span><kbd>Alt / ⌥ + Shift + E</kbd></div>
+              <div className="shortcut-row"><span>引用选中内容</span><kbd>Alt / ⌥ + Shift + Q</kbd></div>
+              <p className="hint">也可以使用右键“引用到 Page2Models”。添加引用后，补充问题并手动发送。快捷键可在浏览器扩展快捷键设置中调整。</p>
+              <div className="shortcut-row"><span>发送问题</span><kbd>Enter</kbd></div>
+              <div className="shortcut-row"><span>输入换行</span><kbd>Shift + Enter</kbd></div>
+            </section>
             <section className="settings-card help-card"><h2>Fast 与 Think</h2><p>Fast 使用网页与会话材料回答。Think 还允许模型服务在其服务器上搜索网页，服务需支持 Responses 网页搜索。</p></section>
             <section className="settings-card">
               <a href={privacyPolicyUrl} target="_blank" rel="noopener noreferrer">隐私政策</a>

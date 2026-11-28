@@ -164,6 +164,11 @@ select { width: 100%; min-width: 0; border: 1px solid var(--border); border-radi
 /* Keep descriptive text available to assistive technology without consuming visual space. */
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 /* Show document guidance beside the draft when it needs attention. */
+.page-context, .page-context > div { display: flex; align-items: baseline; flex-wrap: wrap; gap: 3px 8px; min-width: 0; }
+.page-context { margin-bottom: 8px; color: var(--muted); font-size: 11px; }
+.page-context > div { flex: 1 1 180px; }
+.page-context-title { color: var(--text); max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.page-context .text-button { font-size: inherit; }
 .page-hint, .selection-consent { margin: 0 1px 10px; font-size: 11px; color: var(--muted); }
 .selection-consent { color: var(--warning); overflow-wrap: anywhere; }
 /* Citation lists and stored excerpts scroll locally so large captures cannot displace input controls. */

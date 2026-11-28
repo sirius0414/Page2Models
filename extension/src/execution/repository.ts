@@ -162,6 +162,26 @@ export class TurnRepository {
     }, options.signal);
   }
 
+  /** Remove a retryable turn and its private rows; optionally move it to an empty draft in the same commit. */
+  async deleteIncompleteTurn(sessionId: string, turnId: string, restoredDraft?: DraftState): Promise<void> {
+    await this.transaction(async tx => {
+      const turn = await tx.get<TurnRecord | undefined>("turns", turnId);
+      if (!turn || turn.sessionId !== sessionId || !["failed", "interrupted", "cancelled"].includes(turn.status)) {
+        throw new ExecutionError("turn_not_retryable");
+      }
+      if (restoredDraft) {
+        const draft = await tx.get<DraftState | undefined>("drafts", sessionId);
+        if (draft?.text.trim() || draft?.materials?.length) throw new ExecutionError("draft_in_use");
+        tx.put("drafts", { sessionId, ...snapshotDraft(restoredDraft) });
+      }
+      for (const store of ["events", "citations"] as const) {
+        for (const id of await tx.keys(store, "turnId", turnId)) tx.delete(store, id);
+      }
+      tx.delete("agentStates", turnId);
+      tx.delete("turns", turnId);
+    });
+  }
+
   /** Recover abandoned work as interrupted without replaying provider calls or tools. */
   async interruptPending(now = Date.now()): Promise<TurnRecord[]> {
     return this.transaction(async tx => {

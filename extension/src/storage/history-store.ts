@@ -53,7 +53,7 @@ export async function upgradeExistingHistory(factory = globalThis.indexedDB, nam
 }
 
 interface SealedRow { sealed: SealedValue }
-type Write = { store: Store; operation: "add" | "put"; value: object };
+type Write = { store: Store; operation: "add" | "put"; value: object } | { store: Store; operation: "delete"; id: IDBValidKey };
 
 function rowIdentity(name: Store, value: object): Record<string, IDBValidKey> {
   const row = value as Record<string, IDBValidKey>;
@@ -85,6 +85,10 @@ export class HistoryChange {
     const rows = await requestValue(this.reader(name, index).getAll(id));
     return Promise.all(rows.map(row => unseal<T>(this.key, context(this.db, name, row), row.sealed)));
   }
+  keys(store: Store, index: string, id: IDBValidKey): Promise<IDBValidKey[]> {
+    return requestValue(this.reader(store, index).getAllKeys(id));
+  }
+  delete(store: Store, id: IDBValidKey) { this.writes.push({ store, operation: "delete", id }); }
   put(store: Store, value: object) { this.writes.push({ store, operation: "put", value }); }
   add(store: Store, value: object) { this.writes.push({ store, operation: "add", value }); }
 }
@@ -109,8 +113,9 @@ export async function historyTransaction<T>(db: IDBDatabase, key: CryptoKey, wor
       if (signal?.aborted) throw new ExecutionError("history_write_cancelled");
       return value;
     }
-    const writes = await Promise.all(change.writes.map(async ({ store, operation, value: record }) =>
-      ({ store, operation, row: await encode(db, key, store, record) })));
+    const writes = await Promise.all(change.writes.map(async write => write.operation === "delete" ? write : {
+      store: write.store, operation: write.operation, row: await encode(db, key, write.store, write.value),
+    }));
     if (signal?.aborted) throw new ExecutionError("history_write_cancelled");
     const stores = [...new Set([HISTORY_META, ...writes.map(write => write.store)])];
     const tx = db.transaction(stores, "readwrite");
@@ -121,7 +126,11 @@ export async function historyTransaction<T>(db: IDBDatabase, key: CryptoKey, wor
     try {
       const meta = tx.objectStore(HISTORY_META);
       if (await revisionOf(meta) !== revision) { await done; continue; }
-      for (const { store, operation, row } of writes) tx.objectStore(store)[operation](row);
+      for (const write of writes) {
+        const store = tx.objectStore(write.store);
+        if (write.operation === "delete") store.delete(write.id);
+        else store[write.operation](write.row);
+      }
       meta.put(revision + 1, "revision");
       await done;
       return value;

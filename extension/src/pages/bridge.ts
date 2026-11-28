@@ -1,6 +1,7 @@
 /** Typed UI boundary for page metadata, explicit access grants, and captured materials. */
 import { ExecutionError } from "../execution/types";
 import type { DocumentIdentity, MaterialSnapshot } from "../materials/types";
+import type { CaptureDisclosure } from "./send-consent";
 import { permissionPattern, type PageInfo } from "./policy";
 export type { PageInfo } from "./policy";
 /** Captured deliveries stay queued until the UI has saved them to its draft. */
@@ -24,20 +25,27 @@ export function getCurrentPage(): Promise<PageInfo | null> { return request("cur
 /** Refresh metadata only if the supplied document identity is still current. */
 export function getPage(identity: DocumentIdentity): Promise<PageInfo> { return request("page", { identity }); }
 /** Capture a complete supported page after the worker verifies its access grant. */
-export function capturePage(identity: DocumentIdentity): Promise<MaterialSnapshot> { return request("capture", { identity }); }
+export function capturePage(identity: DocumentIdentity, disclosure?: CaptureDisclosure): Promise<MaterialSnapshot> { return request("capture", { identity, disclosure }); }
 
-async function requestBrowserPermission(page: PageInfo) {
-  if (page.browserPermission) return { granted: true, addedBrowserPermission: false };
-  const access = { origins: [permissionPattern(page.origin)] };
+async function requestBrowserPermission(page: PageInfo, apiHostPattern?: string) {
+  if (page.browserPermission && !apiHostPattern) return { granted: true, addedBrowserPermission: false };
+  const pageAccess = { origins: [permissionPattern(page.origin)] };
+  const origins = new Set(page.browserPermission ? [] : pageAccess.origins);
+  if (apiHostPattern) origins.add(apiHostPattern);
   // Check for a grant made since metadata refresh, and request access in the same click.
-  const [alreadyGranted, granted] = await Promise.all([chrome.permissions.contains(access), chrome.permissions.request(access).catch(() => false)]);
-  return { granted, addedBrowserPermission: granted && !alreadyGranted };
+  const [alreadyGranted, granted] = await Promise.all([
+    page.browserPermission || chrome.permissions.contains(pageAccess),
+    chrome.permissions.request({ origins: [...origins] }).catch(() => false),
+  ]);
+  // A host also requested for the model connection must survive document cleanup.
+  return { granted, addedBrowserPermission: granted && !alreadyGranted && apiHostPattern !== pageAccess.origins[0] };
 }
 /** A Send gesture consents to the displayed document and leaves selection approvals untouched. */
-export async function authorizePageForSend(page: PageInfo): Promise<void> {
+export async function authorizePageForSend(page: PageInfo, apiHostPattern?: string): Promise<void> {
+  if (page.browserPermission && page.permission !== "required" && !apiHostPattern) return;
+  const { granted, addedBrowserPermission } = await requestBrowserPermission(page, apiHostPattern);
+  if (!granted) throw new ExecutionError(apiHostPattern ? "api_permission_required" : "page_permission_denied");
   if (page.browserPermission && page.permission !== "required") return;
-  const { granted, addedBrowserPermission } = await requestBrowserPermission(page);
-  if (!granted) throw new ExecutionError("page_permission_denied");
   await request("grant_for_send", { identity: page.identity, addedBrowserPermission });
 }
 /** Pair browser permission with a product grant scoped to this exact document. */
@@ -70,11 +78,13 @@ export function discardPendingSelection(): Promise<void> { return request("disca
 /** Revisit the source and request an exact, identity-checked highlight. */
 export function returnToSource(material: MaterialSnapshot): Promise<SourceLocationResult> { return request("locate", { material }); }
 /** Subscribe to worker notifications; the returned function removes the listener. */
-export function subscribePageChanges(callback: () => void): () => void {
+function subscribe(channel: string, callback: () => void): () => void {
   const listener = (message: unknown, sender: chrome.runtime.MessageSender) => {
     if (sender.id === chrome.runtime.id && !sender.tab && message && typeof message === "object" &&
-        (message as { channel?: unknown }).channel === "page2models.pages.changed") callback();
+        (message as { channel?: unknown }).channel === channel) callback();
   };
   chrome.runtime.onMessage.addListener(listener);
   return () => chrome.runtime.onMessage.removeListener(listener);
 }
+export function subscribePageChanges(callback: () => void) { return subscribe("page2models.pages.changed", callback); }
+export function subscribeComposerFocus(callback: () => void) { return subscribe("page2models.pages.focus", callback); }
