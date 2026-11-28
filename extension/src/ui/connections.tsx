@@ -95,8 +95,11 @@ export function ConnectionsSettings({ connections, selected, busy, onSelect, onS
     const errors: FormErrors = {};
     if (!label.trim() || label.length > 100) errors.label = "请填写连接名称，最多 100 个字符。";
     if (!modelId.trim() || modelId.length > 200) errors.modelId = "请填写服务支持的模型 ID，最多 200 个字符。";
-    try { normalizeBaseUrl(baseUrl); }
-    catch { errors.baseUrl = "请填写 HTTPS 根地址（本机服务可用 HTTP），不能包含凭据、查询参数或片段。"; }
+    try {
+      const normalized = normalizeBaseUrl(baseUrl);
+      if (normalized.startsWith("http://[::1]")) errors.baseUrl = "本机 HTTP 服务请使用 http://127.0.0.1 或 http://localhost（浏览器扩展 CSP 不支持 IPv6 字面量）。";
+    }
+    catch { errors.baseUrl = "请填写 HTTPS 根地址（本机 HTTP 请使用 localhost 或 127.0.0.1），不能包含凭据、查询参数或片段。"; }
     const credentialError = keyError(key);
     if (credentialError) errors.key = credentialError;
     setFieldErrors(errors); setError("");

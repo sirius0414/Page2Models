@@ -433,6 +433,9 @@ function App() {
     }
   }
 
+  /** Bring the side-panel document forward before focusing the composer textarea. */
+  function focusComposer() { window.focus?.(); promptInput.current?.focus(); }
+
   /** Merge queued selections into the draft and acknowledge delivery only after durable storage. */
   async function receiveSelections() {
     if (!hasPageBridge || !active || !ready || draftSession !== sessionId || pending || running || actionInFlight || inboxBusy.current) return;
@@ -451,7 +454,7 @@ function App() {
       // typing during storage work always includes the newly appended citations.
       const updated = { ...value, materials };
       showDraft(updated, receivingSession);
-      if (currentView.current === "chat" && !promptInput.current?.disabled) promptInput.current?.focus();
+      if (currentView.current === "chat" && !promptInput.current?.disabled) focusComposer();
       await persistDraft(updated, receivingSession);
       // Failed persistence leaves delivery pending; merging by material version ID makes a later retry safe.
       await acknowledgeSelections(inbox.items.map(item => item.deliveryId));
@@ -476,7 +479,7 @@ function App() {
     if (!hasPageBridge) return;
     return subscribeComposerFocus(() => {
       if (!active || !ready || pending || running || pageBusy || actionInFlight || sendRequest || promptInput.current?.disabled) return;
-      if (currentView.current === "chat") promptInput.current?.focus();
+      if (currentView.current === "chat") focusComposer();
       else setView("chat");
     });
   }, [active, ready, pending, running, pageBusy, sendRequest]);

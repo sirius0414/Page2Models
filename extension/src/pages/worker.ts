@@ -457,7 +457,9 @@ export function installPageWorker(): void {
   // Open the panel inside the browser gesture, before selection handling reaches an await.
   chrome.contextMenus.onClicked.addListener((event, tab) => {
     if (event.menuItemId !== MENU) return;
-    if (tab?.id !== undefined) void chrome.sidePanel.open({ tabId: tab.id }).catch(() => {});
+    if (tab?.id !== undefined) {
+      void chrome.sidePanel.open({ tabId: tab.id }).then(() => chrome.runtime.sendMessage({ channel: "page2models.pages.focus" })).catch(() => {});
+    }
     void selectionEntry(tab, event.selectionText, event.frameId ?? 0, event.pageUrl);
   });
   chrome.commands.onCommand.addListener((command, tab) => {
@@ -468,7 +470,7 @@ export function installPageWorker(): void {
       if (url) void recordGesture(tab.id, url.href).then(changed).catch(() => {});
       void opened.then(() => chrome.runtime.sendMessage({ channel: "page2models.pages.focus" })).catch(() => {});
     } else {
-      void opened.catch(() => {});
+      void opened.then(() => chrome.runtime.sendMessage({ channel: "page2models.pages.focus" })).catch(() => {});
       void selectionEntry(tab);
     }
   });

@@ -38,7 +38,7 @@
   },
   "options_page": "index.html",
   "content_security_policy": {
-    "extension_pages": "script-src 'self'; object-src 'none'; connect-src 'self' https: http://127.0.0.1:* http://localhost:* http://[::1]:*"
+    "extension_pages": "script-src 'self'; object-src 'none'; connect-src 'self' https: http://127.0.0.1:* http://localhost:*"
   },
   "optional_host_permissions": [
     "http://*/*",

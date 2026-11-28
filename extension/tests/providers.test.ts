@@ -2,6 +2,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { createProviderAdapter, snapshotProviderTranscript, type ToolDefinition, type ProviderTranscript } from "../src/providers/adapter";
 import { ConnectionStore, createConnectionRevision, connectionEndpoint, ExtensionCredentialStore, normalizeBaseUrl, snapshotConnectionRevision, type ProviderProtocol } from "../src/providers/connections";
 import { consumeResponseStream } from "../src/auth/protocol";
@@ -379,4 +380,13 @@ test("custom connection URL rules, immutable revisions, tombstones and memory-on
   assert.equal(JSON.stringify(credentials), "{}");
   assert.ok(!JSON.stringify(storage).includes("secret"));
   credentials.clear(); assert.equal(credentials.has(revision.id), false);
+});
+
+test("extension manifest CSP allows IPv4/localhost loopback without invalid bracketed IPv6 tokens", () => {
+  const manifest = JSON.parse(readFileSync(new URL("../manifest.json", import.meta.url), "utf8")) as {
+    content_security_policy?: { extension_pages?: string };
+  };
+  const policy = manifest.content_security_policy?.extension_pages ?? "";
+  assert.match(policy, /connect-src 'self' https: http:\/\/127\.0\.0\.1:\* http:\/\/localhost:\*/);
+  assert.equal(policy.includes("[::1]"), false);
 });
