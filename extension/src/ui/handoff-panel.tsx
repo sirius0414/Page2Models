@@ -1,0 +1,119 @@
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { AgentState } from "../execution/agent-state";
+import { ExecutionError, type TurnRecord } from "../execution/types";
+import { buildHandoffBundle, type HandoffFormat } from "../handoff/bundle";
+import { sameDocument, type MaterialSnapshot } from "../materials/types";
+import { capturePage, grantCurrentDocument, type PageInfo } from "../pages/bridge";
+import { CopyButton } from "./markdown";
+
+interface PanelProps {
+  sessionId: string;
+  currentPage: PageInfo | null;
+  draft: string;
+  draftMaterials: MaterialSnapshot[];
+  savedMaterials: MaterialSnapshot[];
+  turns: TurnRecord[];
+  agentStates?: AgentState[];
+  focusTurnId?: string;
+  onBack: () => void;
+}
+
+export function HandoffPanel({ sessionId, currentPage, draft, draftMaterials, savedMaterials, turns, agentStates, focusTurnId, onBack }: PanelProps) {
+  const title = useRef<HTMLHeadingElement>(null);
+  const [editedTask, setEditedTask] = useState<string>();
+  const task = editedTask ?? (focusTurnId === undefined ? draft : turns.find(turn =>
+    turn.id === focusTurnId && turn.sessionId === sessionId && turn.status === "completed")?.prompt ?? "");
+  const [format, setFormat] = useState<HandoffFormat>("markdown");
+  const [includeDraftQuotes, setQuotes] = useState(true);
+  const [includePageBody, setBody] = useState(true);
+  const [includeHistory, setHistory] = useState(focusTurnId !== undefined);
+  const [exportedAt] = useState(Date.now);
+  const [capturedPage, setCapturedPage] = useState<MaterialSnapshot | null>(null);
+  const [capturing, setCapturing] = useState(false);
+  const [captureError, setCaptureError] = useState("");
+  const attempt = useRef(0);
+  const identity = currentPage?.identity;
+
+  useEffect(() => { title.current?.focus(); }, []);
+  // Permission refreshes can return a fresh object for the same document. Only navigation invalidates the read.
+  useLayoutEffect(() => {
+    setCapturedPage(null); setCapturing(false); setCaptureError("");
+    return () => { attempt.current++; };
+  }, [sessionId, identity?.tabId, identity?.frameId, identity?.documentId, identity?.documentKey, identity?.url, identity?.navigationEpoch]);
+
+  async function capture() {
+    if (!currentPage || capturing) return;
+    const request = ++attempt.current;
+    setCaptureError(""); setCapturing(true);
+    try {
+      if (currentPage.permission === "required" || !currentPage.browserPermission) await grantCurrentDocument(currentPage);
+      if (attempt.current !== request) return;
+      const snapshot = await capturePage(currentPage.identity);
+      if (!sameDocument(snapshot.source, currentPage.identity)) throw new ExecutionError("page_document_changed");
+      if (attempt.current === request) setCapturedPage(snapshot);
+    } catch (error) {
+      if (attempt.current === request) {
+        setCaptureError(error instanceof ExecutionError && error.code === "page_permission_denied" ? "未获网页读取权限，可再次采集并授权。"
+          : "未能采集，请核对当前页面后重试。");
+      }
+    } finally {
+      if (attempt.current === request) setCapturing(false);
+    }
+  }
+
+  const bundle = useMemo(() => buildHandoffBundle({
+    sessionId, currentPage: currentPage && { url: currentPage.identity.url, title: currentPage.title },
+    capturedPage, draftMaterials, savedMaterials, turns, agentStates, now: exportedAt,
+    options: { task, format, includeDraftQuotes, includePageBody, includeHistory, focusTurnId },
+  }), [sessionId, currentPage, capturedPage, draftMaterials, savedMaterials, turns, agentStates, exportedAt,
+    task, format, includeDraftQuotes, includePageBody, includeHistory, focusTurnId]);
+
+  function download() {
+    const blob = new Blob([bundle.content], { type: format === "json" ? "application/json;charset=utf-8" : "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    try {
+      const link = document.createElement("a");
+      link.href = url; link.download = bundle.filename; link.click();
+    } finally {
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+  }
+
+  return <section className="handoff-panel" aria-labelledby="handoff-title" onKeyDown={event => {
+    if (event.key === "Escape" && !event.nativeEvent.isComposing) { event.preventDefault(); event.stopPropagation(); onBack(); }
+  }}>
+    <header className="app-header settings-header">
+      <button type="button" className="back-button" onClick={onBack}><span aria-hidden="true">←</span> 返回对话</button>
+      <h1 id="handoff-title" ref={title} tabIndex={-1}>交接给 Agent</h1>
+    </header>
+    <div className="handoff-scroll"><div className="handoff-content">
+      <label className="handoff-label" htmlFor="handoff-task">交给 Agent 的任务</label>
+      <textarea id="handoff-task" rows={3} value={task} placeholder="希望 Agent 接下来做什么？"
+        onChange={event => setEditedTask(event.currentTarget.value)} />
+      <fieldset className="handoff-materials">
+        <legend>交接内容</legend>
+        <label><input type="checkbox" checked={includeDraftQuotes} onChange={event => setQuotes(event.currentTarget.checked)} />附带选区引用</label>
+        <label><input type="checkbox" checked={includePageBody} onChange={event => setBody(event.currentTarget.checked)} />附带完整页面正文</label>
+        <label><input type="checkbox" checked={includeHistory} onChange={event => setHistory(event.currentTarget.checked)} />附带已完成问答</label>
+        {currentPage && <div className="handoff-capture">
+          <strong>{currentPage.title || currentPage.origin}</strong><small>{currentPage.identity.url}</small>
+          <button type="button" className="compact-button" disabled={capturing} onClick={() => void capture()}>
+            {capturing ? "正在采集…" : "采集当前页加入交接包"}</button>
+          <span role="status">{captureError || (capturedPage ? "已采集" : "")}</span>
+        </div>}
+      </fieldset>
+      <div className="handoff-preview-heading"><h2 id="handoff-preview">交接包预览</h2>
+        <div className="mode-selector" role="group" aria-label="交接包格式">
+          {(["markdown", "json"] as const).map(value =>
+            <button key={value} type="button" aria-pressed={value === format} onClick={() => setFormat(value)}>{value === "json" ? "JSON" : "Markdown"}</button>)}
+        </div>
+      </div>
+      <p className="handoff-stats">{bundle.quoteCount} 段选区 · {bundle.pageCount} 页 · {bundle.charCount.toLocaleString("zh-CN")} 字符</p>
+      <pre tabIndex={0} aria-labelledby="handoff-preview">{bundle.content}</pre>
+    </div></div>
+    <footer className="handoff-footer">
+      <CopyButton text={bundle.content} label="复制交接包" />
+      <button type="button" className="compact-button" onClick={download}>导出文件</button>
+    </footer>
+  </section>;
+}
