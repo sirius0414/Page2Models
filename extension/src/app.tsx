@@ -23,7 +23,7 @@ import { credentials, type ConnectionRevision } from "./providers/connections";
 import { createProviderAdapter } from "./providers/adapter";
 import { ReasoningPicker, effortLabels } from "./ui/reasoning-picker";
 import { executeMode } from "./execution/agent";
-import { authorizeSend, requireApiPermission } from "./execution/preflight";
+import { authorizeSend, requireApiPermission, selectionFallback } from "./execution/preflight";
 import { ToolRunner } from "./tools/runner";
 import { ToolError } from "./tools/types";
 import { ToolEvidence, sourceReferences } from "./ui/tool-evidence";
@@ -555,8 +555,14 @@ function App() {
         await authorizeSend(pageAtSend, frozenConnection, frozenMode);
         const pageIdentity = pageAtSend.identity;
         // The worker checks this exact document is still active before and after capture.
-        frozenMaterials.push(await capturePage(pageIdentity));
-        const materials = [...new Map(frozenMaterials.map(item => [item.id, item])).values()];
+        let attachments: MaterialSnapshot[];
+        try {
+          attachments = [...frozenMaterials, await capturePage(pageIdentity)];
+        } catch (error) {
+          attachments = selectionFallback(error, frozenMaterials);
+          setNotice("当前整页超过读取预算，本轮仅基于你选中的引用片段与对话历史回答。");
+        }
+        const materials = [...new Map(attachments.map(item => [item.id, item])).values()];
         // Wait for queued draft writes before preparing context from the frozen send snapshot.
         await draftWrites.current;
         const { binding, messages: input, materials: preparedMaterials, manifest } = await prepareContext(repository, {

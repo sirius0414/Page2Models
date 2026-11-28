@@ -1,4 +1,5 @@
 import { authorizePageForSend, type PageInfo } from "../pages/bridge";
+import type { MaterialSnapshot } from "../materials/types";
 import { connectionEndpoint, type ConnectionRevision } from "../providers/connections";
 import { ExecutionError, type TurnMode } from "./types";
 
@@ -15,4 +16,12 @@ export async function authorizeSend(page: PageInfo, connection: ConnectionRevisi
   if (mode === "think" && connection && !connection.toolsEnabled) throw new ExecutionError("think_tools_unavailable");
   await authorizePageForSend(page);
   if (connection) await requireApiPermission(connection);
+}
+
+/** Preserve explicit quotes on a capture budget failure. All other failures stop the send. */
+export function selectionFallback(error: unknown, materials: MaterialSnapshot[]): MaterialSnapshot[] {
+  if (!(error instanceof ExecutionError) || !["page_budget_exceeded", "page_node_budget_exceeded"].includes(error.code)) throw error;
+  const selections = materials.filter(item => item.kind === "selection");
+  if (!selections.length) throw error;
+  return selections;
 }

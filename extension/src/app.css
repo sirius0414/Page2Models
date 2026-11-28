@@ -173,6 +173,7 @@ select { width: 100%; min-width: 0; border: 1px solid var(--border); border-radi
 .material-source { display: flex; flex: 1; min-width: 0; text-align: left; gap: 6px; padding: 0; border: 0; background: none; font-size: 11px; }
 .material-source > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .material-kind { flex-shrink: 0; color: var(--accent); }
+.material-scope-badge { display: inline-block; padding: 1px 6px; border-radius: 5px; background: var(--warning-bg); font-size: 10px; }
 .material-remove { padding: 0 3px; font-size: 16px; line-height: 1; }
 .material-card > .text-button { font-size: 10px; }
 .material-detail { font-size: 10px; color: var(--muted); overflow-wrap: anywhere; }

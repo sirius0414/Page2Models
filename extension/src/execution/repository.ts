@@ -1,6 +1,6 @@
 /** IndexedDB history with atomic turn transitions and session-scoped evidence storage. */
 import { ExecutionError, isTerminal, sameBinding, snapshotInput, turnMode, type SessionRecord, type TurnEvent, type TurnInput, type TurnRecord } from "./types";
-import { hashText, sameDocument, sameMaterialVersion, snapshotMaterial, snapshotMaterials, type CitationRecord, type DraftState, type MaterialSnapshot, type SourceRecord, type StoredMaterial } from "../materials/types";
+import { hashText, isAcceptableMaterialScope, sameDocument, sameMaterialVersion, snapshotMaterial, snapshotMaterials, type CitationRecord, type DraftState, type MaterialSnapshot, type SourceRecord, type StoredMaterial } from "../materials/types";
 import { closePendingTools, snapshotAgentState, type AgentState } from "./agent-state";
 import { EXECUTION_FAILURE_CODES } from "./failure-codes";
 import { isReasoningEffort } from "../providers/reasoning";
@@ -43,7 +43,7 @@ export class TurnRepository {
     // Hashing is asynchronous and must finish before opening the IndexedDB transaction.
     for (const material of input.materials ?? []) {
       if (await hashText(material.text) !== material.contentHash) throw new ExecutionError("material_hash_mismatch");
-      if (!material.scope.complete) throw new ExecutionError("material_scope_incomplete");
+      if (!isAcceptableMaterialScope(material)) throw new ExecutionError("material_scope_incomplete");
       if (material.kind === "page" && input.pageIdentity && !sameDocument(material.source, input.pageIdentity)) throw new ExecutionError("material_document_mismatch");
     }
     return this.transaction(async tx => {
@@ -55,7 +55,7 @@ export class TurnRepository {
         if (stored && incoming && !sameMaterialVersion(stored, incoming)) throw new ExecutionError("material_version_conflict");
         const snapshot = stored ? snapshotMaterial(stored) : incoming;
         if (!snapshot) throw new ExecutionError("material_not_found");
-        if (!snapshot.scope.complete) throw new ExecutionError("material_scope_incomplete");
+        if (!isAcceptableMaterialScope(snapshot)) throw new ExecutionError("material_scope_incomplete");
         if (snapshot.kind === "page" && input.pageIdentity && !sameDocument(snapshot.source, input.pageIdentity)) throw new ExecutionError("material_document_mismatch");
         snapshots.push(snapshot);
       }

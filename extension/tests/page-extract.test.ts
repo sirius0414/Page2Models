@@ -2,67 +2,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { parseHTML } from "linkedom";
 import { build } from "esbuild";
 import vm from "node:vm";
-import { pageDocumentAction, type CapturedDocument, type PageDocumentAction, type PageDocumentResult } from "../src/pages/extract";
+import { pageDocumentAction, type PageDocumentAction } from "../src/pages/extract";
 
-const url = "https://docs.example.test/guide";
+import { capture, dom, selectSingleNode, url } from "./fixtures/page-dom";
+
 const scope = { kind: "selection" as const, complete: true, description: "saved selection" };
-/** Supply only the browser primitives used by the serialized injection and inspect its effects. */
-function dom(body: string) {
-  const { document } = parseHTML(`<html><head><title>Guide v2</title></head><body>${body}</body></html>`);
-  Object.defineProperties(document, { contentType: { value: "text/html", configurable: true }, readyState: { value: "complete", configurable: true } });
-  const highlights = new Map<string, unknown>();
-  const observers: { active: boolean; callback: () => void }[] = [];
-  class TestMutationObserver {
-    readonly state: { active: boolean; callback: () => void };
-    constructor(callback: () => void) { this.state = { active: false, callback }; observers.push(this.state); }
-    observe() { this.state.active = true; }
-    disconnect() { this.state.active = false; }
-  }
-  let scrolled = false;
-  for (const element of document.querySelectorAll("*")) (element as unknown as HTMLElement).scrollIntoView = () => { scrolled = true; };
-  class TestRange {
-    startContainer: Node = document.body; startOffset = 0; endContainer: Node = document.body; endOffset = 0;
-    setStart(node: Node, offset: number) { this.startContainer = node; this.startOffset = offset; }
-    setEnd(node: Node, offset: number) { this.endContainer = node; this.endOffset = offset; }
-    selectNodeContents(node: Node) { this.startContainer = node; this.endContainer = node; }
-  }
-  document.createRange = (() => new TestRange()) as unknown as typeof document.createRange;
-  const globals = {
-    document,
-    location: new URL(url),
-    getComputedStyle: (element: HTMLElement) => ({ display: element.style.display || "block", visibility: element.style.visibility || "visible", contentVisibility: element.style.contentVisibility || "visible" }),
-    getSelection: () => null as unknown,
-    Highlight: class { constructor(public range: Range) {} },
-    CSS: { highlights },
-    MutationObserver: TestMutationObserver,
-    setTimeout,
-    clearTimeout,
-    crypto: globalThis.crypto,
-    TextEncoder,
-    URL,
-  };
-  Object.assign(globalThis, { document, location: globals.location, getComputedStyle: globals.getComputedStyle, getSelection: globals.getSelection, Highlight: globals.Highlight, CSS: globals.CSS, MutationObserver: globals.MutationObserver });
-  return { document, globals, highlights, observers, scrolled: () => scrolled };
-}
-/** Narrow successful capture results while surfacing unexpected error details in assertions. */
-function capture(result: PageDocumentResult): CapturedDocument {
-  assert.ok(result.ok && "text" in result, JSON.stringify(result));
-  return result as CapturedDocument;
-}
-/** Model a precise Range so whitespace preservation is checked independently of menu hints. */
-function selectSingleNode(fixture: ReturnType<typeof dom>, selector: string, start = 0, end?: number) {
-  const node = fixture.document.querySelector(selector)!.firstChild as unknown as Text;
-  const finish = end ?? node.length;
-  fixture.globals.getSelection = () => ({ rangeCount: 1, isCollapsed: false, getRangeAt: () => ({
-    startContainer: node, endContainer: node, startOffset: start, endOffset: finish,
-    intersectsNode: (candidate: Node) => candidate === node,
-    toString: () => node.data.slice(start, finish),
-  }) });
-  Object.assign(globalThis, { getSelection: fixture.globals.getSelection });
-}
 
 test("page capture preserves code indentation, headings, actual links and explicit scope", async () => {
   dom('<nav>Navigation</nav><main><h1>API v2</h1><p>Hello <a href="/guide/ref">reference</a>.</p><pre><code>function x() {\n\treturn 1;\n  // 两格\n}</code></pre></main><footer>Footer</footer>');
@@ -88,10 +34,18 @@ test("page content is text only; scripts, forms, hidden content and unsafe links
   assert.equal((globalThis as Record<string, unknown>).__p2mInjected, undefined);
 });
 
-test("incomplete loaded regions and budgets stop without returning a truncated material", async () => {
-  for (const fragment of ['<iframe src="/frame"></iframe>', '<details><summary>More</summary>Hidden chapter</details>', '<div data-virtualized="true">Only row one</div>', '<div role="grid" aria-rowcount="20"><div role="row">One</div></div>']) {
+test("visible text survives omitted regions while size budgets still reject truncated material", async () => {
+  for (const [fragment, omitted] of [
+    ['<iframe src="/frame"></iframe>', { embedded: 1 }],
+    ['<details><summary>More</summary>Hidden chapter</details>', { collapsed: 1 }],
+    ['<div data-virtualized="true">Only row one</div>', { virtualized: 1 }],
+    ['<div role="grid" aria-rowcount="20"><div role="row">One</div></div>', { virtualized: 1 }],
+  ] as const) {
     dom(`<main><p>Introduction</p>${fragment}</main>`);
-    assert.deepEqual(await pageDocumentAction({ action: "capture", mode: "page", expectedUrl: url }), { ok: false, error: "page_incomplete" });
+    const value = capture(await pageDocumentAction({ action: "capture", mode: "page", expectedUrl: url }));
+    assert.equal(value.scope.complete, false);
+    assert.deepEqual(value.scope.omitted, omitted);
+    assert.ok(value.text.includes("Introduction"));
   }
   dom("<main><p>1234567890</p></main>");
   assert.deepEqual(await pageDocumentAction({ action: "capture", mode: "page", expectedUrl: url, maxChars: 5 }), { ok: false, error: "page_budget_exceeded" });
@@ -216,7 +170,7 @@ test("document headers and notes within semantic main are captured, unlike site 
   assert.ok(!value.text.includes("Local navigation"));
 });
 
-test("incompleteness scan has a node budget before material traversal", async () => {
+test("page serialization enforces the node budget", async () => {
   dom(`<main>${"<span></span>".repeat(50_001)}</main>`);
   assert.deepEqual(await pageDocumentAction({ action: "capture", mode: "page", expectedUrl: url }), { ok: false, error: "page_node_budget_exceeded" });
 });
