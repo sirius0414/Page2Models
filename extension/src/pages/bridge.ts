@@ -24,7 +24,7 @@ async function request<T>(type: string, data: Record<string, unknown> = {}): Pro
 export function getCurrentPage(): Promise<PageInfo | null> { return request("current"); }
 /** Refresh metadata only if the supplied document identity is still current. */
 export function getPage(identity: DocumentIdentity): Promise<PageInfo> { return request("page", { identity }); }
-/** Capture a complete supported page after the worker verifies its access grant. */
+/** Capture visible page text and its reading scope after the worker verifies its access grant. */
 export function capturePage(identity: DocumentIdentity, disclosure?: CaptureDisclosure): Promise<MaterialSnapshot> { return request("capture", { identity, disclosure }); }
 
 async function requestBrowserPermission(page: PageInfo, apiHostPattern?: string) {
