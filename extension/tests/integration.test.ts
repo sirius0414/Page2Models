@@ -1,4 +1,4 @@
-/** Offline integration of credential renewal, response streaming, history, and context isolation. */
+/** Offline integration of API key authentication, response streaming, history, and context isolation. */
 import test from "node:test";
 import assert from "node:assert/strict";
 import { IDBFactory } from "fake-indexeddb";
@@ -6,8 +6,7 @@ import { ExecutionOwner } from "../src/execution/owner";
 import { TurnRepository } from "../src/execution/repository";
 import { TaskRunner } from "../src/execution/runner";
 import { prepareContext } from "../src/execution/context";
-import { TokenSession } from "../src/auth/token-session";
-import { executeResponse, RESOURCE, TOKEN } from "../src/auth/protocol";
+import { createProviderAdapter } from "../src/providers/adapter";
 import { Diagnostics } from "../src/diagnostics";
 
 /** Simulate one exclusive origin owner across page teardown and reacquisition. */
@@ -19,13 +18,8 @@ function locks(): Pick<LockManager, "request"> {
     try { return await callback({}); } finally { occupied = false; }
   } } as Pick<LockManager, "request">;
 }
-const identity = { clientId: "issued-fixture-client", subject: "fixture-subject", nonce: "fixture-nonce" };
-const registrationId = `${identity.clientId}:${identity.subject}`;
-const binding = { connectionRevisionId: `siwc:${registrationId}`, accountRegistrationId: registrationId, modelId: "fixture-model" };
-const tokenResponse = {
-  access_token: "fixture-access-original", refresh_token: "fixture-refresh-original", token_type: "Bearer", expires_in: 3600,
-  scope: "resource.invoke chatgpt.tokens.use.direct",
-};
+const binding = { connectionRevisionId: "api:revision", accountRegistrationId: "api:account", modelId: "fixture-model" };
+const baseUrl = "https://models.example.test/v1";
 /** Feed protocol events without closing the connection to test terminal-event handling. */
 function sse(events: object[]): ReadableStream<Uint8Array> {
   return new ReadableStream({ start(controller) {
@@ -34,52 +28,41 @@ function sse(events: object[]): ReadableStream<Uint8Array> {
   } });
 }
 
-test("offline integration: refresh replacement authenticates inference; reload restores history but never credentials", async () => {
+test("an API key authenticates a Responses request and reopening history never replays it", async () => {
   const factory = new IDBFactory(), manager = locks(), name = crypto.randomUUID();
-  let now = 1_000_000, refreshes = 0, inferences = 0;
-  const fetcher: typeof fetch = async (url, init) => {
-    if (String(url) === TOKEN) {
-      refreshes++;
-      assert.equal((init!.body as URLSearchParams).get("refresh_token"), tokenResponse.refresh_token);
-      assert.equal((init!.body as URLSearchParams).get("client_id"), identity.clientId);
-      assert.equal((init!.body as URLSearchParams).get("resource"), RESOURCE);
-      assert.equal((init!.body as URLSearchParams).has("scope"), false);
-      return Response.json({ ...tokenResponse, access_token: "fixture-access-replacement", refresh_token: "fixture-refresh-replacement" });
-    }
-    assert.equal(String(url), `${RESOURCE}/responses`);
-    const body = JSON.parse(init!.body as string);
-    assert.equal(new Headers(init!.headers).get("Authorization"), "Bearer fixture-access-replacement");
-    assert.equal(body.store, false); assert.equal(body.stream, true); assert.equal(body.model, binding.modelId);
-    assert.equal(body.previous_response_id, undefined);
-    inferences++;
-    return new Response(sse([{ type: "response.output_text.delta", delta: "Fixture response" }, { type: "response.completed" }]), { headers: { "content-type": "text/event-stream" } });
-  };
-  const credentials = new TokenSession({ now: () => now, fetch: fetcher });
-  credentials.install(tokenResponse, identity);
-  // Advance into the refresh window so inference must use the replacement access token.
-  now += 3_540_000;
-  let repository = await TurnRepository.open({ indexedDB: factory, name });
-  let owner = (await ExecutionOwner.acquire({ locks: manager }))!;
-  const runner = new TaskRunner({ repository, owner });
-  const prepared = await prepareContext(repository, { sessionId: "session", registrationId, modelId: binding.modelId, prompt: "Test renewal" });
-  const turn = await runner.run({ requestId: "once", sessionId: "session", binding: prepared.binding, prompt: "Test renewal" }, async ({ signal, onDelta, turn }) => {
-    assert.equal((await repository.getTurn(turn.id))?.status, "running");
-    await executeResponse({ accessToken: await credentials.accessToken(), model: binding.modelId, input: prepared.messages, signal, onDelta, fetch: fetcher });
+  let inferences = 0;
+  const adapter = createProviderAdapter({ protocol: "responses", baseUrl, getCredential: () => "fixture-api-key",
+    fetch: async (url, init) => {
+      assert.equal(String(url), baseUrl + "/responses");
+      const body = JSON.parse(String(init?.body));
+      assert.equal(new Headers(init?.headers).get("Authorization"), "Bearer fixture-api-key");
+      assert.equal(body.store, false); assert.equal(body.stream, true); assert.equal(body.model, binding.modelId);
+      assert.deepEqual(body.input, [{ role: "user", content: "Read the page" }]);
+      inferences++;
+      return new Response(sse([{ type: "response.output_text.delta", delta: "Fixture response" }, { type: "response.completed" }]),
+        { headers: { "content-type": "text/event-stream" } });
+    },
   });
-  assert.equal(turn.status, "completed"); assert.equal(turn.output, "Fixture response");
-  assert.equal(refreshes, 1); assert.equal(inferences, 1); assert.equal(credentials.status().refreshCount, 1);
-  const saved = JSON.stringify({ turns: await repository.listTurns(), events: await repository.listEvents(turn.id), sessions: await repository.listSessions() });
-  for (const secret of [tokenResponse.access_token, tokenResponse.refresh_token, "fixture-access-replacement", "fixture-refresh-replacement", identity.nonce]) assert.equal(saved.includes(secret), false);
-  await runner.dispose(); credentials.clear(); repository.close(); await owner.release();
-  // Model a new page instance: durable history survives, but credential memory does not.
-  repository = await TurnRepository.open({ indexedDB: factory, name });
-  owner = (await ExecutionOwner.acquire({ locks: manager }))!;
-  const restored = new TaskRunner({ repository, owner });
+  const repository = await TurnRepository.open({ indexedDB: factory, name });
+  const owner = (await ExecutionOwner.acquire({ locks: manager }))!;
+  const runner = new TaskRunner({ repository, owner });
+  const input = { requestId: "once", sessionId: "session", binding, prompt: "Read the page" };
+  const prepared = await prepareContext(repository, input);
+  const turn = await runner.run(input, async ({ signal, onDelta, turn }) => {
+    assert.equal((await repository.getTurn(turn.id))?.status, "running");
+    await adapter.request({ model: binding.modelId, messages: prepared.messages, signal, onDelta });
+  });
+  assert.equal(turn.status, "completed");
+  const saved = JSON.stringify([await repository.listTurns(), await repository.listEvents(turn.id), await repository.listSessions()]);
+  assert.ok(!saved.includes("fixture-api-key"));
+  await runner.dispose(); repository.close(); await owner.release();
+  const reopened = await TurnRepository.open({ indexedDB: factory, name });
+  const nextOwner = (await ExecutionOwner.acquire({ locks: manager }))!;
+  const restored = new TaskRunner({ repository: reopened, owner: nextOwner });
   assert.deepEqual(await restored.recover(), []);
-  assert.equal((await repository.getTurn(turn.id))?.output, "Fixture response");
-  assert.equal(new TokenSession().status().state, "signed_out");
+  assert.equal((await reopened.getTurn(turn.id))?.output, "Fixture response");
   assert.equal(inferences, 1);
-  await restored.dispose(); repository.close(); await owner.release();
+  await restored.dispose(); reopened.close(); await nextOwner.release();
 });
 
 test("offline integration: destroying an execution context cancels SSE and preserves partial history without replay", async () => {
@@ -89,13 +72,15 @@ test("offline integration: destroying an execution context cancels SSE and prese
   let durable!: () => void, networkCalls = 0, streamCancelled = false;
   const partialSaved = new Promise<void>(resolve => { durable = resolve; });
   const runner = new TaskRunner({ repository, owner, flushMs: 0, onChange: turn => { if (turn.output === "partial") durable(); } });
-  const promise = runner.run({ requestId: "interrupted", sessionId: "session", binding, prompt: "Long request" }, ({ signal, onDelta }) => executeResponse({
-    accessToken: "fixture-access", model: binding.modelId, input: [{ role: "user", content: "Long request" }], signal, onDelta,
+  const adapter = createProviderAdapter({ protocol: "responses", baseUrl, getCredential: () => "fixture-key",
     fetch: async () => { networkCalls++; return new Response(new ReadableStream({
       start(controller) { controller.enqueue(new TextEncoder().encode('data: {"type":"response.output_text.delta","delta":"partial"}\n\n')); },
       cancel() { streamCancelled = true; },
     }), { headers: { "content-type": "text/event-stream" } }); },
-  }));
+  });
+  const promise = runner.run({ requestId: "interrupted", sessionId: "session", binding, prompt: "Long request" }, async ({ signal, onDelta }) => {
+    await adapter.request({ model: binding.modelId, messages: [{ role: "user", content: "Long request" }], signal, onDelta });
+  });
   // Tear down only after the partial answer is durable, while its network stream stays open.
   await partialSaved;
   await runner.dispose();
@@ -115,10 +100,10 @@ test("context preparation uses only the selected session and refuses account or 
   const owner = (await ExecutionOwner.acquire({ locks: locks() }))!;
   const runner = new TaskRunner({ repository, owner });
   for (const id of ["A", "B"]) await runner.run({ requestId: id, sessionId: id, binding, prompt: `Question ${id}` }, async ({ onDelta }) => { onDelta(`Answer ${id}`); });
-  const prepared = await prepareContext(repository, { sessionId: "B", registrationId, modelId: binding.modelId, prompt: "Follow-up B" });
+  const prepared = await prepareContext(repository, { sessionId: "B", binding, prompt: "Follow-up B" });
   assert.deepEqual(prepared.messages.map(value => value.content), ["Question B", "Answer B", "Follow-up B"]);
-  await assert.rejects(prepareContext(repository, { sessionId: "B", registrationId: "another-account", modelId: binding.modelId, prompt: "Follow-up" }), /session_binding_mismatch/);
-  await assert.rejects(prepareContext(repository, { sessionId: "B", registrationId, modelId: "another-model", prompt: "Follow-up" }), /session_binding_mismatch/);
+  await assert.rejects(prepareContext(repository, { sessionId: "B", binding: { ...binding, accountRegistrationId: "another-account" }, prompt: "Follow-up" }), /session_binding_mismatch/);
+  await assert.rejects(prepareContext(repository, { sessionId: "B", binding: { ...binding, modelId: "another-model" }, prompt: "Follow-up" }), /session_binding_mismatch/);
   await repository.saveDraft("B", "unsent question");
   assert.equal(await repository.getDraft("A"), ""); assert.equal(await repository.getDraft("B"), "unsent question");
   await runner.dispose(); repository.close(); await owner.release();
@@ -126,10 +111,9 @@ test("context preparation uses only the selected session and refuses account or 
 
 test("diagnostics export stage evidence without chat, identity or credential fields", () => {
   const diagnostics = new Diagnostics();
-  diagnostics.record("refresh", "pass", "replacement_tokens_installed");
+  diagnostics.record("storage", "pass", "keys_restored");
   diagnostics.record("inference", "pass", "completed");
   const value = JSON.parse(diagnostics.export());
-  assert.equal(value.evidence, "interactive_development_session");
+  assert.equal(value.records.length, 2);
   assert.deepEqual(Object.keys(value.records[0]).sort(), ["at", "code", "result", "stage"]);
-  assert.equal(value.officialSupport, "not_established_for_browser_only_flow");
 });

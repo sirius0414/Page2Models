@@ -11,7 +11,7 @@ import { ExecutionOwner } from "../src/execution/owner";
 import type { TurnInput } from "../src/execution/types";
 
 const registrationId = "registered-account";
-const binding = { connectionRevisionId: `siwc:${registrationId}`, accountRegistrationId: registrationId, modelId: "test-model" };
+const binding = { connectionRevisionId: "api:revision", accountRegistrationId: registrationId, modelId: "test-model" };
 // Vary navigation identity with the page so cross-document provenance checks are meaningful.
 const identity = (page = "a"): DocumentIdentity => ({
   url: `https://example.com/docs/${page}`, tabId: 17, frameId: 0, documentId: `document-${page}`, navigationEpoch: 3, documentKey: `/docs/${page}`,
@@ -128,24 +128,24 @@ test("A question, merely browsing B, then C question supplies only A and C; a ne
   await complete(repo, input([a]));
   await material("b", "NOT_READ_B"); // A capture is not a session write.
   const c = await material("c", "READ_C");
-  const context = await prepareContext(repo, { sessionId: "session", registrationId, modelId: binding.modelId, prompt: "Compare", materials: [c], pageIdentity: c.source });
+  const context = await prepareContext(repo, { sessionId: "session", binding, prompt: "Compare", materials: [c], pageIdentity: c.source });
   const text = context.messages.map(value => value.content).join("\n");
   assert.ok(text.includes("READ_A")); assert.ok(text.includes("READ_C")); assert.ok(!text.includes("NOT_READ_B"));
   assert.equal((await repo.listMaterials("session")).length, 1);
   await complete(repo, input([c]));
   assert.equal((await repo.listMaterials("session")).length, 2);
-  const empty = await prepareContext(repo, { sessionId: "new", registrationId, modelId: binding.modelId, prompt: "Independent" });
+  const empty = await prepareContext(repo, { sessionId: "new", binding, prompt: "Independent" });
   assert.deepEqual(empty.messages, [{ role: "user", content: "Independent" }]);
   repo.close();
 });
 
 test("A selection is distinct from current B and asynchronous document identity mismatches stop sending", async () => {
   const repo = await repository(); const a = await material("a", "QUOTED_A", "selection"); const b = await material("b", "BODY_B");
-  const prepared = await prepareContext(repo, { sessionId: "session", registrationId, modelId: binding.modelId, prompt: "Question", materials: [a, b], pageIdentity: b.source });
+  const prepared = await prepareContext(repo, { sessionId: "session", binding, prompt: "Question", materials: [a, b], pageIdentity: b.source });
   assert.ok(prepared.messages[0].content.includes('"currentPage":{"url":"https://example.com/docs/b"'));
   assert.ok(prepared.messages[0].content.includes("QUOTED_A"));
   await assert.rejects(repo.startTurn({ ...input([b]), pageIdentity: a.source }), /material_document_mismatch/);
-  await assert.rejects(prepareContext(repo, { sessionId: "session", registrationId, modelId: binding.modelId, prompt: "Question", materials: [b], pageIdentity: a.source }), /material_document_mismatch/);
+  await assert.rejects(prepareContext(repo, { sessionId: "session", binding, prompt: "Question", materials: [b], pageIdentity: a.source }), /material_document_mismatch/);
   for (const field of ["documentId", "documentKey", "url", "tabId", "navigationEpoch"] as const) {
     assert.equal(sameDocument(identity(), { ...identity(), [field]: typeof identity()[field] === "number" ? 999 : "different" }), false);
   }
@@ -154,7 +154,7 @@ test("A selection is distinct from current B and asynchronous document identity 
 
 test("preparation freezes material bytes and identity before its asynchronous repository reads", async () => {
   const repo = await repository(); const page = await material("a", "FROZEN_TEXT");
-  const pending = prepareContext(repo, { sessionId: "session", registrationId, modelId: binding.modelId, prompt: "Question", materials: [page], pageIdentity: page.source });
+  const pending = prepareContext(repo, { sessionId: "session", binding, prompt: "Question", materials: [page], pageIdentity: page.source });
   // Mutate immediately while repository reads are pending to verify eager deep projection.
   page.text = "LATE_TEXT"; page.source.url = "https://example.com/changed";
   const prepared = await pending;
@@ -166,9 +166,9 @@ test("preparation freezes material bytes and identity before its asynchronous re
 
 test("incomplete scopes and input budgets stop without silently dropping content", async () => {
   const repo = await repository(); const page = await material("a", "x".repeat(100_000));
-  await assert.rejects(prepareContext(repo, { sessionId: "session", registrationId, modelId: binding.modelId, prompt: "Read all", materials: [page] }), /input_budget_exceeded/);
+  await assert.rejects(prepareContext(repo, { sessionId: "session", binding, prompt: "Read all", materials: [page] }), /input_budget_exceeded/);
   const partial = { ...await material(), scope: { kind: "main" as const, complete: false, description: "Truncated after 1000 characters" } };
-  await assert.rejects(prepareContext(repo, { sessionId: "session", registrationId, modelId: binding.modelId, prompt: "Read all", materials: [partial] }), /material_scope_incomplete/);
+  await assert.rejects(prepareContext(repo, { sessionId: "session", binding, prompt: "Read all", materials: [partial] }), /material_scope_incomplete/);
   await assert.rejects(repo.startTurn(input([partial])), /material_scope_incomplete/);
   assert.deepEqual(await repo.listTurns(), []);
   repo.close();
@@ -213,7 +213,7 @@ test("reused material metadata in model input equals the immutable saved turn so
   const recaptured = await createMaterialSnapshot({ ...original, capturedAt: 9000 });
   assert.equal(recaptured.id, original.id);
   const prepared = await prepareContext(repo, {
-    sessionId: "session", registrationId, modelId: binding.modelId, prompt: "Follow-up",
+    sessionId: "session", binding, prompt: "Follow-up",
     materials: [recaptured], pageIdentity: recaptured.source,
   });
   const envelope = JSON.parse(prepared.messages.at(-1)!.content.split("\n").slice(1).join("\n"));

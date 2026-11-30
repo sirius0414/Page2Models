@@ -12,7 +12,7 @@ Page2Models 是面向技术文档阅读的浏览器 AI 助手。在侧栏中解�
 - **选中重点再追问**：选中文字或代码，将其加入引用；模型结合整页背景理解你的关注点，代码缩进和来源一并保留。
 - **按需搜索补充资料**：使用 Think，让模型搜索、读取公开资料并继续回答；过程与来源可以查看。
 - **回到回答依据**：查看当前对话保存的材料和摘录，返回网页来源；能够可靠定位时高亮原文。
-- **连接自己的模型**：连接自选 Responses API，为新对话选择默认连接与模型。源码开发版另提供实验性 ChatGPT 订阅登录。
+- **连接自己的模型**：使用 API Key 连接自选 Responses API，为新对话选择默认连接与模型。
 - **接着上次读**：在本机保留历史、草稿和引用；支持 Markdown、代码复制、明暗主题及窄侧栏。
 
 ## Fast 与 Think
@@ -37,8 +37,8 @@ npm ci
 npm run build:store
 ```
 
-- **Chrome 商店版**只使用 API Key。构建目录为 `extension/dist-store`，可提交的 ZIP 在 `release/`。
-- **开发版**使用 `npm run build:dev`，输出到 `extension/dist`。该版本额外包含实验性订阅连接。[开发版接入说明](extension/PRIVACY-DEV.md)
+- **Chrome 商店版**仅在浏览器会话期间保留 API Key。构建目录为 `extension/dist-store`，可提交的 ZIP 在 `release/`。
+- **开发版**使用 `npm run build:dev`，输出到 `extension/dist`。密钥默认保留到浏览器会话结束，勾选「记住这台设备」可加密保存到本机。
 
 1. 在 Chrome 打开 `chrome://extensions`，启用「开发者模式」。
 2. 点击「加载已解压的扩展程序」，选择对应构建目录。
@@ -79,7 +79,7 @@ Node.js 和 npm 仅用于构建，扩展运行时不需要启动本地进程。�
 
 ### 3. 开启 Think
 
-在自定义连接的「工具能力与请求地址」中勾选「此服务支持 Responses 托管网页搜索」。返回对话，选择 Think，核对发送提示并确认。搜索在模型服务端执行，扩展仅保留服务返回的活动和引用。若服务或模型不支持该能力，可换用 Fast。开发版订阅连接的 Think 使用 OpenAI 托管搜索。[Responses 网页搜索](https://developers.openai.com/api/docs/guides/tools-web-search)
+在自定义连接的「工具能力与请求地址」中勾选「此服务支持 Responses 托管网页搜索」。返回对话，选择 Think，核对发送提示并确认。搜索在模型服务端执行，扩展仅保留服务返回的活动和引用。若服务或模型不支持该能力，可换用 Fast。[Responses 网页搜索](https://developers.openai.com/api/docs/guides/tools-web-search)
 
 ### 常用操作
 
@@ -101,7 +101,7 @@ Node.js 和 npm 仅用于构建，扩展运行时不需要启动本地进程。�
 - **按操作读取网页**：主动添加引用、发送问题或在交接面板点击「采集当前页加入交接包」时，扩展才读取相应材料。
 - **网页读取授权**默认限于当前文档，刷新、导航或关闭该页后失效。也可在「设置 → 网页权限」选择「记住此站点」或撤销已记住的站点。撤销影响后续读取，已经保存的摘录仍保留在本机。
 - **历史保存在本机**：对话、草稿、引用和连接配置保存在当前浏览器。回答问题时，相关问题、材料及历史上下文会发送至所选模型服务。
-- **数据保护**：历史、草稿和材料在本机数据库中加密。商店版的 API Key 使用浏览器会话存储，可在对应连接中清除。开发版的「记住这台设备」支持凭据加密落盘。详见[隐私政策](https://github.com/sirius0414/Page2Models-Extension/blob/main/PRIVACY.md)。
+- **数据保护**：历史、草稿和材料在本机数据库中加密。商店版的 API Key 使用浏览器会话存储，可在对应连接中清除。开发版的「记住这台设备」支持凭据加密落盘。详见[隐私政策](https://github.com/sirius0414/Page2Models/blob/main/PRIVACY.md)。
 - **恢复未完成的问题**：回答失败、中断或停止后，草稿为空时可点击「将问题放回输入框」。原问题、选区引用、模式和思考强度会回到草稿，未完成的轮次会从历史中移除。你可以编辑后再发送。
 
 ## 当前使用范围
@@ -114,7 +114,7 @@ Page2Models 目前适合阅读公开 HTML 技术文档。
 - 托管搜索保存服务返回的引用链接。通过扩展采集的材料保留实际摘录和读取范围，来源无法可靠定位时会提示回退。
 - 自定义 API 与 Think 仍需根据实际服务验证兼容性，保存连接配置不代表已经连通。
 
-从 0.2 升级后，原 Chat Completions 连接及这些对话可查看历史。继续提问需要新建 Responses 连接和对话。旧版外部搜索材料仍可在原历史中查看。
+升级后，旧账号连接和 Chat Completions 连接绑定的对话仍可查看历史、材料和引用。继续提问需要新建 Responses 连接和对话。旧版外部搜索材料仍可在原历史中查看。
 
 ## 开发与反馈
 
@@ -127,6 +127,6 @@ npm run validate
 - [商店条目、隐私申报与审核测试步骤](store/LISTING.md)
 - [开发与构建说明](extension/README.md)
 - [验证记录与兼容性边界](extension/VALIDATION.md)
-- [提交问题或功能建议](https://github.com/sirius0414/Page2Models-Extension/issues)
+- [提交问题或功能建议](https://github.com/sirius0414/Page2Models/issues)
 
 反馈问题时请提供浏览器、操作系统、复现步骤和错误提示，并移除密钥、令牌及私人网页内容。

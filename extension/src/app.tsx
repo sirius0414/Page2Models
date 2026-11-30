@@ -2,10 +2,8 @@ import { feedbackUrl, privacyPolicyUrl } from "./project-links";
 /** Execution-page entry point: coordinates authentication, persisted conversations, page reads, and UI state. */
 import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { createSubscription } from "./auth/subscription";
-import type { TokenStatus } from "./auth/token-session";
 import { ProtocolError } from "./auth/protocol";
-import { readSettings, writeSettings } from "./storage/local-value";
+import { readSettings } from "./storage/local-value";
 import { storeEdition } from "./edition";
 import { credentialVault } from "./auth/credential-vault";
 import { sameSendTarget, SendConfirmation, type SendDisclosure, type SendTarget } from "./ui/send-disclosure";
@@ -20,7 +18,7 @@ import { MarkdownAnswer, CopyButton } from "./ui/markdown";
 import { HandoffPanel } from "./ui/handoff-panel";
 import { MaterialCard, TurnMaterials } from "./ui/materials";
 import { ConnectionsSettings, connectionStore } from "./ui/connections";
-import { credentials, isReadOnlyConnection, type ConnectionRevision } from "./providers/connections";
+import { credentials, isLegacyAccountConnection, isReadOnlyConnection, type ConnectionRevision } from "./providers/connections";
 import { createProviderAdapter } from "./providers/adapter";
 import { ReasoningPicker, effortLabels } from "./ui/reasoning-picker";
 import { executeMode } from "./execution/agent";
@@ -41,7 +39,6 @@ import { settingsPages, settingsForError, type SettingsPage } from "./ui/setting
 
 // Services live for this document; changing the visible panel does not recreate credentials or execution state.
 const diagnostics = new Diagnostics();
-let credentialRecoveryError: string | undefined;
 let owner: ExecutionOwner | null = null;
 let repository: TurnRepository;
 let runner: TaskRunner | undefined;
@@ -50,27 +47,17 @@ let closing = false;
 let actionInFlight = false;
 const inExtension = typeof chrome !== "undefined" && !!chrome.runtime?.id;
 const hasPageBridge = inExtension && typeof chrome.runtime?.sendMessage === "function";
-const subscription = storeEdition ? undefined : createSubscription(diagnostics, () => notify());
-const signedOut: TokenStatus = { state: "signed_out", expiresAt: null, nextRefreshAt: null, refreshCount: 0 };
-// Translate stable state codes at the UI boundary so persistence and diagnostics remain locale-independent.
-const statusText: Record<TokenStatus["state"], string> = {
-  signed_out: "未连接", ready: "订阅已连接", refreshing: "正在续期", cooldown: "续期暂不可用，等待重试", expired: "登录已过期", revoking: "正在撤销会话", blocked: "连接需要修复",
-};
 const turnText: Record<TurnStatus, string> = {
   queued: "已保存，等待执行", running: "正在回答", completed: "已完成", cancelled: "已停止", failed: "请求失败", interrupted: "执行已中断，未自动重发",
 };
 /** Expose codes from typed application errors while redacting untyped exceptions. */
 function safeError(error: unknown): string {
-  const authCode = subscription?.tokenErrorCode(error);
-  if (authCode) return authCode;
   return error instanceof ProtocolError || error instanceof ExecutionError || error instanceof MaterialError || error instanceof ToolError ? error.code : "unexpected_error_redacted";
 }
 /** Map recoverable failures to guidance while keeping diagnostic codes available for unknown cases. */
 function message(code: string): string {
   const messages: Record<string, string> = {
     credential_storage_failed: "凭据保存或恢复失败，请检查浏览器存储后重试。尚未确认保存成功。",
-    credential_restore_invalid: "保存的登录信息不完整，请重新登录；对话和草稿仍保留。",
-    credential_rotation_interrupted: "上次令牌更新或退出过程被中断，无法确认会话状态，请重新登录。",
     think_tools_unavailable: "此连接未启用工具能力。请配置支持工具的连接，或手动选择 Fast；草稿已保留。",
     hosted_web_search_unavailable: "服务提示当前模型或工作区不支持托管网页搜索。可选择 Fast 继续提问，或在新对话中使用支持该工具的模型。",
     reasoning_effort_unsupported: "当前服务不支持所选的思考强度。将问题放回输入框，改选「默认」或其他档位后重新发送。",
@@ -120,21 +107,13 @@ function message(code: string): string {
     page_bridge_unavailable: "网页读取服务暂不可用，请重新打开扩展；草稿已保留。",
     material_incomplete: "材料读取范围不完整，本轮未发送。请明确选择较小范围后重试。",
     material_storage_budget_exceeded: "引用材料超过本机单次保存预算，请移除部分引用；问题已保留。",
-    sign_in_required: "请重新登录。历史和会话绑定已保留。",
-    refresh_not_due: "尚未到允许续期的时点，请等待页面显示的续期时间。",
-    invalid_grant: "刷新会话已失效，请使用原注册重新登录。",
-    subscription_scope_missing: "该账号未授予套餐使用权限。",
-    subscription_scope_not_granted: "该账号未授予套餐使用权限。",
-    session_binding_mismatch: "当前账号或模型与旧会话不同，请恢复原连接或新建会话。",
+    session_binding_mismatch: "连接或模型与此对话的绑定不同，请检查原连接或新建对话。",
     execution_owner_lost: "此页面没有执行权，请回到正在执行的页面。",
-    subscription_usage_limited: "订阅额度受限，请在 ChatGPT 设置中查看用量。",
-    responses_http_429: "订阅请求受到额度或频率限制，请稍后手动重试。",
-    authorization_cancelled: "授权已取消。",
     stream_ended_without_response_completed: "响应流已结束，但未收到服务端的完成确认；本轮未完成。",
-    auth_required: "连接需要重新验证。请退出后使用原注册登录；历史已保留。",
+    auth_required: "模型服务未接受此连接的凭据。",
     usage_limited: "请求受到额度或频率限制，请在模型服务中查看用量后手动重试。",
     provider_unavailable: "服务暂不可用或网络中断，请稍后手动重试。",
-    provider_rejected: "服务拒绝了当前请求，请检查账号授权和模型能力。",
+    provider_rejected: "服务拒绝了当前请求，请检查 API Key 权限和模型能力。",
     stream_incomplete: "本轮回复未完整结束；旧记录未区分具体原因。",
     responses_unexpected_content_type: "服务返回的响应类型不符合流式协议，未能开始读取回答。请检查接口兼容性。",
     invalid_sse_json: "回复事件包含无效 JSON，已停止解析；本轮未完成。",
@@ -148,12 +127,7 @@ function message(code: string): string {
     response_output_budget_exceeded: "回复文本超过本地接收上限，已停止接收。",
     output_budget_exceeded: "回复文本超过本地历史保存上限，已停止接收。",
     input_budget_exceeded: "问题、材料与历史合计超过 100,000 字符输入预算，本轮未发送且未截断。请精简问题、减少引用、切换到较短文档或新建会话；历史仍保留。",
-    model_unavailable: "绑定模型不在当前账号的可用目录中，请修复原连接或新建会话。",
-    authorization_cleanup_unconfirmed: "未能接管授权会话，远端撤销也未确认。请在 ChatGPT 设置中断开此应用。",
-    token_exchange_timeout: "授权码交换超过 25 秒。请检查网络后重新登录；不会自动重用本次授权码。",
-    token_exchange_network_error: "浏览器未能完成授权码交换。请检查网络、代理和扩展访问权限后重新登录。",
-    token_exchange_browser_invocation_error: "浏览器调用授权接口失败。请重新构建并在扩展管理页重新加载 Page2Models 后再登录。",
-    refresh_timing_invalid: "续期令牌在验证期间已到刷新时间或过期，自动续期已暂停。请检查系统时间后重新登录。",
+    model_unavailable: "会话绑定的模型不可用，请检查原连接或新建对话。",
     request_timeout: "回答超时，已保留收到的内容。可以将问题放回输入框后重新发送。",
     execution_context_lost: "上次回答因执行页面关闭而中断，已保留收到的内容。",
     turn_not_retryable: "这轮对话已更新，请重新查看历史。",
@@ -163,9 +137,6 @@ function message(code: string): string {
   };
   return messages[code] ?? `操作未完成（${code}）。`;
 }
-// Token deadlines are absolute timestamps; format them only when presenting diagnostics.
-const time = (value: number | null) => value ? new Date(value).toLocaleTimeString("zh-CN", { hour12: false }) : "—";
-
 // Share one pending ownership attempt between initialization and manual recovery clicks.
 let claimPromise: Promise<boolean> | undefined;
 /** Acquire the exclusive execution lease and mark unfinished persisted turns as interrupted before accepting work. */
@@ -182,13 +153,10 @@ function claim(): Promise<boolean> {
       if (inExtension) {
         await credentialVault.open();
         credentials.restore();
-        credentialRecoveryError = undefined;
-        try { await subscription?.tokens.restore(); }
-        catch (error) { credentialRecoveryError = safeError(error); }
       }
       if (closing) { await candidate.release(); return false; }
     }
-    catch (error) { credentials.clear(); subscription?.tokens.clear(); credentialVault.dispose(); await candidate.release(); throw error; }
+    catch (error) { credentials.clear(); credentialVault.dispose(); await candidate.release(); throw error; }
     owner = candidate; runner = candidateRunner;
     diagnostics.record("owner", "pass", "exclusive_owner_acquired");
     diagnostics.record("recovery", "pass", "unfinished_turns_interrupted_no_replay");
@@ -219,11 +187,8 @@ function App() {
   const [ready, setReady] = useState(false);
   const [active, setActive] = useState(false);
   const [pending, setPending] = useState(false);
-  const [status, setStatus] = useState(subscription?.tokens.status() ?? signedOut);
-  const [models, setModels] = useState<{ id: string; label: string }[]>([]);
-  const [model, setModel] = useState("");
   const [connections, setConnections] = useState<ConnectionRevision[]>([]);
-  const [connectionId, setConnectionId] = useState(storeEdition ? "" : "siwc");
+  const [connectionId, setConnectionId] = useState("");
   const [rememberDevice, setRememberDevice] = useState(false);
   const [sessions, setSessions] = useState<SessionRecord[]>([]);
   const [sessionId, setSessionId] = useState<string>(crypto.randomUUID());
@@ -258,40 +223,32 @@ function App() {
   const [running, setRunning] = useState(false);
   const [revision, setRevision] = useState(0);
   const session = sessions.find(value => value.id === sessionId);
-  const hasTokens = !["signed_out", "revoking", "blocked"].includes(status.state);
-  const hasCredentials = !!status.clientId;
-  const refreshStatus = subscription?.scheduler.status();
-  // Existing sessions resolve their original connection and model; defaults apply only to new sessions.
-  const selectedConnectionId = session ? (session.binding.connectionRevisionId.startsWith("siwc:") ? "siwc" : session.binding.connectionRevisionId) : connectionId;
+  // Defaults apply only to new conversations. History keeps its original destination.
+  const selectedConnectionId = session?.binding.connectionRevisionId ?? connectionId;
   const apiConnection = connections.find(item => item.id === selectedConnectionId && !item.deleted);
-  const usesSubscription = !storeEdition && selectedConnectionId === "siwc";
-  const selectedModel = session?.binding.modelId ?? (usesSubscription ? model : apiConnection?.modelId ?? "");
-  const modelAvailable = usesSubscription ? models.some(item => item.id === selectedModel) : !!apiConnection && apiConnection.modelId === selectedModel;
-  const accountMatches = !session || (usesSubscription ? session.binding.accountRegistrationId === `${status.clientId}:${status.subject}` : session.binding.accountRegistrationId === apiConnection?.accountRegistrationId);
-  const readOnlyConnection = apiConnection && isReadOnlyConnection(apiConnection);
-  const connectionReady = usesSubscription ? hasTokens : apiConnection && !readOnlyConnection && credentials.has(apiConnection.id);
-  // History and draft must both belong to this session before a send can consume either snapshot.
-  const canSend = ready && active && !pending && !running && connectionReady && modelAvailable && accountMatches &&
-    !pageBusy && draftSession === sessionId && historySession === sessionId;
+  const readOnlyConnection = isLegacyAccountConnection(selectedConnectionId) || !!apiConnection && isReadOnlyConnection(apiConnection);
+  const modelAvailable = !session || session.binding.modelId === apiConnection?.modelId;
+  const accountMatches = !session || session.binding.accountRegistrationId === apiConnection?.accountRegistrationId;
+  const connectionReady = apiConnection && !readOnlyConnection && credentials.has(apiConnection.id);
+  // History and draft must belong to this session before edits or sends can consume either snapshot.
+  const canEditDraft = active && ready && historySession === sessionId && draftSession === sessionId && !readOnlyConnection;
+  const canSend = canEditDraft && !pending && !running && !pageBusy && connectionReady && modelAvailable && accountMatches;
   const sendTarget: SendTarget | undefined = canSend && currentPage ? {
-    page: currentPage.identity, connectionId: selectedConnectionId, modelId: selectedModel, sessionId,
-    accountId: usesSubscription ? `${status.clientId}:${status.subject}` : apiConnection!.accountRegistrationId,
+    page: currentPage.identity, connectionId: selectedConnectionId, modelId: apiConnection.modelId, sessionId,
+    accountId: apiConnection.accountRegistrationId,
   } : undefined;
   const liveTarget = useRef(sendTarget);
   liveTarget.current = sendTarget;
-  const recipient = apiConnection ? new URL(apiConnection.baseUrl).origin : usesSubscription ? "https://api.openai.com" : "";
+  const recipient = apiConnection ? new URL(apiConnection.baseUrl).origin : "";
   const consentRemembered = !!currentPage && hasSendConsent(currentPage.sendConsents ?? [], currentPage, recipient, mode);
   const connectionHint = !inExtension ? "当前为界面预览，请在扩展中使用。"
     : !ready ? (notice ? "初始化未完成，请查看设置。" : "正在恢复会话…")
+    : readOnlyConnection ? message("legacy_connection_read_only")
     : !active ? "另一页面正在使用连接，此页可查看历史。"
-    : (storeEdition && selectedConnectionId === "siwc" || readOnlyConnection) ? "此旧连接仅支持查看历史。请添加 Responses API 连接并新建对话。"
-    : !usesSubscription ? (!apiConnection ? "请在设置中添加 Responses API 连接。" : !connectionReady ? "请在设置中恢复原 API Key。" : "")
-    : !hasCredentials ? "登录或配置 API 后即可开始对话。"
-    : !hasTokens || status.state === "expired" ? "连接需要恢复，请前往设置。"
-    : !accountMatches ? "当前账号与此会话不一致，请前往设置。"
-    : !modelAvailable ? "当前模型不可用，请前往设置。"
-    : refreshStatus?.state === "paused" ? "自动续期已暂停，请前往设置。"
-    : status.state === "cooldown" ? "连接暂时受限，请稍后重试。" : "";
+    : !apiConnection ? (session ? message("connection_unavailable") : "请在设置中添加 Responses API 连接。")
+    : !connectionReady ? "请在设置中恢复原 API Key。"
+    : !accountMatches ? message("session_binding_mismatch")
+    : !modelAvailable ? message("model_unavailable") : "";
 
   /** Resume following streamed output after the user explicitly returns to the newest message. */
   function scrollToLatest() {
@@ -343,37 +300,19 @@ function App() {
         setActive(acquired);
         setRememberDevice(credentialVault.rememberDevice);
         if (inExtension) {
-          const saved = await readSettings(chrome.storage.local, storeEdition ? ["activeSessionId", "defaultConnectionId"] : ["activeSessionId", "defaultConnectionId", "defaultSubscriptionModel"]);
+          const saved = await readSettings(chrome.storage.local, ["activeSessionId", "defaultConnectionId"]);
           if (typeof saved.activeSessionId === "string") setSessionId(saved.activeSessionId);
           const storedConnections = await connectionStore.list();
           setConnections(storedConnections);
           // A retired or missing default must not silently redirect a new question to a different provider.
           if (typeof saved.defaultConnectionId === "string") {
-            setConnectionId(storeEdition && saved.defaultConnectionId === "siwc" ? "" : saved.defaultConnectionId);
-          }
-          if (!storeEdition && typeof saved.defaultSubscriptionModel === "string") setModel(saved.defaultSubscriptionModel);
-          if (acquired && subscription?.tokens.status().clientId) {
-            try { await loadModels(typeof saved.defaultSubscriptionModel === "string" ? saved.defaultSubscriptionModel : ""); }
-            catch (error) { reportError(safeError(error)); }
-            if (!closing) subscription?.scheduler.start();
+            setConnectionId(isLegacyAccountConnection(saved.defaultConnectionId) ? "" : saved.defaultConnectionId);
           }
         }
-        if (inExtension) subscription?.initialize(stage => {
-          diagnostics.record("authorization", "info", stage);
-          if (stage === "remote_revocation_unconfirmed") setNotice(message("authorization_cleanup_unconfirmed"));
-          notify();
-        });
-        if (credentialRecoveryError) reportError(credentialRecoveryError);
         setReady(true); notify();
       } catch (error) { reportError(safeError(error)); }
     })();
-    // Only the owner advances refresh scheduling; all pages may update displayed runtime status.
-    const interval = setInterval(() => {
-      if (owner?.held && !closing) subscription?.scheduler.tick();
-      setStatus(subscription?.tokens.status() ?? signedOut);
-      setRunning(runner?.busy ?? false);
-    }, 1000);
-    return () => { mounted = false; clearInterval(interval); notify = () => {}; };
+    return () => { mounted = false; notify = () => {}; };
   }, []);
 
   // Discard reads that finish after session navigation or a newer repository refresh.
@@ -383,7 +322,7 @@ function App() {
     void Promise.all([repository.listSessions(), repository.listTurns(sessionId), repository.listMaterials(sessionId), repository.listAgentStates(sessionId)]).then(([history, messages, materials, agents]) => {
       if (!cancelled) { setSessions(history); setTurns(messages); setSavedMaterials(materials); setAgentStates(agents); setHistorySession(sessionId); }
     }).catch(() => setNotice("无法读取历史，请检查扩展存储空间。"));
-    setStatus(subscription?.tokens.status() ?? signedOut); setRunning(runner?.busy ?? false); setRecords(diagnostics.records());
+    setRunning(runner?.busy ?? false); setRecords(diagnostics.records());
     return () => { cancelled = true; };
   }, [ready, revision, sessionId]);
 
@@ -416,7 +355,7 @@ function App() {
 
   /** Accept edits only after this session has restored its draft and acquired execution ownership. */
   function updateDraft(changes: Partial<DraftState>) {
-    if (!active || !ready || draftSession !== sessionId) return;
+    if (!canEditDraft) return;
     const updated = { ...draftValue.current, ...changes };
     showDraft(updated, sessionId);
     void persistDraft(updated).catch(() => setNotice("草稿尚未保存，扩展存储写入失败。"));
@@ -439,7 +378,7 @@ function App() {
 
   /** Merge queued selections into the draft and acknowledge delivery only after durable storage. */
   async function receiveSelections() {
-    if (!hasPageBridge || !active || !ready || draftSession !== sessionId || pending || running || actionInFlight || inboxBusy.current) return;
+    if (!hasPageBridge || !canEditDraft || pending || running || actionInFlight || inboxBusy.current) return;
     inboxBusy.current = true;
     const receivingSession = sessionId;
     try {
@@ -474,7 +413,7 @@ function App() {
     window.addEventListener("focus", update);
     document.addEventListener("visibilitychange", visible);
     return () => { ++pageRevision.current; window.removeEventListener("focus", update); document.removeEventListener("visibilitychange", visible); unsubscribe(); };
-  }, [ready, active, sessionId, draftSession, pending, running]);
+  }, [ready, canEditDraft, sessionId, pending, running]);
 
   useEffect(() => {
     if (!hasPageBridge) return;
@@ -528,6 +467,7 @@ function App() {
   }
 
   function restorePrompt(turn: TurnRecord) {
+    if (!canEditDraft) return;
     return action("history", async () => {
       await draftWrites.current;
       const materials = await repository.getMaterials(sessionId, turn.materialIds);
@@ -539,36 +479,16 @@ function App() {
     });
   }
 
-  /** Refresh the account catalog and retain the default model only while it remains available. */
-  async function loadModels(preferred = model) {
-    if (!subscription) return;
-    const catalog = await subscription.models();
-    setModels(catalog);
-    selectDefaultModel(catalog.some(item => item.id === preferred) ? preferred : catalog[0]?.id ?? "");
-    diagnostics.record("models", "pass", "account_catalog_loaded");
-  }
-
-  /** Install a validated session, or revoke the unclaimed grant if execution ownership disappeared. */
-  async function signIn() {
-    if (!subscription) return;
-    await action("authorization", async () => {
-      await subscription.signIn(() => !closing && !!owner?.held);
-      if (closing || !owner?.held) return;
-      await loadModels();
-    });
-  }
-
   /** Freeze the send intent, validate access, persist a turn, and execute the chosen answer mode. */
-  async function send(prompt = draft, consumeDraft = true) {
-    if (!runner || !prompt.trim() || !canSend || runner.busy || actionInFlight || checkingSend.current || sendRequest) return;
+  async function send() {
+    if (!runner || !apiConnection || !draft.trim() || !canSend || runner.busy || actionInFlight || checkingSend.current || sendRequest) return;
     // Snapshot mutable selections before awaiting; later UI changes must not redirect this request.
     const frozenSessionId = sessionId;
-    const frozenModelId = selectedModel;
-    const frozenMode = consumeDraft ? draftValue.current.mode ?? "fast" : "fast";
-    const frozenEffort = consumeDraft ? draftValue.current.reasoningEffort : undefined;
-    const frozenConnection = apiConnection ? structuredClone(apiConnection) : undefined;
-    const frozenSubscription = usesSubscription;
-    const frozenMaterials = consumeDraft ? snapshotMaterials(draftValue.current.materials) : [];
+    const prompt = draft.trim();
+    const frozenMode = draftValue.current.mode ?? "fast";
+    const frozenEffort = draftValue.current.reasoningEffort;
+    const frozenConnection = structuredClone(apiConnection);
+    const frozenMaterials = snapshotMaterials(draftValue.current.materials);
     if (!hasPageBridge || !currentPage || !sendTarget) {
       reportError(hasPageBridge ? "page_unsupported" : "page_bridge_unavailable");
       return;
@@ -576,11 +496,11 @@ function App() {
     const target = { ...sendTarget, page: snapshotDocumentIdentity(currentPage.identity) };
     const draftAtSend = draftValue.current;
     const intentIsCurrent = () => sameSendTarget(liveTarget.current, target) &&
-      (!consumeDraft || draftValue.current === draftAtSend) && !closing && !actionInFlight;
+      draftValue.current === draftAtSend && !closing && !actionInFlight;
     checkingSend.current = true;
     try {
       const [page, apiGranted] = await Promise.all([
-        getPage(target.page), frozenConnection ? hasApiPermission(frozenConnection) : true,
+        getPage(target.page), hasApiPermission(frozenConnection),
       ]);
       if (!intentIsCurrent()) return;
       if (apiGranted && hasSendConsent(page.sendConsents ?? [], page, recipient, frozenMode)) {
@@ -605,13 +525,7 @@ function App() {
     async function submit(pageAtSend: PageInfo, confirmed: boolean, requestApiHost: boolean) {
       followLatest.current = true; setShowLatest(false);
       await action("inference", async () => {
-        const chosen = frozenModelId;
-        const auth = subscription?.tokens.status() ?? signedOut;
-        if (frozenSubscription && (!auth.clientId || !auth.subject)) throw new ExecutionError("sign_in_required");
-        if (!frozenSubscription && !frozenConnection) throw new ExecutionError("connection_unavailable");
-        if (frozenSubscription && !models.some(item => item.id === chosen)) throw new ExecutionError("model_unavailable");
-        if (frozenConnection && !credentials.has(frozenConnection.id)) throw new ExecutionError("api_key_required");
-        const registration = frozenSubscription ? `${auth.clientId}:${auth.subject}` : frozenConnection!.accountRegistrationId;
+        if (!credentials.has(frozenConnection.id)) throw new ExecutionError("api_key_required");
         await authorizeSend(pageAtSend, frozenConnection, frozenMode, requestApiHost);
         const pageIdentity = pageAtSend.identity;
         // The worker checks this exact document is still active before and after capture.
@@ -628,32 +542,25 @@ function App() {
         // Wait for queued draft writes before preparing context from the frozen send snapshot.
         await draftWrites.current;
         const { binding, messages: input, materials: preparedMaterials, manifest } = await prepareContext(repository, {
-          sessionId: frozenSessionId, registrationId: registration, modelId: chosen, prompt: prompt.trim(), materials, pageIdentity, mode: frozenMode,
-          binding: { connectionRevisionId: frozenSubscription ? `siwc:${registration}` : frozenConnection!.id, accountRegistrationId: registration, modelId: chosen },
+          sessionId: frozenSessionId, prompt, materials, pageIdentity, mode: frozenMode,
+          binding: { connectionRevisionId: frozenConnection.id, accountRegistrationId: frozenConnection.accountRegistrationId, modelId: frozenConnection.modelId },
         });
-        let usedRefreshCount = 0;
         const result = await runner!.run({ requestId: crypto.randomUUID(), sessionId: frozenSessionId, binding, mode: frozenMode, reasoningEffort: frozenEffort,
-          prompt: prompt.trim(), materials: preparedMaterials, pageIdentity }, async context => {
+          prompt, materials: preparedMaterials, pageIdentity }, async context => {
           const { signal } = context;
           signal.throwIfAborted();
           // The runner persisted the turn before this callback, so clearing the draft cannot lose the question.
-          if (consumeDraft) {
-            const nextDraft = { text: "", materials: [], mode: frozenMode, reasoningEffort: frozenEffort };
-            await persistDraft(nextDraft, frozenSessionId);
-            signal.throwIfAborted();
-            if (activeSession.current === frozenSessionId) showDraft(nextDraft, frozenSessionId);
-          }
+          const nextDraft = { text: "", materials: [], mode: frozenMode, reasoningEffort: frozenEffort };
+          await persistDraft(nextDraft, frozenSessionId);
+          signal.throwIfAborted();
+          if (activeSession.current === frozenSessionId) showDraft(nextDraft, frozenSessionId);
           const adapter = createProviderAdapter({
-            protocol: frozenSubscription ? "siwc" : "responses",
-            ...(frozenConnection ? { baseUrl: frozenConnection.baseUrl } : {}),
+            protocol: frozenConnection.protocol, baseUrl: frozenConnection.baseUrl,
             // Resolve credentials and recheck API host access for each provider round.
             getCredential: async () => {
-              if (frozenSubscription) {
-                const grant = await subscription!.tokens.accessGrant(); usedRefreshCount = grant.refreshCount; return grant.accessToken;
-              }
-              const key = credentials.get(frozenConnection!.id);
+              const key = credentials.get(frozenConnection.id);
               if (!key) throw new ExecutionError("api_key_required");
-              await requireApiPermission(frozenConnection!);
+              await requireApiPermission(frozenConnection);
               return key;
             },
           });
@@ -670,7 +577,6 @@ function App() {
           await executeMode({ repository, context, adapter, messages: input, toolRunner, manifest });
         });
         diagnostics.record("inference", result.status === "completed" ? "pass" : "fail", result.status);
-        if (result.status === "completed" && usedRefreshCount > 0) diagnostics.record("refresh", "pass", "inference_after_real_refresh_completed");
         if (result.errorCode) reportError(result.errorCode);
       });
     }
@@ -685,7 +591,7 @@ function App() {
 
   const canOpenConversation = ready && active && !pending && !running && !pageBusy && !(!session && (!!draft.trim() || !!draftMaterials.length));
   const defaultConnection = connections.find(item => item.id === connectionId && !item.deleted);
-  const defaultConnectionName = !storeEdition && connectionId === "siwc" ? "ChatGPT 订阅" : defaultConnection?.label ?? "尚未设置";
+  const defaultConnectionName = defaultConnection?.label ?? "尚未设置";
   const thinkSearchHint = "由所选模型服务托管网页搜索";
   const composerHint = running ? "本轮设置已锁定" : pending ? "正在处理…" : mode === "think" ? thinkSearchHint : "";
   const pageHint = hasPageBridge && !currentPage ? pageError || "请打开可读取的 HTML 文档。" : "";
@@ -704,8 +610,7 @@ function App() {
   }
   /** Increment the request counter so reopening the same connection still resets its detail view. */
   function openConnection(id = selectedConnectionId) {
-    const target = storeEdition && id === "siwc" ? "" : id;
-    setFocusConnection(current => ({ id: target, request: (current?.request ?? 0) + 1 }));
+    setFocusConnection(current => ({ id, request: (current?.request ?? 0) + 1 }));
     openSettings("connections", false);
   }
   /** Route recovery to the relevant settings page and the original session-bound connection. */
@@ -717,12 +622,6 @@ function App() {
     setConnectionId(id);
     if (inExtension) void chrome.storage.local.set({ defaultConnectionId: id }).catch(() => setNotice("本次默认连接已更新，但未能保存到浏览器。"));
   }
-  /** Persist the model preference independently of models pinned to saved conversations. */
-  function selectDefaultModel(id: string) {
-    setModel(id);
-    if (inExtension) void writeSettings(chrome.storage.local, { defaultSubscriptionModel: id }).catch(() => setNotice("本次默认模型已更新，但未能保存到浏览器。"));
-  }
-
   // Panels remain mounted; hiding settings or chat must not terminate the active request.
   return <main className="app-shell" onKeyDown={event => {
     if (event.key === "Escape" && view !== "chat") { event.preventDefault(); if (view === "settings" && settingsPage !== "home") openSettings(); else setView("chat"); }
@@ -773,9 +672,9 @@ function App() {
                   {turn.status === "completed" && <button className="text-button" onClick={() => openHandoff(turn.id)}>交接给 Agent</button>}
                   {!!turn.output && <CopyButton text={turn.output} label="复制回答" />}
                 </div>
-                {turn.errorCode && <p className="turn-error">{message(turn.errorCode)} {settingsForError(turn.errorCode) && <button className="text-button" onClick={() => openRecovery(settingsForError(turn.errorCode!)!)}>去配置</button>}</p>}
+                {turn.errorCode && <p className="turn-error">{message(turn.errorCode)} {!readOnlyConnection && settingsForError(turn.errorCode) && <button className="text-button" onClick={() => openRecovery(settingsForError(turn.errorCode!)!)}>去配置</button>}</p>}
                 {["failed", "interrupted", "cancelled"].includes(turn.status) && <button className="text-button restore-prompt"
-                  disabled={!active || pending || running || draftSession !== sessionId || !!draft.trim() || !!draftMaterials.length}
+                  disabled={!canEditDraft || pending || running || !!draft.trim() || !!draftMaterials.length}
                   title={draft.trim() ? "请先处理当前草稿，以免覆盖。" : "将问题放回输入框，由你决定是否再次发送"}
                   onClick={() => void restorePrompt(turn)}>将问题放回输入框</button>}
               </div>
@@ -798,18 +697,18 @@ function App() {
                 onClick={() => authorizePage(currentPage)}>允许读取当前文档</button>}
           </div>}
           {pageHint && <p className="page-hint" id="composer-page">{pageHint}</p>}
-          {pendingSelection && <div className="selection-consent" role="status">
+          {canEditDraft && pendingSelection && <div className="selection-consent" role="status">
             <span>引用来自 {pendingSelection.title || pendingSelection.origin}，需允许读取该文档。</span>
             <div className="row"><button type="button" className="text-button" disabled={pageBusy || pending || running || !active} onClick={() => authorizePage(pendingSelection)}>允许加入选区</button>
               <button type="button" className="text-button" disabled={pageBusy} onClick={() => void discardPendingSelection().then(() => setPendingSelection(null)).catch(error => reportError(safeError(error)))}>拒绝</button></div>
           </div>}
           {!!draftMaterials.length && <div className="draft-materials" aria-label="草稿引用">
             {draftMaterials.map(material => <MaterialCard key={material.id} material={material}
-              onRemove={!pending && !running && active ? () => updateDraft({ materials: draftValue.current.materials.filter(item => item.id !== material.id) }) : undefined} />)}
+              onRemove={!pending && !running && canEditDraft ? () => updateDraft({ materials: draftValue.current.materials.filter(item => item.id !== material.id) }) : undefined} />)}
           </div>}
           <label className="sr-only" htmlFor="prompt">输入问题</label>
           <textarea ref={promptInput} id="prompt" rows={2} value={draft} maxLength={50_000}
-            disabled={!active || pending || draftSession !== sessionId} onChange={event => updateDraft({ text: event.target.value })}
+            disabled={!canEditDraft || pending} onChange={event => updateDraft({ text: event.target.value })}
             placeholder="想问些什么？" aria-describedby={promptDescription || undefined} onKeyDown={event => {
               if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
                 event.preventDefault(); if (canSend && draft.trim()) void send();
@@ -819,12 +718,12 @@ function App() {
             <div className="composer-options">
               <div className="mode-selector" role="group" aria-label="本轮回答模式">
                 {(["fast", "think"] as const).map(value => <button key={value} type="button" aria-pressed={mode === value}
-                  disabled={!active || pending || running || draftSession !== sessionId}
+                  disabled={!canEditDraft || pending || running}
                   title={value === "fast" ? "结合问题、Quote、当前页和已保存资料直接回答" : thinkSearchHint}
                   onClick={() => updateDraft({ mode: value })}>{value === "fast" ? "Fast" : "Think"}</button>)}
               </div>
               <ReasoningPicker key={sessionId} value={reasoningEffort}
-                disabled={view !== "chat" || !active || pending || running || draftSession !== sessionId}
+                disabled={view !== "chat" || !canEditDraft || pending || running}
                 onChange={value => updateDraft({ reasoningEffort: value })} />
               {composerHint && <span id="composer-hint">{composerHint}</span>}
             </div>
@@ -855,62 +754,28 @@ function App() {
           {running && <div className="notice running-notice" role="status"><span>回答仍在继续，随时可以返回查看。</span><button className="text-button" onClick={() => { runner?.cancel(); notify(); }}>停止生成</button></div>}
           {notice && <div className="notice" role="status"><span>{notice}</span><button className="text-button" aria-label="关闭操作提示" onClick={() => setNotice("")}>关闭</button></div>}
           {!inExtension && <p className="notice">此页面仅作界面预览，请加载扩展后使用。</p>}
-          {ready && !active && <div className="notice"><p>另一页面正在使用连接。此页可查看历史；关闭原执行页后可以重新检查。</p><button onClick={() => void claim().then(async value => {
+          {ready && !active && <div className="notice"><p>另一页面正在使用连接。此页可查看历史；关闭原执行页后可以重新检查。</p><button onClick={() => void claim().then(value => {
             setActive(value); setRememberDevice(credentialVault.rememberDevice);
-            if (value && subscription?.tokens.status().clientId) { subscription?.scheduler.start(); await loadModels(); }
-            if (credentialRecoveryError) reportError(credentialRecoveryError);
             notify();
           }).catch(error => reportError(safeError(error)))}>重新检查连接</button></div>}
           <div hidden={settingsPage !== "home"}>
-            <div className="settings-overview"><span className="overview-icon" aria-hidden="true">✳</span><div><small>新对话默认连接</small><strong>{defaultConnectionName}</strong><span>{!storeEdition && connectionId === "siwc" ? model || "登录后选择模型" : defaultConnection?.modelId || "添加或恢复连接"}</span></div><button className="text-button" onClick={() => openConnection(connectionId)}>管理</button></div>
+            <div className="settings-overview"><span className="overview-icon" aria-hidden="true">✳</span><div><small>新对话默认连接</small><strong>{defaultConnectionName}</strong><span>{defaultConnection?.modelId || "添加或恢复连接"}</span></div><button className="text-button" onClick={() => openConnection(connectionId)}>管理</button></div>
             <nav className="settings-categories" aria-label="设置分类">
-              <button className="settings-category" onClick={() => openSettings("connections")}><span className="category-icon" aria-hidden="true">◇</span><span><strong>连接与模型</strong><small>{storeEdition ? "API Key、服务地址与默认模型" : "订阅登录、自定义 API 与默认模型"}</small></span><span aria-hidden="true">›</span></button>
+              <button className="settings-category" onClick={() => openSettings("connections")}><span className="category-icon" aria-hidden="true">◇</span><span><strong>连接与模型</strong><small>API Key、服务地址与默认模型</small></span><span aria-hidden="true">›</span></button>
               <button className="settings-category" onClick={() => openSettings("permissions")}><span className="category-icon" aria-hidden="true">▧</span><span><strong>网页权限</strong><small>{sites.length ? `已记住 ${sites.length} 个站点` : "按需授权，管理已记住的站点"}</small></span><span aria-hidden="true">›</span></button>
               <button className="settings-category" onClick={() => openSettings("help")}><span className="category-icon" aria-hidden="true">?</span><span><strong>帮助与高级</strong><small>使用说明、快捷键与故障排查</small></span><span aria-hidden="true">›</span></button>
             </nav>
             <p className="settings-footnote">对话与草稿保存在本机。连接变更用于新对话。</p>
           </div>
           <div hidden={settingsPage !== "connections"}>
-            {!storeEdition && <CredentialSettings rememberDevice={rememberDevice} busy={pending || running || status.state === "refreshing" || !active || !ready}
+            {!storeEdition && <CredentialSettings rememberDevice={rememberDevice} busy={pending || running || !active || !ready}
               onChange={value => action("storage", async () => {
                 await credentialVault.setRememberDevice(value); setRememberDevice(value);
                 if (!value) setNotice("已移除本机保存的凭据，本次浏览器会话仍可继续使用。");
               })} />}
             <ConnectionsSettings connections={connections} selected={connectionId} currentConnectionId={session ? selectedConnectionId : undefined} focusConnection={focusConnection}
               busy={pending || running || !active || !ready} onSelect={selectDefaultConnection} onNotice={setNotice}
-              onSaved={async () => { setConnections(await connectionStore.list()); notify(); }}
-              subscription={storeEdition ? undefined : { status: statusText[status.state], ready: status.state === "ready", modelLabel: model, content: <>
-          <section className="subscription-account" aria-labelledby="account-title">
-            <h2 id="account-title">账号授权</h2>
-            <p className="hint">开发版实验连接。授权后向 OpenAI 发送的请求会使用所选 ChatGPT 账号的套餐额度。<a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">管理用量</a></p>
-            <div className="row">
-              {!hasCredentials && <button className="primary" disabled={!ready || !active || pending || !inExtension} onClick={() => void signIn()}>{pending ? "正在等待授权…" : "使用 ChatGPT 登录"}</button>}
-              {pending && !running && !hasCredentials && <button onClick={() => subscription?.cancel()}>取消授权</button>}
-              {hasCredentials && <button disabled={pending || running || !active} onClick={() => void action("revocation", async () => {
-                if (!subscription) return;
-                const result = await subscription.revoke();
-                setModels([]);
-                diagnostics.record("revocation", result.remoteRevoked ? "pass" : "fail", result.remoteRevoked ? "remote_session_revoked" : "remote_revocation_unconfirmed");
-                setNotice(result.remoteRevoked ? "已退出，历史和草稿仍保留在本机。" : "本地凭据已清除，但无法确认远端撤销。请到 ChatGPT 设置中断开此应用。");
-              })}>退出并撤销会话</button>}
-              {hasTokens && !models.length && <button disabled={pending || !active} onClick={() => void action("models", loadModels)}>重新加载模型</button>}
-            </div>
-            <p className="hint">关闭侧栏后保持连接。{rememberDevice ? "已记住这台设备，重启浏览器后可恢复有效登录。" : "本次浏览器会话内记住登录；重启浏览器后需重新登录。"}授权完成后可关闭登录标签页。</p>
-            {refreshStatus?.state === "paused" && <p className="inline-warning">自动续期已暂停，可在帮助与高级中排查，或退出后重新登录。</p>}
-          </section>
-
-          <section className="subscription-model" aria-labelledby="model-title">
-            <h2 id="model-title">新对话默认模型</h2>
-            <label htmlFor="model">选择模型</label>
-            <select id="model" disabled={pending || running || !hasTokens || !active} value={model} onChange={event => selectDefaultModel(event.target.value)}>
-              {!models.length && <option value={model}>{model || "登录后加载可用模型"}</option>}
-              {models.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
-            </select>
-            <p className="hint">用于之后的新对话；已有对话继续使用原模型。</p>
-            {session && usesSubscription && hasCredentials && !accountMatches && <p className="inline-warning">当前账号与此对话的绑定不同。请登录原账号，或新建对话。</p>}
-          </section>
-
-              </> }} />
+              onSaved={async () => { setConnections(await connectionStore.list()); notify(); }} />
           </div>
           <div hidden={settingsPage !== "permissions"}>
           {hasPageBridge && <section className="settings-card" aria-labelledby="page-permissions-title">
@@ -951,20 +816,10 @@ function App() {
           <details className="settings-card advanced-settings">
             <summary>高级诊断</summary>
             <div className="advanced-content">
-              {!storeEdition && <><h2>令牌与续期</h2>
-              <p className="hint">登录按「记住这台设备」的选择保存；关闭侧栏保留登录，退出时清除并撤销。</p>
-              <dl className="token-times"><div><dt>访问令牌到期</dt><dd>{time(status.expiresAt)}</dd></div><div><dt>下次允许续期</dt><dd>{time(status.nextRefreshAt)}</dd></div><div><dt>已完成续期</dt><dd>{status.refreshCount} 次</dd></div></dl>
-              {refreshStatus?.state === "paused" && <p className="inline-warning">自动续期暂停：{refreshStatus.pauseReason === "retry_budget_exhausted" ? "本轮重试次数已用完" : refreshStatus.pauseReason === "refresh_timing_invalid" ? "令牌刷新时间异常" : "连接需要修复"}。</p>}
-              <p className="hint">到允许时点后自动续期。续期成功后再完成一次推理，才能记录完整验证结果；重新登录不能替代续期。</p>
-              <p className="hint">{currentPage ? `发送验证请求时将附上「${currentPage.title || currentPage.origin}」的正文。` : "请打开可读取的网页以发送验证请求。"}现有草稿和引用会保留。</p>
-              <div className="row"><button disabled={!hasTokens || !active || pending || running || !status.nextRefreshAt || status.nextRefreshAt > Date.now()} onClick={() => void action("refresh", async () => {
-                await subscription?.tokens.refresh(); diagnostics.record("refresh", "pass", "replacement_tokens_installed");
-                subscription?.scheduler.manualReset(); subscription?.scheduler.start();
-              })}>验证续期</button><button disabled={!canSend} onClick={() => void send("Reply with exactly LIFECYCLE_OK and nothing else.", false)}>发送验证请求</button></div></>}
               <h2 className="diagnostics-title">阶段日志</h2>
               <pre className="log" tabIndex={0}>{records.map(record => `${record.at} ${record.stage} ${record.result} ${record.code ?? ""}`).join("\n") || "尚无记录"}</pre>
               <button onClick={exportDiagnostics}>导出脱敏阶段记录</button>
-              <p className="hint">日志不包含对话、账号值或令牌。关闭中的任务会在重新打开后标为中断，不会自动重发。</p>
+              <p className="hint">日志仅记录阶段、时间和错误分类。关闭中的任务会在重新打开后标为中断，不会自动重发。</p>
               <p className="build-info">Page2Models · {storeEdition ? "Chrome 商店版" : "开发版"}</p>
             </div>
           </details>
@@ -1001,15 +856,13 @@ function App() {
   </main>;
 }
 
-// Teardown drops page copies only. Saved credentials are removed by logout/explicit key removal.
+// Teardown drops page copies only. The vault retains API keys according to the selected retention policy.
 window.addEventListener("pagehide", () => {
-  closing = true; subscription?.dispose(); credentials.clear();
+  closing = true; credentials.clear();
   // Best effort: the next owner recovers any transaction that could not commit.
   void Promise.allSettled([runner?.dispose(), credentialVault.flush()]).finally(() => { credentialVault.dispose(); void owner?.release(); });
 });
-// Foregrounding may reveal a refresh deadline missed while browser timers were suspended.
-document.addEventListener("visibilitychange", () => { if (owner?.held && !closing) subscription?.scheduler.tick(); });
-// Closing during a live answer still interrupts it; saved login alone does not require a warning.
+// Warn before closing the execution page during an active answer.
 window.addEventListener("beforeunload", event => {
   if (runner?.busy) { event.preventDefault(); event.returnValue = ""; }
 });

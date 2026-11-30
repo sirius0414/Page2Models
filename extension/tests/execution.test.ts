@@ -6,10 +6,11 @@ import { ExecutionOwner } from "../src/execution/owner";
 import { TurnRepository } from "../src/execution/repository";
 import { TaskRunner } from "../src/execution/runner";
 import { type TurnEvent, type TurnInput, type TurnRecord } from "../src/execution/types";
-import { executeResponse, ProtocolError } from "../src/auth/protocol";
-import { TokenSessionError } from "../src/auth/token-session";
+import { ProtocolError } from "../src/auth/protocol";
+import { createProviderAdapter } from "../src/providers/adapter";
+import { prepareContext } from "../src/execution/context";
 
-const binding = { connectionRevisionId: "siwc:one:v1", modelId: "model-one", accountRegistrationId: "registration-one" };
+const binding = { connectionRevisionId: "api:one", modelId: "model-one", accountRegistrationId: "registration-one" };
 const input = (requestId = crypto.randomUUID(), sessionId = "session-one"): TurnInput => ({ requestId, sessionId, binding: { ...binding }, prompt: "Explain the selected text." });
 /** Pause a specific asynchronous boundary without depending on arbitrary timing. */
 const deferred = <T = void>() => {
@@ -265,17 +266,13 @@ test("provider failures preserve partial output and expose only a safe applicati
 test("typed auth, quota, availability and stream failures stay distinct without raw diagnostics", async () => {
   const { repository, owner, runner } = await setup();
   const cases: [Error, string][] = [
-    [new TokenSessionError("sign_in_required"), "auth_required"],
-    [new TokenSessionError("invalid_grant"), "auth_required"],
     [new ProtocolError("responses_http_401", 401), "auth_required"],
-    [new ProtocolError("subscription_sharing_usage_limit_exceeded"), "usage_limited"],
     [new ProtocolError("responses_http_429", 429), "usage_limited"],
-    [new TokenSessionError("refresh_unavailable"), "provider_unavailable"],
     [new ProtocolError("responses_http_503", 503), "provider_unavailable"],
     [new ProtocolError("stream_ended_without_response_completed"), "stream_ended_without_response_completed"],
-    [new ProtocolError("chatpass_v2_scope_not_authorized", 403), "provider_rejected"],
+    [new ProtocolError("responses_http_403", 403), "provider_rejected"],
     [new ProtocolError("arbitrary-server-fixture-secret"), "execution_failed"],
-    [Object.assign(new Error("sign_in_required"), { code: "sign_in_required" }), "execution_failed"],
+    [Object.assign(new Error("responses_http_401"), { code: "responses_http_401" }), "execution_failed"],
   ];
   for (const [failure, expected] of cases) {
     const turn = await runner.run(input(), async () => { throw failure; });
@@ -313,10 +310,11 @@ test("real response parsing persists format, server failure and transport failur
     }, code: "responses_stream_interrupted", output: "partial answer" },
   ];
   for (const fixture of fixtures) {
-    const turn = await runner.run(input(), async ({ signal, onDelta }) => executeResponse({
-      accessToken: "fixture-access-token", model: binding.modelId, input: [{ role: "user", content: "Question" }],
-      signal, onDelta, fetch: async () => fixture.response(),
-    }));
+    const adapter = createProviderAdapter({ protocol: "responses", baseUrl: "https://models.example.test/v1",
+      getCredential: () => "fixture-api-key", fetch: async () => fixture.response() });
+    const turn = await runner.run(input(), async ({ signal, onDelta }) => {
+      await adapter.request({ model: binding.modelId, messages: [{ role: "user", content: "Question" }], signal, onDelta });
+    });
     assert.equal(turn.status, "failed", fixture.code);
     assert.equal(turn.errorCode, fixture.code);
     assert.equal(turn.output, fixture.output);
@@ -324,7 +322,7 @@ test("real response parsing persists format, server failure and transport failur
     assert.equal(events.at(-1)?.errorCode, fixture.code);
     assert.equal(events.at(-1)?.type, "failed");
     assert.equal(JSON.stringify({ turn, events }).includes("fixture-secret"), false);
-    assert.equal(JSON.stringify({ turn, events }).includes("fixture-access-token"), false);
+    assert.equal(JSON.stringify({ turn, events }).includes("fixture-api-key"), false);
   }
   await owner.release(); repository.close();
 });
@@ -352,5 +350,22 @@ test("output budget and request deadline stop an unbounded executor", async () =
   assert.equal(huge.status, "failed"); assert.equal(huge.errorCode, "output_budget_exceeded"); assert.equal(huge.output, "");
   const timeout = await runner.run(input(), async () => { await new Promise(() => {}); });
   assert.equal(timeout.status, "failed"); assert.equal(timeout.errorCode, "request_timeout");
+  await owner.release(); repository.close();
+});
+
+test("legacy account bindings cannot start another turn or replace the historical connection", async () => {
+  const { repository, owner, runner } = await setup();
+  for (const connectionRevisionId of ["siwc", "siwc:account"]) {
+    const record = { ...input(), sessionId: connectionRevisionId, binding: { ...binding, connectionRevisionId } };
+    const { turn } = await repository.startTurn(record);
+    await repository.saveDraft(turn.sessionId, "saved draft");
+    const before = await repository.listTurns(turn.sessionId);
+    await assert.rejects(prepareContext(repository, record), { code: "legacy_connection_read_only" });
+    await assert.rejects(prepareContext(repository, { ...record, binding }), { code: "session_binding_mismatch" });
+    await assert.rejects(runner.run({ ...record, requestId: crypto.randomUUID() }, async () => assert.fail("unexpected execution")),
+      { code: "legacy_connection_read_only" });
+    assert.deepEqual(await repository.listTurns(turn.sessionId), before);
+    assert.equal(await repository.getDraft(turn.sessionId), "saved draft");
+  }
   await owner.release(); repository.close();
 });

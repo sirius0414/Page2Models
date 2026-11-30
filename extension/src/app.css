@@ -123,11 +123,6 @@ h2 { font-size: 14px; margin-bottom: 12px; font-weight: 600; }
 .settings-card { border: 1px solid var(--border); background: var(--card); border-radius: 15px; padding: 17px; margin-bottom: 14px; }
 .section-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 15px; }
 .section-heading h2 { margin-bottom: 0; }
-.connection-badge { font-size: 11px; color: var(--muted); padding: 3px 8px; background: var(--soft); border-radius: 16px; }
-.connection-badge.connected { color: var(--accent); background: var(--accent-soft); }
-.provider-name { display: flex; align-items: center; gap: 10px; margin-bottom: 15px; }
-.provider-name strong { font-weight: 500; font-size: 14px; }
-.provider-name p { margin: 2px 0 0; }
 .provider-icon { font-size: 24px; background: var(--soft); width: 36px; height: 36px; border-radius: 10px; text-align: center; }
 /* Shared form controls and utility rows used by settings and library views. */
 .primary { background: var(--accent); border-color: var(--accent); color: white; }
@@ -153,10 +148,6 @@ select { width: 100%; min-width: 0; border: 1px solid var(--border); border-radi
 .advanced-settings { color: var(--muted); }
 .advanced-settings summary { cursor: pointer; font-size: 13px; }
 .advanced-content { color: var(--text); padding-top: 20px; }
-.token-times { margin: 14px 0; font-size: 12px; font-variant-numeric: tabular-nums; }
-.token-times > div { display: flex; justify-content: space-between; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--border); }
-.token-times dt { color: var(--muted); }
-.token-times dd { margin: 0; }
 .advanced-content .row { margin-top: 12px; }
 .diagnostics-title { margin-top: 24px; }
 .log { font: 11px/1.7 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow: auto; padding: 10px; border-radius: 8px; background: var(--soft); }
@@ -244,11 +235,6 @@ select { width: 100%; min-width: 0; border: 1px solid var(--border); border-radi
 .settings-category > span:last-child { color: var(--muted); font-size: 21px; }
 .settings-footnote { color: var(--muted); font-size: 10px; border-top: 1px solid var(--border); margin: 24px 0 0; padding-top: 16px; }
 /* Detail-page sections, shortcuts, and library cards adapt the shared settings primitives. */
-.subscription-account .section-heading { margin-bottom: 12px; }
-.subscription-account .connection-badge { max-width: 100%; overflow-wrap: anywhere; }
-.subscription-account .provider-name { display: none; }
-.subscription-model { border-top: 1px solid var(--border); margin-top: 20px; padding-top: 20px; }
-.subscription-model select { font-size: 13px; }
 .permissions-list-title { margin-top: 24px; }
 .help-card p { font-size: 12px; color: var(--muted); line-height: 1.75; }
 .help-card p strong { color: var(--text); }

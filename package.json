@@ -6,7 +6,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "check": "tsc --noEmit",
-    "test": "node --import tsx --test extension/tests/*.test.ts && node --test poc/siwc-extension/tests/core.test.mjs",
+    "test": "node --import tsx --test extension/tests/*.test.ts",
     "validate": "npm run check && npm test && npm run build:dev && npm run build:store",
     "build:dev": "node scripts/build.mjs dev",
     "build:store": "node scripts/build.mjs store"

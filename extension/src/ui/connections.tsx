@@ -1,11 +1,12 @@
 /** Connection settings separate durable configuration from privately stored credentials. */
 import React, { useEffect, useRef, useState } from "react";
+import { storeEdition } from "../edition";
 import { ConnectionStore, ExtensionCredentialStore, createConnectionRevision, connectionEndpoint, credentials,
-  isHttpIpv6Loopback, isReadOnlyConnection, normalizeBaseUrl, type ConnectionRevision } from "../providers/connections";
+  isHttpIpv6Loopback, isLegacyAccountConnection, isReadOnlyConnection, normalizeBaseUrl, type ConnectionRevision } from "../providers/connections";
 
 export const connectionStore = new ConnectionStore();
 // Internal navigation preserves forms while the execution page stays mounted.
-type ConnectionScreen = { type: "list" } | { type: "add" } | { type: "form" } | { type: "detail"; id: string };
+type ConnectionScreen = { type: "list" } | { type: "form" } | { type: "detail"; id: string };
 type FormErrors = Partial<Record<"label" | "baseUrl" | "modelId" | "key", string>>;
 const protocolLabel = (protocol: ConnectionRevision["protocol"]) => protocol === "responses" ? "Responses API" : "Chat Completions API";
 const ipv6Hint = "本机 HTTP 服务请使用 http://127.0.0.1 或 http://localhost（浏览器扩展 CSP 不支持 IPv6 字面量）。";
@@ -28,21 +29,18 @@ function requestOrigins(origins: string[]): Promise<boolean> {
   return chrome.permissions.request({ origins });
 }
 /** Decorative provider marker; adjacent text supplies the accessible label. */
-function ProviderIcon({ subscription = false }: { subscription?: boolean }) {
-  return <span className={`connection-type-icon ${subscription ? "subscription" : ""}`} aria-hidden="true">{subscription ? "◎" : <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="m8 7-5 5 5 5m8-10 5 5-5 5m-3-13-2 18" /></svg>}</span>;
+function ProviderIcon() {
+  return <span className="connection-type-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="m8 7-5 5 5 5m8-10 5 5-5 5m-3-13-2 18" /></svg></span>;
 }
 
 /** Manage new-session defaults, immutable API configurations, and restoration of existing keys. */
-export function ConnectionsSettings({ connections, selected, busy, onSelect, onSaved, onNotice, subscription, currentConnectionId, focusConnection }: {
+export function ConnectionsSettings({ connections, selected, busy, onSelect, onSaved, onNotice, currentConnectionId, focusConnection }: {
   connections: ConnectionRevision[]; selected: string; busy: boolean;
   onSelect: (id: string) => void; onSaved: (connection?: ConnectionRevision) => Promise<void>; onNotice: (text: string) => void;
-  subscription?: { status: string; ready: boolean; modelLabel?: string; content: React.ReactNode };
   currentConnectionId?: string; focusConnection?: { id: string; request: number };
 }) {
-  const offerSubscription = typeof __STORE_EDITION__ === "undefined" || !__STORE_EDITION__;
-  const retentionHint = offerSubscription && subscription ? "密钥默认保留到浏览器关闭，可在连接设置中选择「记住这台设备」。" : "密钥仅保留到本次浏览器会话结束。";
+  const retentionHint = !storeEdition ? "密钥默认保留到浏览器关闭，可在连接设置中选择「记住这台设备」。" : "密钥仅保留到本次浏览器会话结束。";
   const [screen, setScreen] = useState<ConnectionScreen>({ type: "list" });
-  const [filter, setFilter] = useState<"all" | "subscription" | "api">("all");
   const [query, setQuery] = useState("");
   const [formSource, setFormSource] = useState<ConnectionRevision>();
   const [label, setLabel] = useState("");
@@ -63,20 +61,18 @@ export function ConnectionsSettings({ connections, selected, busy, onSelect, onS
   const available = connections.filter(item => !item.deleted || item.id === currentConnectionId || item.id === selected);
   const current = screen.type === "detail" ? connections.find(item => item.id === screen.id) : undefined;
   const readOnly = current && isReadOnlyConnection(current);
-  const missingId = [currentConnectionId, selected].find(id => id && id !== "siwc" && !connections.some(item => item.id === id));
+  const missingId = [currentConnectionId, selected].find(id => id && !isLegacyAccountConnection(id) && !connections.some(item => item.id === id));
   const search = query.trim().toLocaleLowerCase();
   const filtered = available.filter(item => [item.label, item.modelId, item.baseUrl, protocolLabel(item.protocol)].join(" ").toLocaleLowerCase().includes(search));
-  const showSubscription = offerSubscription && !!subscription && filter !== "api" && (!search || `ChatGPT 订阅 套餐 ${subscription.modelLabel ?? ""}`.toLocaleLowerCase().includes(search));
-  const showApi = !subscription || filter !== "subscription";
 
   // The request counter lets repeated recovery links reopen the same connection detail.
   useEffect(() => {
     if (focusConnection) {
       const id = focusConnection.id;
-      setScreen(id && (id !== "siwc" || subscription) ? { type: "detail", id } : { type: "list" });
+      setScreen(id && !isLegacyAccountConnection(id) ? { type: "detail", id } : { type: "list" });
       setError(""); setRestoreKey("");
     }
-  }, [focusConnection?.id, focusConnection?.request, !!subscription]);
+  }, [focusConnection?.id, focusConnection?.request]);
   // Move focus into a detail/form or back to the list action after internal navigation.
   useEffect(() => {
     if (screen.type !== "list") titleRef.current?.focus();
@@ -166,38 +162,19 @@ export function ConnectionsSettings({ connections, selected, busy, onSelect, onS
     }
   }}>
     {screen.type === "list" ? <>
-      <div className="connections-toolbar"><p className="connections-count">{available.length + Number(!!subscription)} 个连接</p><button ref={addButtonRef} className="compact-button primary" disabled={disabled} onClick={() => subscription ? navigate({ type: "add" }) : openForm()}><span aria-hidden="true">＋ </span>添加连接</button></div>
-      {offerSubscription && subscription && <div className="connection-filters" role="group" aria-label="按连接类型筛选">
-        {([['all', '全部', available.length + 1], ['subscription', '订阅', 1], ['api', 'API', available.length]] as const).map(([value, text, count]) => <button key={value} aria-pressed={filter === value} onClick={() => setFilter(value)}>{text}<span>{count}</span></button>)}
-      </div>}
+      <div className="connections-toolbar"><p className="connections-count">{available.length} 个连接</p><button ref={addButtonRef} className="compact-button primary" disabled={disabled} onClick={() => openForm()}><span aria-hidden="true">＋ </span>添加连接</button></div>
       {available.length > 3 && <div className="connection-search"><label className="sr-only" htmlFor="connection-search">搜索连接、模型或地址</label><input id="connection-search" type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="搜索连接、模型或地址" /></div>}
       <div className="connection-list">
-        {offerSubscription && showSubscription && <button className="connection-list-item" onClick={() => navigate({ type: "detail", id: "siwc" })} aria-label="查看 ChatGPT 订阅连接详情">
-          <ProviderIcon subscription /><span className="connection-list-copy"><span className="connection-list-title">ChatGPT<span className="connection-kind">订阅</span></span><span className="connection-list-model">{subscription.modelLabel || "连接后选择模型"}</span><span className="connection-list-footer"><span className={`connection-state ${subscription.ready ? "ready" : ""}`}><i aria-hidden="true" />{subscription.status}</span>{flags("siwc")}</span></span><span className="connection-chevron" aria-hidden="true">›</span>
-        </button>}
-        {showApi && filtered.map(item => <button key={item.id} className="connection-list-item" onClick={() => navigate({ type: "detail", id: item.id })} aria-label={`查看 ${item.label} 连接详情`}>
+        {filtered.map(item => <button key={item.id} className="connection-list-item" onClick={() => navigate({ type: "detail", id: item.id })} aria-label={`查看 ${item.label} 连接详情`}>
           <ProviderIcon /><span className="connection-list-copy"><span className="connection-list-title">{item.label}<span className="connection-kind">API</span></span><span className="connection-list-model">{item.modelId}</span><span className="connection-list-endpoint">{new URL(item.baseUrl).host} · {item.protocol === "responses" ? "Responses" : "Chat Completions"}</span><span className="connection-list-footer"><span className="connection-state"><i aria-hidden="true" />{connectionStatus(item)}</span>{flags(item.id)}</span></span><span className="connection-chevron" aria-hidden="true">›</span>
         </button>)}
-        {!showSubscription && (!showApi || !filtered.length) && <div className="connection-empty"><p>{query ? "没有匹配的连接" : "还没有 API 连接"}</p><span>{query ? "试试其他名称、模型或地址。" : "添加服务地址和密钥，即可用于新对话。"}</span>{!query && <button className="text-button" disabled={disabled} onClick={() => openForm()}>添加 API 连接</button>}</div>}
+        {!filtered.length && <div className="connection-empty"><p>{query ? "没有匹配的连接" : "还没有 API 连接"}</p><span>{query ? "试试其他名称、模型或地址。" : "添加服务地址和密钥，即可用于新对话。"}</span>{!query && <button className="text-button" disabled={disabled} onClick={() => openForm()}>添加 API 连接</button>}</div>}
       </div>
       {missingId && <div className="connection-local-error" role="status">{missingId === currentConnectionId ? "当前对话" : "默认连接"}的原连接配置缺失；添加其他连接不会替换旧对话的绑定。</div>}
       <p className="hint connection-footnote">默认连接用于新对话。已有对话继续使用原连接和模型。</p>
     </> : <>
       <button className="text-button connection-back" disabled={saving} onClick={() => navigate({ type: "list" })}>← 全部连接</button>
-      {offerSubscription && subscription && screen.type === "add" && <>
-        <h2 ref={titleRef} tabIndex={-1} className="connection-page-title">添加连接</h2><p className="connection-page-description">选择接入方式</p>
-        <div className="connection-add-options">
-          <button onClick={() => navigate({ type: "detail", id: "siwc" })}><ProviderIcon subscription /><span><strong>ChatGPT 订阅</strong><small>使用账号授权，管理现有订阅连接</small></span><span aria-hidden="true">›</span></button>
-          <button disabled={disabled} onClick={() => openForm()}><ProviderIcon /><span><strong>自定义 API</strong><small>使用服务地址、API Key 和模型</small></span><span aria-hidden="true">›</span></button>
-        </div>
-      </>}
-      {offerSubscription && subscription && screen.type === "detail" && screen.id === "siwc" && <>
-        <div className="connection-detail-heading"><ProviderIcon subscription /><div><h2 ref={titleRef} tabIndex={-1} className="connection-page-title">ChatGPT 订阅</h2><span className={`connection-state ${subscription.ready ? "ready" : ""}`}><i aria-hidden="true" />{subscription.status}</span></div></div>
-        <div className="connection-detail-flags">{flags("siwc")}</div>
-        <div className="connection-subscription-content">{subscription.content}</div>
-        <div className="connection-default-action">{defaultAction("siwc")}<p className="hint">只影响新建对话的默认选择。</p></div>
-      </>}
-      {screen.type === "detail" && screen.id !== "siwc" && (current ? <>
+      {screen.type === "detail" && (current ? <>
         <div className="connection-detail-heading"><ProviderIcon /><div><h2 ref={titleRef} tabIndex={-1} className="connection-page-title">{current.label}</h2><span className="connection-state"><i aria-hidden="true" />{connectionStatus(current, true)}</span></div></div>
         <div className="connection-detail-flags">{flags(current.id)}</div>
         <dl className="connection-facts"><div><dt>协议</dt><dd>{protocolLabel(current.protocol)}</dd></div><div><dt>模型</dt><dd>{current.modelId}</dd></div><div><dt>API 根地址</dt><dd>{current.baseUrl}</dd></div><div><dt>工具能力</dt><dd>{current.toolsEnabled ? "已声明支持工具调用" : "仅 Fast"}</dd></div></dl>

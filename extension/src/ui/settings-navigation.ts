@@ -13,7 +13,7 @@ export const settingsPages = {
 /** Route actionable failures without interpreting translated notice text. */
 export function settingsForError(code: string): Exclude<SettingsPage, "home"> | null {
   if (["api_key_required", "api_key_missing", "api_permission_required", "connection_unavailable", "legacy_connection_read_only", "think_tools_unavailable", "hosted_web_search_unavailable",
-    "credential_storage_failed", "credential_restore_invalid", "credential_rotation_interrupted",
-    "sign_in_required", "auth_required", "invalid_grant", "session_binding_mismatch", "model_unavailable"].includes(code)) return "connections";
+    "credential_storage_failed",
+    "auth_required", "session_binding_mismatch", "model_unavailable"].includes(code)) return "connections";
   return null;
 }

@@ -16,7 +16,13 @@ const deviceContext = (epoch: string) => `page2models/credentials/v1/${epoch}`;
 interface Header { version: 2; epoch: string; rememberDevice: boolean; values?: Values; sealed?: EncryptedValue }
 const object = (value: unknown): value is Values => !!value && typeof value === "object" && !Array.isArray(value);
 
-/** Only the execution owner opens/writes this vault. A local header selects one authoritative store. */
+/** An install-time upgrade can overlap a panel changing its storage destination. */
+function withVaultLock(work: () => Promise<void>): Promise<void> {
+  const locks = globalThis.navigator?.locks;
+  return locks ? locks.request("page2models-credential-upgrade", work) : work();
+}
+
+/** The local header selects the authoritative record for panel writes and install-time upgrades. */
 export class CredentialVault {
   #header?: Header;
   #values: Values = {};
@@ -36,22 +42,19 @@ export class CredentialVault {
   dispose(): void { this.#header = undefined; this.#values = {}; }
 
   async open(upgradeOnly = false): Promise<void> {
-    // Install-time migration and the first sidebar must select the same authoritative record.
-    const locks = globalThis.navigator?.locks;
-    if (locks) await locks.request("page2models-credential-upgrade", () => this.#open(upgradeOnly));
-    else await this.#open(upgradeOnly);
+    await this.#writes;
+    await withVaultLock(() => this.#open(upgradeOnly));
   }
 
   async #open(upgradeOnly: boolean): Promise<void> {
-    await this.#writes;
     try {
       const { local, session } = this.areas();
       await Promise.all([local.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" }), session.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" })]);
       const raw = (await local.get(CREDENTIAL_STORAGE_KEY))[CREDENTIAL_STORAGE_KEY];
-      if (upgradeOnly && (raw === undefined || object(raw) && raw.version === 2 && !(this.sessionOnly && raw.rememberDevice))) return;
       if (raw === undefined) {
-        const header: Header = { version: 2, epoch: crypto.randomUUID(), rememberDevice: false };
         await session.remove(CREDENTIAL_STORAGE_KEY);
+        if (upgradeOnly) return;
+        const header: Header = { version: 2, epoch: crypto.randomUUID(), rememberDevice: false };
         await local.set({ [CREDENTIAL_STORAGE_KEY]: header });
         this.#header = header; this.#values = {}; return;
       }
@@ -71,10 +74,10 @@ export class CredentialVault {
         }
         if (!object(values)) throw new Error();
       }
-      // Delete the precise credential ID written by earlier search settings.
-      const obsolete = Object.hasOwn(values, "api:brave-search") || (this.sessionOnly && Object.hasOwn(values, "subscription"));
+      // Remove retired credentials before publishing or migrating the active keys.
+      const obsolete = Object.hasOwn(values, "api:brave-search") || Object.hasOwn(values, "subscription");
       delete values["api:brave-search"];
-      if (this.sessionOnly) delete values.subscription;
+      delete values.subscription;
       if (header.rememberDevice && this.sessionOnly) {
         const next: Header = { ...header, rememberDevice: false, epoch: crypto.randomUUID() };
         await session.set({ [CREDENTIAL_STORAGE_KEY]: { ...next, values } });
@@ -109,7 +112,7 @@ export class CredentialVault {
   #queue(work: () => Promise<void>): Promise<void> {
     const write = this.#writes.catch(() => {}).then(async () => {
       if (!this.#header) throw new ProtocolError("credential_storage_failed");
-      try { await work(); } catch { throw new ProtocolError("credential_storage_failed"); }
+      try { await withVaultLock(work); } catch { throw new ProtocolError("credential_storage_failed"); }
     });
     this.#writes = write;
     return write;

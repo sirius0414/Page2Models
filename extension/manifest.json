@@ -2,11 +2,10 @@
   "manifest_version": 3,
   "name": "Page2Models · Development",
   "version": "0.3.1",
-  "description": "Browser-only document reading, citations and subscription chat.",
-  "homepage_url": "https://github.com/sirius0414/Page2Models-Extension",
+  "description": "在侧栏用自选 Responses API 阅读当前网页、解释选区并查看回答依据。",
+  "homepage_url": "https://github.com/sirius0414/Page2Models",
   "minimum_chrome_version": "120",
   "permissions": [
-    "webRequest",
     "storage",
     "sidePanel",
     "activeTab",
@@ -14,11 +13,6 @@
     "contextMenus",
     "webNavigation",
     "tabs"
-  ],
-  "host_permissions": [
-    "http://127.0.0.1/*",
-    "https://auth.openai.com/*",
-    "https://api.openai.com/*"
   ],
   "background": {
     "service_worker": "worker.js",

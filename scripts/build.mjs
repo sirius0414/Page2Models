@@ -1,4 +1,4 @@
-// Build a self-contained MV3 extension. Store-only code boundaries are checked before packaging.
+// Build a self-contained MV3 extension. Both editions check for retired transports before publishing artifacts.
 import { build } from "esbuild";
 import { zipSync } from "fflate";
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
@@ -17,25 +17,13 @@ const files = new Map();
 async function asset(name, source = name) { files.set(name, await readFile(join(root, source))); }
 
 const manifest = JSON.parse(await readFile(join(root, "extension/manifest.json"), "utf8"));
-if (store) {
-  manifest.name = "Page2Models";
-  manifest.description = "在侧栏用自选 Responses API 阅读当前网页、解释选区并查看回答依据。";
-  manifest.permissions = manifest.permissions.filter(permission => permission !== "webRequest");
-  delete manifest.host_permissions;
-}
+if (store) manifest.name = "Page2Models";
 
 const bundled = await build({
   absWorkingDir: root, entryPoints: { app: "extension/src/app.tsx", worker: "extension/src/worker.ts" },
   outdir, write: false, metafile: true, bundle: true, format: "esm", target: "chrome120",
   minifySyntax: store, minifyIdentifiers: false, minifyWhitespace: false, legalComments: "eof",
   define: { "process.env.NODE_ENV": '"production"', __STORE_EDITION__: String(store) },
-  plugins: store ? [{
-    name: "api-key-edition",
-    setup(plugin) {
-      plugin.onResolve({ filter: /^\.\/auth\/subscription$/ }, () => ({ path: "disabled", namespace: "subscription" }));
-      plugin.onLoad({ filter: /.*/, namespace: "subscription" }, () => ({ contents: "export function createSubscription() { return undefined; }" }));
-    },
-  }] : [],
 });
 for (const output of bundled.outputFiles) files.set(relative(outdir, output.path), output.contents);
 files.set("manifest.json", Buffer.from(JSON.stringify(manifest, null, 2) + "\n"));
@@ -60,16 +48,15 @@ for (const dir of [...packages].sort()) {
 }
 files.set("THIRD-PARTY-NOTICES.txt", Buffer.from(notices.join("\n\n")));
 
-let policy = await readFile(join(root, "PRIVACY.md"), "utf8");
-if (!store) policy += "\n\n" + await readFile(join(root, "extension/PRIVACY-DEV.md"), "utf8");
+const policy = await readFile(join(root, "PRIVACY.md"), "utf8");
 const html = renderToStaticMarkup(createElement(Markdown, null, policy));
 files.set("privacy.html", Buffer.from('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Page2Models 隐私政策</title><style>body{max-width:46rem;margin:3rem auto;padding:0 1.25rem;font:16px/1.75 system-ui,sans-serif;color:#202735}h1,h2{line-height:1.3}a{color:#225abb}</style><main>' + html + '</main></html>'));
 
 for (const name of ["app.js", "worker.js"]) {
   const code = Buffer.from(files.get(name)).toString();
   if (/api\.search\.brave\.com|X-Subscription-Token|\/chat\/completions/.test(code)) throw new Error("Retired transport in " + name);
-  if (store && /dynamic_agent_client|auth\.openai\.com|\/api\/accounts\/oauth\/token|webRequest\.onBeforeRequest|chatgpt\.tokens\.use\.direct/.test(code)) {
-    throw new Error("Subscription-only transport in store " + name);
+  if (/dynamic_agent_client|auth\.openai\.com|\/api\/accounts\/oauth\/token|webRequest\.onBeforeRequest|chatgpt\.tokens\.use\.direct/.test(code)) {
+    throw new Error("Retired authorization transport in " + name);
   }
 }
 const staging = await mkdtemp(join(dirname(outdir), ".build-"));

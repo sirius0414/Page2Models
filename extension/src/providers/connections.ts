@@ -6,7 +6,7 @@ import { credentialVault, type CredentialVault } from "../auth/credential-vault"
 
 /** On-disk protocol values. Existing Chat Completions revisions remain available for reading history. */
 export type ApiProtocol = "responses" | "chat-completions";
-/** SIWC uses the subscription transport; the other protocols use a configured API endpoint. */
+/** Stored transcripts retain the protocol used to create them. */
 export type ProviderProtocol = "siwc" | ApiProtocol;
 /** Immutable connection settings captured by sessions; deletion is represented by a tombstone. */
 export interface ConnectionRevision {
@@ -26,6 +26,11 @@ const string = (value: unknown, max = 200): value is string => typeof value === 
 
 export function isHttpIpv6Loopback(url: URL): boolean {
   return url.protocol === "http:" && url.hostname === "[::1]";
+}
+
+/** Older account-bound sessions have no corresponding API connection revision. */
+export function isLegacyAccountConnection(id: string): boolean {
+  return id === "siwc" || id.startsWith("siwc:");
 }
 
 export function isReadOnlyConnection(connection: ConnectionRevision): boolean {

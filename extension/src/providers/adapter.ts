@@ -1,6 +1,6 @@
 /** Streams Responses requests and validates live and historical provider transcripts. */
 
-import { abortCheck, object, ProtocolError, providerErrorCode, RESOURCE, type Fetcher, type InputMessage } from "../auth/protocol";
+import { abortCheck, object, ProtocolError, type Fetcher, type InputMessage } from "../auth/protocol";
 import { safeSourceUrl } from "../materials/types";
 import { connectionEndpoint, type ProviderProtocol } from "./connections";
 import { isReasoningEffort, type ReasoningEffort } from "./reasoning";
@@ -39,7 +39,6 @@ export interface ProviderAdapter {
   request(request: ProviderRequest): Promise<{ calls: ToolCall[]; transcript: ProviderTranscript }>;
   appendToolResults(transcript: ProviderTranscript, results: { callId: string; output: string }[]): ProviderTranscript;
 }
-const NAMESPACE = "page2models";
 const MAX_TRANSCRIPT = 2_000_000;
 const isString = (value: unknown, max = MAX_TRANSCRIPT, empty = true): value is string => typeof value === "string" && value.length <= max && (empty || !!value.length);
 /** Enforce field size/type bounds before copying data into a transcript. */
@@ -73,7 +72,7 @@ function snapshotCitation(raw: unknown): UrlCitation | undefined {
   } catch { return; }
 }
 
-/** Copy only the documented action fields for replay on the stateless SIWC route. */
+/** Copy only the documented action fields for stored history and stateless continuation. */
 function snapshotSearchAction(raw: unknown): SearchAction {
   const action = object(raw);
   if (action.type === "search") return { type: "search",
@@ -92,9 +91,9 @@ function snapshotSearchAction(raw: unknown): SearchAction {
 }
 
 /** Rebuild supported output records field by field, discarding incidental provider metadata. */
-function snapshotItem(raw: unknown, subscription: boolean, keepCitations = subscription): TranscriptItem {
+function snapshotItem(raw: unknown, keepCitations: boolean, legacySiwc = false): TranscriptItem {
   const value = object(raw);
-  const id = value.id === undefined || subscription && value.id === null ? {} : { id: requiredString(value.id, 200) };
+  const id = value.id === undefined || legacySiwc && value.id === null ? {} : { id: requiredString(value.id, 200) };
   if (value.type === "web_search_call") {
     const status = value.status;
     if (status != null && status !== "completed" && status !== "failed" && status !== "incomplete" && status !== "in_progress" && status !== "searching") throw new ProtocolError("invalid_provider_transcript");
@@ -103,15 +102,15 @@ function snapshotItem(raw: unknown, subscription: boolean, keepCitations = subsc
       ...(value.action != null ? { action: snapshotSearchAction(value.action) } : {}) };
   }
   if (value.type === "function_call") {
-    if (value.status !== undefined && !(subscription && value.status === null) && value.status !== "completed") throw new ProtocolError("invalid_tool_call");
+    if (value.status !== undefined && !(legacySiwc && value.status === null) && value.status !== "completed") throw new ProtocolError("invalid_tool_call");
     const call = callSnapshot({ id: value.call_id, name: value.name, arguments: value.arguments });
     return { type: "function_call", call_id: call.id, name: call.name, arguments: call.arguments, ...id,
-      ...(value.namespace !== undefined && !(subscription && value.namespace === null) ? { namespace: requiredString(value.namespace, 200) } : {}) };
+      ...(value.namespace !== undefined && !(legacySiwc && value.namespace === null) ? { namespace: requiredString(value.namespace, 200) } : {}) };
   }
   if (value.type === "function_call_output") return { type: "function_call_output", call_id: requiredString(value.call_id, 200), output: requiredString(value.output, MAX_TRANSCRIPT, true) };
   if (value.type === "reasoning") {
     if (!Array.isArray(value.summary) || value.summary.length > 100) throw new ProtocolError("invalid_provider_transcript");
-    return { type: "reasoning", ...(subscription ? id : { id: requiredString(value.id, 200) }), summary: value.summary.map(part => {
+    return { type: "reasoning", ...(legacySiwc ? id : { id: requiredString(value.id, 200) }), summary: value.summary.map(part => {
       const item = object(part);
       if (item.type !== "summary_text") throw new ProtocolError("invalid_provider_transcript");
       return { type: "summary_text", text: requiredString(item.text, MAX_TRANSCRIPT, true) };
@@ -148,7 +147,7 @@ function snapshotItem(raw: unknown, subscription: boolean, keepCitations = subsc
 export function snapshotProviderTranscript(raw: ProviderTranscript): ProviderTranscript {
   if (!raw || !["siwc", "responses", "chat-completions"].includes(raw.protocol) || !Array.isArray(raw.items) || raw.items.length > 300 ||
       !Array.isArray(raw.pendingCalls) || raw.pendingCalls.length > 12) throw new ProtocolError("invalid_provider_transcript");
-  const transcript = { protocol: raw.protocol, items: raw.items.map(item => snapshotItem(item, raw.protocol === "siwc", raw.protocol !== "chat-completions")), pendingCalls: raw.pendingCalls.map(callSnapshot) };
+  const transcript = { protocol: raw.protocol, items: raw.items.map(item => snapshotItem(item, raw.protocol !== "chat-completions", raw.protocol === "siwc")), pendingCalls: raw.pendingCalls.map(callSnapshot) };
   if (transcript.items.some(item => (raw.protocol === "chat-completions") !== (item.type === "chat_message")) ||
       new Set(transcript.pendingCalls.map(call => call.id)).size !== transcript.pendingCalls.length || JSON.stringify(transcript).length > MAX_TRANSCRIPT) throw new ProtocolError("invalid_provider_transcript");
   // Reconstruct unresolved calls from history instead of trusting separately stored pending metadata.
@@ -173,7 +172,7 @@ export function snapshotProviderTranscript(raw: ProviderTranscript): ProviderTra
   return transcript;
 }
 
-/** Bounded SSE parsing shared by the two wire protocols, including split UTF-8. */
+/** Read bounded Responses events, including fragmented UTF-8. */
 async function consumeSse(stream: ReadableStream<Uint8Array> | null, signal: AbortSignal, onEvent: (data: string) => Promise<boolean>): Promise<void> {
   if (!stream) throw new ProtocolError("missing_response_stream");
   abortCheck(signal);
@@ -219,29 +218,26 @@ type RequestedCapabilities = Pick<ProviderRequest, "hostedWebSearch" | "reasonin
 /** Report a capability rejection only when the upstream error identifies the requested feature. */
 function responseErrorCode(raw: unknown, requested: RequestedCapabilities): string | undefined {
   const body = object(raw), detail = object(body.error ?? body);
-  const known = providerErrorCode(body) ?? providerErrorCode({ error: detail });
-  if (known && known !== "subscription_sharing_unsupported_capability") return known;
   const message = isString(detail.message, 16_384) ? detail.message : "";
   const code = isString(detail.code, 200) ? detail.code : "";
   if (requested.reasoningEffort) {
     const effortNamed = /^(?:reasoning|reasoning[._]effort)$/.test(String(detail.param)) ||
       /\breasoning[. _-]effort\b/i.test(message) || /['"`]reasoning['"`]/i.test(message);
     const rejected = /unsupported|not supported|does(?:n't| not) support|unknown (?:parameter|argument)|unrecognized|supported values|invalid (?:parameter|value)/i;
-    if (effortNamed && (known || rejected.test(`${code.replaceAll("_", " ")} ${message}`))) return "reasoning_effort_unsupported";
+    if (effortNamed && rejected.test(`${code.replaceAll("_", " ")} ${message}`)) return "reasoning_effort_unsupported";
   }
-  if (!requested.hostedWebSearch) return known;
+  if (!requested.hostedWebSearch) return;
   const searchNamed = /\bweb[ _-]search\b/i.test(message) || /web_search/i.test(code);
-  // On this route web_search is always tools[0]; the namespace has its own index.
+  // On this route web_search is always tools[0]; local tools follow it.
   const searchParameter = /^(?:tools(?:\[0\]|\.0)(?:\.type)?|web_search)$/.test(String(detail.param));
   const reason = `${code} ${message}`.replace(/[_-]/g, " ");
   const policyRejection = /unsupported|not (?:currently )?(?:supported|allowed|enabled|permitted)|does(?:n't| not) (?:support|allow|have access to)|disabled|disallowed|restricted/i.test(reason);
   const unavailableForAccount = /(?:unavailable|not (?:currently )?available) (?:to|on|in|for|with) [^.]*\b(?:model|workspace|account|plan|organization)\b/i.test(reason);
   const unsupportedToolValue = searchParameter && /supported values are|unknown tool type/i.test(message);
   if (unsupportedToolValue || (searchNamed || searchParameter) &&
-      (known === "subscription_sharing_unsupported_capability" || policyRejection || unavailableForAccount)) {
+      (policyRejection || unavailableForAccount)) {
     return "hosted_web_search_unavailable";
   }
-  return known;
 }
 
 /** HTTP errors can split JSON across chunks. Keep only a bounded, redacted classification. */
@@ -308,30 +304,14 @@ function deduplicateCompletedCalls(items: TranscriptItem[]): TranscriptItem[] {
 }
 
 /** Reconcile Responses deltas with authoritative completed items before exposing executable calls. */
-async function consumeResponses(response: Response, request: ProviderRequest, subscription: boolean): Promise<{ calls: ToolCall[]; items: TranscriptItem[] }> {
+async function consumeResponses(response: Response, request: ProviderRequest): Promise<{ calls: ToolCall[]; items: TranscriptItem[] }> {
   const output = new Map<number, Record<string, unknown>>();
-  const announcedItems = new Set<number>();
   const doneItems = new Set<number>();
   const streamedCitations: { itemId: string; contentIndex: number; annotationIndex: number; citation: UrlCitation }[] = [];
   let finalOutput: unknown[] | undefined, text = "", finishedMessages = "", finishedParts = "";
-  // Subscription streams can identify items by ID without an output_index. Keep their
-  // first-seen order and pair later snapshots by item ID or the stable function call_id.
-  const itemIndex = (index: unknown, item: Record<string, unknown>, done = false): number => {
-    if (index != null || !subscription) {
-      if (!Number.isSafeInteger(index) || Number(index) < 0 || Number(index) > 100) throw new ProtocolError("invalid_tool_call");
-      return Number(index);
-    }
-    let anonymous: number | undefined;
-    for (const [position, prior] of output) {
-      if (item.id && item.id === prior.id || item.type === "function_call" && item.call_id && item.call_id === prior.call_id) return position;
-      if (done && !item.id && !item.call_id && prior.type === item.type && !prior.id && !prior.call_id && !doneItems.has(position)) {
-        if (anonymous !== undefined) throw new ProtocolError("invalid_provider_transcript");
-        anonymous = position;
-      }
-    }
-    const position = anonymous ?? (Math.max(-1, ...output.keys()) + 1);
-    if (position > 100) throw new ProtocolError("response_output_budget_exceeded");
-    return position;
+  const itemIndex = (index: unknown): number => {
+    if (!Number.isSafeInteger(index) || Number(index) < 0 || Number(index) > 100) throw new ProtocolError("invalid_tool_call");
+    return Number(index);
   };
   const emit = async (delta: string) => {
     if (text.length + delta.length > 1_000_000) throw new ProtocolError("response_output_budget_exceeded");
@@ -355,7 +335,7 @@ async function consumeResponses(response: Response, request: ProviderRequest, su
       // Keep indexed parts for streams which omit the final message snapshot. Annotations
       // can then be matched to the same item and part even after a hosted tool action.
       if (request.hostedWebSearch && value.item_id !== undefined && value.content_index != null) {
-        const id = requiredString(value.item_id, 200), index = itemIndex(value.output_index, { id }), partIndex = Number(value.content_index);
+        const id = requiredString(value.item_id, 200), index = itemIndex(value.output_index), partIndex = Number(value.content_index);
         if (!Number.isSafeInteger(value.content_index) || partIndex < 0 || partIndex >= 100) throw new ProtocolError("invalid_provider_transcript");
         const message = output.get(index) ?? { type: "message", role: "assistant", id, content: [] };
         if (message.type !== "message" || message.id !== id || !Array.isArray(message.content)) throw new ProtocolError("invalid_provider_transcript");
@@ -383,12 +363,10 @@ async function consumeResponses(response: Response, request: ProviderRequest, su
       }
     }
     if (type === "response.output_item.added" || type === "response.output_item.done") {
-      const index = itemIndex(value.output_index, item, type === "response.output_item.done"), previous = output.get(index);
+      const index = itemIndex(value.output_index), previous = output.get(index);
       // Completed item carries the authoritative complete arguments; never append it as another call.
-      if (previous && (previous.id && item.id !== previous.id && !(subscription && !item.id) ||
-          subscription && (previous.type !== item.type || previous.call_id && previous.call_id !== item.call_id))) throw new ProtocolError("invalid_tool_call");
-      output.set(index, { ...item, ...(subscription && previous?.id && !item.id ? { id: previous.id } : {}) });
-      if (type === "response.output_item.added") announcedItems.add(index);
+      if (previous?.id && item.id !== previous.id) throw new ProtocolError("invalid_tool_call");
+      output.set(index, item);
       if (type === "response.output_item.done") {
         doneItems.add(index);
         if (request.hostedWebSearch && item.type === "message") {
@@ -403,15 +381,12 @@ async function consumeResponses(response: Response, request: ProviderRequest, su
     }
     if (type === "response.web_search_call.completed") {
       if (value.output_index == null && !value.item_id) return false;
-      const index = itemIndex(value.output_index, { id: value.item_id }), entry = output.get(index);
+      const index = itemIndex(value.output_index), entry = output.get(index);
       if (entry && (entry.type !== "web_search_call" || entry.id && value.item_id && entry.id !== value.item_id)) throw new ProtocolError("invalid_provider_transcript");
       output.set(index, { ...entry, type: "web_search_call", ...(value.item_id != null ? { id: requiredString(value.item_id, 200) } : {}), status: "completed" });
       doneItems.add(index);
     }
     if (type === "response.function_call_arguments.delta" || type === "response.function_call_arguments.done") {
-      // These events are provisional. The SIWC projection may omit their index or
-      // item ID entirely. Only output_item.done or the terminal output can authorize a call.
-      if (subscription) return false;
       const entry = output.get(Number(value.output_index));
       if (!entry || entry.type !== "function_call" || (value.item_id !== undefined && value.item_id !== entry.id)) throw new ProtocolError("invalid_tool_call");
       entry.arguments = type.endsWith(".done") ? requiredString(value.arguments, 32_000, true) : `${entry.arguments ?? ""}${requiredString(value.delta, 32_000, true)}`;
@@ -420,13 +395,8 @@ async function consumeResponses(response: Response, request: ProviderRequest, su
     if (type === "response.completed") {
       const result = object(value.response);
       if (result.status !== undefined && result.status !== "completed") throw new ProtocolError("response_incomplete");
-      if (result.output !== undefined && !(subscription && result.output === null) && !Array.isArray(result.output)) throw new ProtocolError("invalid_provider_transcript");
-      if (subscription && Array.isArray(result.output) && !result.output.length) {
-        for (const index of announcedItems) if (!doneItems.has(index)) {
-          throw new ProtocolError(output.get(index)?.type === "function_call" ? "invalid_tool_call" : "invalid_provider_transcript");
-        }
-      }
-      if (Array.isArray(result.output) && (!subscription || result.output.length)) finalOutput = result.output;
+      if (result.output !== undefined && !Array.isArray(result.output)) throw new ProtocolError("invalid_provider_transcript");
+      if (Array.isArray(result.output)) finalOutput = result.output;
       return true;
     }
     return false;
@@ -436,8 +406,7 @@ async function consumeResponses(response: Response, request: ProviderRequest, su
   for (const [index, item] of output) if (item.type === "function_call") {
     const final = rawItems.find(raw => object(raw).type === "function_call" && object(raw).call_id === item.call_id);
     const finalItem = object(final);
-    const idConflict = subscription ? !!(finalItem.id && item.id && finalItem.id !== item.id) : finalItem.id !== item.id;
-    if (!final || finalItem.name !== item.name || idConflict || (!finalOutput && !doneItems.has(index))) throw new ProtocolError("invalid_tool_call");
+    if (!final || finalItem.name !== item.name || finalItem.id !== item.id || (!finalOutput && !doneItems.has(index))) throw new ProtocolError("invalid_tool_call");
     if (doneItems.has(index) && object(final).arguments !== item.arguments) throw new ProtocolError("invalid_tool_call");
   }
   // Legacy compatible text endpoints may omit response.output while supplying deltas.
@@ -455,9 +424,9 @@ async function consumeResponses(response: Response, request: ProviderRequest, su
     annotations[event.annotationIndex] ??= event.citation;
     part.annotations = annotations;
   }
-  const items = rawItems.map(item => snapshotItem(item, subscription, !!request.hostedWebSearch));
+  const items = rawItems.map(item => snapshotItem(item, !!request.hostedWebSearch));
   const calls = items.filter(item => item.type === "function_call").map(item => {
-    if (item.namespace !== undefined && item.namespace !== NAMESPACE) throw new ProtocolError("unsupported_tool_call");
+    if (item.namespace !== undefined) throw new ProtocolError("unsupported_tool_call");
     return callSnapshot({ id: item.call_id, name: item.name, arguments: item.arguments });
   });
   checkCalls(calls, request.tools);
@@ -472,29 +441,27 @@ async function consumeResponses(response: Response, request: ProviderRequest, su
 export function createProviderAdapter(options: {
   protocol: ProviderProtocol; baseUrl?: string; getCredential: () => Promise<string> | string; fetch?: Fetcher;
 }): ProviderAdapter {
-  if (options.protocol === "chat-completions") throw new ProtocolError("legacy_connection_read_only");
-  const subscription = (typeof __STORE_EDITION__ === "undefined" || !__STORE_EDITION__) && options.protocol === "siwc";
-  if (!subscription && options.protocol !== "responses") throw new ProtocolError("invalid_connection");
-  const endpoint = (typeof __STORE_EDITION__ === "undefined" || !__STORE_EDITION__) && options.protocol === "siwc"
-    ? `${RESOURCE}/responses`
-    : connectionEndpoint({ protocol: "responses", baseUrl: options.baseUrl ?? "" });
+  const { protocol } = options;
+  if (protocol === "siwc" || protocol === "chat-completions") throw new ProtocolError("legacy_connection_read_only");
+  if (protocol !== "responses") throw new ProtocolError("invalid_connection");
+  const endpoint = connectionEndpoint({ protocol, baseUrl: options.baseUrl ?? "" });
   const fetcher = options.fetch ?? globalThis.fetch.bind(globalThis);
   return {
     async request(request) {
       abortCheck(request.signal);
       if (request.reasoningEffort !== undefined && !isReasoningEffort(request.reasoningEffort)) throw new ProtocolError("invalid_provider_request");
       if (request.tools?.some(tool => tool.name !== "read_material")) throw new ProtocolError("invalid_provider_request");
-      const prior = request.transcript ? snapshotProviderTranscript(request.transcript) : { protocol: options.protocol, items: [], pendingCalls: [] };
-      if (prior.protocol !== options.protocol || prior.pendingCalls.length) throw new ProtocolError("unpaired_tool_calls");
+      const prior = request.transcript ? snapshotProviderTranscript(request.transcript) : { protocol, items: [], pendingCalls: [] };
+      if (prior.protocol !== protocol || prior.pendingCalls.length) throw new ProtocolError("unpaired_tool_calls");
       if (!isString(request.model, 200, false) || !Array.isArray(request.messages) || request.messages.length > 1000) throw new ProtocolError("invalid_provider_request");
       const messages = request.messages.map(message => {
         if (!["user", "assistant", "system", "developer"].includes(message.role) || !isString(message.content, 100_000, true)) throw new ProtocolError("invalid_provider_request");
-        return { role: subscription && message.role === "system" ? "developer" : message.role, content: message.content };
+        return { role: message.role, content: message.content };
       });
       const functions = (request.tools ?? []).map(tool => ({ type: "function", name: tool.name, description: tool.description, parameters: tool.parameters, strict: true }));
       const responseTools = [
         ...(request.hostedWebSearch ? [{ type: "web_search" }] : []),
-        ...(subscription && functions.length ? [{ type: "namespace", name: NAMESPACE, description: "Read-only Page2Models tools.", tools: functions }] : functions),
+        ...functions,
       ];
       const body = { model: request.model, input: [...messages, ...prior.items], store: false, stream: true,
         ...(request.reasoningEffort ? { reasoning: { effort: request.reasoningEffort } } : {}),
@@ -518,15 +485,15 @@ export function createProviderAdapter(options: {
         void response.body?.cancel().catch(() => {}); throw new ProtocolError("responses_unexpected_content_type");
       }
       let result: { calls: ToolCall[]; items: TranscriptItem[] };
-      try { result = await consumeResponses(response, request, subscription); }
+      try { result = await consumeResponses(response, request); }
       catch (error) { abortCheck(request.signal); if (error instanceof ProtocolError) throw error; throw new ProtocolError("responses_stream_interrupted"); }
       abortCheck(request.signal);
-      return { calls: result.calls, transcript: snapshotProviderTranscript({ protocol: options.protocol, items: [...prior.items, ...result.items], pendingCalls: result.calls }) };
+      return { calls: result.calls, transcript: snapshotProviderTranscript({ protocol, items: [...prior.items, ...result.items], pendingCalls: result.calls }) };
     },
     /** Pair every pending call exactly once before a continuation can be sent. */
     appendToolResults(raw, results) {
       const transcript = snapshotProviderTranscript(raw);
-      if (transcript.protocol !== options.protocol || results.length !== transcript.pendingCalls.length || new Set(results.map(result => result.callId)).size !== results.length ||
+      if (transcript.protocol !== protocol || results.length !== transcript.pendingCalls.length || new Set(results.map(result => result.callId)).size !== results.length ||
           results.some(result => !transcript.pendingCalls.some(call => call.id === result.callId) || !isString(result.output))) throw new ProtocolError("unpaired_tool_calls");
       const items: TranscriptItem[] = results.map(result => ({ type: "function_call_output", call_id: result.callId, output: result.output }));
       const paired = snapshotProviderTranscript({ ...transcript, items: [...transcript.items, ...items], pendingCalls: [] });

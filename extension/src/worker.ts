@@ -10,6 +10,7 @@ chrome.runtime.onInstalled.addListener(({ reason }) => {
   if (reason === "update") {
     // The next panel open retries an upgrade interrupted by worker suspension.
     void upgradeExistingHistory().catch(() => {});
+    void chrome.storage.local.remove(["hostId", "registration", "defaultSubscriptionModel"]).catch(() => {});
     void readSettings(chrome.storage.local, providerSettingFields).catch(() => {});
     void credentialVault.open(true).catch(() => {}).finally(() => credentialVault.dispose());
   }

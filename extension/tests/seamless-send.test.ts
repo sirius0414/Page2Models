@@ -1,4 +1,4 @@
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import "fake-indexeddb/auto";
 import { build } from "esbuild";
@@ -152,8 +152,7 @@ async function until(check: () => boolean, description: string) {
   assert.ok(check(), description);
 }
 
-test("the mounted sidebar confirms first send, directly submits follow-ups on reopen, and escalates Think", async t => {
-  const h = await harness();
+async function sidebarFixture(t: TestContext, h: Awaited<ReturnType<typeof harness>>, storeEdition: boolean) {
   // Node versions without Web Locks still exercise the panel owner and its release on close.
   if (!globalThis.navigator?.locks) {
     const previous = Object.getOwnPropertyDescriptor(globalThis, "navigator");
@@ -169,6 +168,50 @@ test("the mounted sidebar confirms first send, directly submits follow-ups on re
     } } });
     t.after(() => { if (previous) Object.defineProperty(globalThis, "navigator", previous); else Reflect.deleteProperty(globalThis, "navigator"); });
   }
+  // Run the shipped React entry point with the real worker and IDB. Only the DOM, Chrome and model I/O are synthetic.
+  const bundle = await build({ entryPoints: ["extension/src/app.tsx"], bundle: true, write: false, format: "iife",
+    loader: { ".css": "empty" }, define: { __STORE_EDITION__: String(storeEdition), "process.env.NODE_ENV": '"production"' } });
+  const launch = new Function(bundle.outputFiles[0].text);
+  let dialogs = 0, opened = 0;
+  h.api.sidePanel.open = async () => { opened++; };
+  async function openPanel(readOnly = false) {
+    const { window, document } = parseHTML("<html><body><div id='root'></div></body></html>");
+    Object.assign(globalThis, { window, document, HTMLElement: window.HTMLElement, Node: window.Node });
+    document.oninput = null;
+    let focused: Element | undefined;
+    window.HTMLElement.prototype.focus = function() { focused = this; };
+    Object.getPrototypeOf(document.createElement("dialog")).showModal = function(this: Element) { dialogs++; this.setAttribute("open", ""); };
+    launch();
+    let closed = false;
+    function close() {
+      if (closed) return;
+      closed = true;
+      window.dispatchEvent(new window.Event("pagehide"));
+      // Simulate Chrome destroying the side-panel context and its runtime listeners.
+      h.api.runtime.onMessage.listeners.splice(1);
+    }
+    t.after(close);
+    const button = (text: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find(el => el.textContent === text && !el.closest("[hidden]"))!;
+    const prompt = () => document.querySelector<HTMLTextAreaElement>("#prompt")!;
+    const submitted = () => document.querySelector("form.composer")!.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+    async function fill(text: string) {
+      const field = prompt();
+      Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!.set!.call(field, text);
+      field.dispatchEvent(new window.Event("input", { bubbles: true }));
+      await until(() => document.querySelector<HTMLButtonElement>('button[type="submit"].send-button')?.disabled === false, "typed question is sendable");
+    }
+    if (readOnly) await until(() => !!document.querySelector(".turn") && !!prompt()?.disabled, "historical turn restored");
+    else await until(() => !!prompt() && !prompt().disabled && !!document.querySelector(".page-context") &&
+      (!prompt().value || document.querySelector<HTMLButtonElement>("button.send-button")?.disabled === false), "panel restored");
+    return { button, prompt, submitted, fill, document, close, get focused() { return focused; } };
+  }
+  return { openPanel, get dialogs() { return dialogs; }, get opened() { return opened; } };
+}
+
+test("the mounted sidebar confirms first send, directly submits follow-ups on reopen, and escalates Think", async t => {
+  const h = await harness();
+  const fixture = await sidebarFixture(t, h, true);
+  const { openPanel } = fixture;
   const connection = createConnectionRevision({ label: "Offline API", protocol: "responses", modelId: "model",
     baseUrl: recipient, toolsEnabled: true });
   await new ConnectionStore().save(connection);
@@ -188,44 +231,6 @@ test("the mounted sidebar confirms first send, directly submits follow-ups on re
       { headers: { "content-type": "text/event-stream" } });
   });
 
-  // Run the shipped React entry point with the real worker and IDB. Only the DOM, Chrome and model I/O are synthetic.
-  const bundle = await build({ entryPoints: ["extension/src/app.tsx"], bundle: true, write: false, format: "iife",
-    loader: { ".css": "empty" }, define: { __STORE_EDITION__: "true", "process.env.NODE_ENV": '"production"' } });
-  const launch = new Function("setInterval", bundle.outputFiles[0].text);
-  let dialogs = 0, opened = 0;
-  h.api.sidePanel.open = async () => { opened++; };
-  async function openPanel() {
-    const { window, document } = parseHTML("<html><body><div id='root'></div></body></html>");
-    Object.assign(globalThis, { window, document, HTMLElement: window.HTMLElement, Node: window.Node });
-    document.oninput = null;
-    let focused: Element | undefined;
-    window.HTMLElement.prototype.focus = function() { focused = this; };
-    Object.getPrototypeOf(document.createElement("dialog")).showModal = function(this: Element) { dialogs++; this.setAttribute("open", ""); };
-    const intervals: ReturnType<typeof setInterval>[] = [];
-    launch((callback: () => void, ms: number) => { const timer = setInterval(callback, ms); intervals.push(timer); return timer; });
-    let closed = false;
-    function close() {
-      if (closed) return;
-      closed = true;
-      window.dispatchEvent(new window.Event("pagehide"));
-      intervals.forEach(clearInterval);
-      // Simulate Chrome destroying the side-panel context and its runtime listeners.
-      h.api.runtime.onMessage.listeners.splice(1);
-    }
-    t.after(close);
-    const button = (text: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find(el => el.textContent === text && !el.closest("[hidden]"))!;
-    const prompt = () => document.querySelector<HTMLTextAreaElement>("#prompt")!;
-    const submitted = () => document.querySelector("form.composer")!.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
-    async function fill(text: string) {
-      const field = prompt();
-      Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!.set!.call(field, text);
-      field.dispatchEvent(new window.Event("input", { bubbles: true }));
-      await until(() => document.querySelector<HTMLButtonElement>('button[type="submit"].send-button')?.disabled === false, "typed question is sendable");
-    }
-    await until(() => !!prompt() && !prompt().disabled && !!document.querySelector(".page-context") &&
-      (!prompt().value || document.querySelector<HTMLButtonElement>("button.send-button")?.disabled === false), "panel restored");
-    return { button, prompt, submitted, fill, document, close, get focused() { return focused; } };
-  }
   let panel = await openPanel();
   panel.submitted();
   await until(() => !!panel.button("同意并发送"), "first-send dialog");
@@ -243,13 +248,13 @@ test("the mounted sidebar confirms first send, directly submits follow-ups on re
   await panel.fill("Second question");
   panel.submitted();
   await until(() => panel.document.querySelectorAll(".turn-status.completed").length === 2 && !panel.prompt().disabled, "follow-up completed after reopen");
-  assert.equal(dialogs, 1);
+  assert.equal(fixture.dialogs, 1);
   assert.equal(requests, 2);
 
   panel.document.querySelector<HTMLButtonElement>('[aria-label="打开设置"]')!.click();
   await until(() => !!panel.document.querySelector(".chat-view[hidden]"), "settings opened");
   h.api.commands.onCommand.emit("focus-composer", h.tabs.get(1));
-  assert.equal(opened, 1, "sidePanel.open must run during the command");
+  assert.equal(fixture.opened, 1, "sidePanel.open must run during the command");
   await until(() => panel.focused === panel.prompt(), "shortcut returns to the chat composer");
   panel.button("Think").click();
   panel.button("Think").focus();
@@ -270,7 +275,7 @@ test("the mounted sidebar confirms first send, directly submits follow-ups on re
   assert.equal((await repo.getDraftState("ui-session")).reasoningEffort, "high");
   panel.submitted();
   await until(() => panel.document.querySelectorAll(".turn-status.completed").length === 3 && !panel.prompt().disabled, "retry completed");
-  assert.equal(dialogs, 2);
+  assert.equal(fixture.dialogs, 2);
   assert.equal(panel.document.querySelectorAll(".user-message").length, 3);
 
   await h.api.permissions.remove({ origins: [recipient + "/*"] });
@@ -280,4 +285,51 @@ test("the mounted sidebar confirms first send, directly submits follow-ups on re
   await h.navigate(origin + "/new");
   await until(() => !!panel.button("同意并发送")?.disabled && panel.focused === panel.button("取消"), "navigation disables approval and focuses Cancel");
   assert.equal(requests, 4);
+});
+
+for (const storeEdition of [false, true]) test(`legacy account history is read-only in the ${storeEdition ? "store" : "dev"} sidebar`, async t => {
+  const h = await harness();
+  const fixture = await sidebarFixture(t, h, storeEdition);
+  const repo = await TurnRepository.open();
+  t.after(() => repo.close());
+  const sessionId = crypto.randomUUID();
+  const connectionRevisionId = storeEdition ? "siwc" : "siwc:old-account";
+  const { turn } = await repo.startTurn({ sessionId, requestId: crypto.randomUUID(), prompt: "Historical question",
+    binding: { ...binding, connectionRevisionId } });
+  await advance(repo, await advance(repo, turn, "started"), "interrupted");
+  await repo.saveDraft(sessionId, "Historical draft");
+  const api = createConnectionRevision({ label: "Available API", protocol: "responses", modelId: "new-model", baseUrl: recipient, toolsEnabled: true });
+  await new ConnectionStore().save(api);
+  await credentialVault.open();
+  await credentials.save(api.id, "synthetic-key");
+  h.local.activeSessionId = sessionId;
+  h.local.defaultConnectionId = "siwc";
+  let requests = 0;
+  t.mock.method(globalThis, "fetch", async () => { requests++; throw new Error("unexpected request"); });
+
+  const panel = await fixture.openPanel(true);
+  await until(() => panel.prompt().value === "Historical draft", "original draft restored");
+  assert.match(panel.document.querySelector(".user-message")!.textContent!, /Historical question/);
+  assert.match(panel.document.querySelector(".connection-notice")!.textContent!, /此旧连接仅支持查看历史。请添加 Responses API 连接并新建对话。/);
+  for (const button of [panel.button("Think"), panel.button("将问题放回输入框"), panel.document.querySelector<HTMLButtonElement>("button.send-button")!]) {
+    assert.ok(button.disabled);
+  }
+  panel.submitted();
+  panel.document.querySelector<HTMLButtonElement>('[aria-label="新建对话"]')!.click();
+  await until(() => !panel.prompt().disabled && !panel.document.querySelector(".turn"), "new conversation accepts a draft");
+  assert.match(panel.document.querySelector(".connection-notice")!.textContent!, /请在设置中添加 Responses API 连接。/);
+  assert.equal(panel.prompt().value, "");
+  assert.deepEqual((await repo.listTurns(sessionId)).map(turn => turn.prompt), ["Historical question"]);
+  assert.equal(await repo.getDraft(sessionId), "Historical draft");
+  assert.equal(requests, 0);
+  assert.equal(h.permissionRequests.length, 0);
+
+  panel.document.querySelector<HTMLButtonElement>('[aria-label="打开设置"]')!.click();
+  await until(() => !!panel.document.querySelector(".chat-view[hidden]"), "settings opened");
+  assert.match(panel.document.querySelector(".settings-overview")!.textContent!, /尚未设置/);
+  assert.match(panel.document.querySelector(".settings-categories")!.textContent!, /API Key、服务地址与默认模型/);
+  panel.document.querySelector<HTMLButtonElement>(".settings-category")!.click();
+  await until(() => !panel.document.querySelector(".connections-manager")!.closest("[hidden]"), "API connections available");
+  assert.equal(!!panel.document.querySelector(".credential-settings"), !storeEdition);
+  assert.doesNotMatch(panel.document.querySelector(".settings-view")!.textContent!, /使用 ChatGPT 登录|账号授权|退出并撤销会话|令牌与续期/);
 });

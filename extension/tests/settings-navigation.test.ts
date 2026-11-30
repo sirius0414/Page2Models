@@ -108,9 +108,8 @@ function connection(label = "工作 API"): ConnectionRevision {
 /** Supply inert parent callbacks; individual cases replace only the behavior they need to observe. */
 function props(connections: ConnectionRevision[] = []): React.ComponentProps<typeof ConnectionsSettings> {
   return {
-    connections, selected: "siwc", busy: false,
+    connections, selected: "", busy: false,
     onSelect() {}, async onSaved() {}, onNotice() {},
-    subscription: { status: "需登录", ready: false, content: React.createElement("button", null, "订阅授权入口") },
   };
 }
 
@@ -124,29 +123,25 @@ test("repair links target the setting responsible for the failure without routin
   assert.equal(settingsForError("未知的新错误码"), null);
 });
 
-test("connection filters and subscription details keep key forms out of the overview", async () => {
+test("the connection overview lists only configured APIs and opens the key form directly", async () => {
   const original = connection();
   await act(async () => root.render(React.createElement(ConnectionsSettings, props([original]))));
   assert.ok(control("查看 工作 API 连接详情"));
   assert.equal(container.querySelector("#api-key"), null);
-  await click(/^订阅/);
-  assert.equal([...container.querySelectorAll("button")].some(button => visible(button) && button.getAttribute("aria-label") === "查看 工作 API 连接详情"), false);
-  await click("查看 ChatGPT 订阅连接详情");
-  assert.ok(control("订阅授权入口"));
-  assert.equal(container.querySelector("#api-key"), null);
+  assert.doesNotMatch(container.textContent ?? "", /ChatGPT|订阅|账号授权/);
+  await click("添加连接");
+  assert.ok(container.querySelector("#api-key"));
 });
 
 test("returning from an API form preserves its draft and does not persist credentials", async () => {
   await act(async () => root.render(React.createElement(ConnectionsSettings, props())));
   await click("添加连接");
-  await click(/自定义 API/);
   await fill("#api-label", "稍后完成的连接");
   await fill("#api-base", "https://models.example.test/v1");
   await fill("#api-model", "draft-model");
   await fill("#api-key", "synthetic-draft-key");
   await click(/全部连接/);
   await click("添加连接");
-  await click(/自定义 API/);
   assert.equal(container.querySelector<HTMLInputElement>("#api-label")?.value, "稍后完成的连接");
   assert.equal(container.querySelector<HTMLInputElement>("#api-base")?.value, "https://models.example.test/v1");
   assert.equal(container.querySelector<HTMLInputElement>("#api-model")?.value, "draft-model");
@@ -246,9 +241,9 @@ test("restoring a key requires permission and preserves the original connection 
   assert.equal(container.querySelector<HTMLInputElement>("#restore-api-key")?.value, "");
 });
 
-test("API-only edition adds a Responses connection directly and keeps old Chat Completions bindings read-only", async () => {
+test("the API form adds a Responses connection directly and keeps old Chat Completions bindings read-only", async () => {
   const legacy: ConnectionRevision = { ...connection(), protocol: "chat-completions" };
-  await act(async () => root.render(React.createElement(ConnectionsSettings, { ...props([legacy]), selected: "", subscription: undefined })));
+  await act(async () => root.render(React.createElement(ConnectionsSettings, { ...props([legacy]), selected: "" })));
   assert.doesNotMatch(container.textContent ?? "", /ChatGPT|订阅|记住这台设备/);
   await click("查看 工作 API 连接详情");
   assert.equal(container.querySelector("#restore-api-key"), null);
@@ -256,7 +251,7 @@ test("API-only edition adds a Responses connection directly and keeps old Chat C
   await click(/全部连接/);
   await click("添加连接");
   assert.ok(container.querySelector("#api-key"));
-  assert.doesNotMatch(container.textContent ?? "", /Chat Completions|记住这台设备/);
+  assert.doesNotMatch(container.textContent ?? "", /Chat Completions/);
   assert.match(container.textContent ?? "", /Responses API/);
   assert.equal(permissionRequests.length, 0);
 });
@@ -276,9 +271,9 @@ test("old IPv6 HTTP bindings can be copied and the form explains how to correct 
   assert.equal(storageWrites, 0);
 });
 
-test("opening an old subscription binding in the store edition offers only API connections", async () => {
+test("opening an old subscription binding offers only API connections", async () => {
   await act(async () => root.render(React.createElement(ConnectionsSettings, {
-    ...props(), selected: "", currentConnectionId: "siwc", focusConnection: { id: "siwc", request: 1 }, subscription: undefined,
+    ...props(), selected: "", currentConnectionId: "siwc", focusConnection: { id: "siwc", request: 1 },
   })));
   assert.doesNotMatch(container.textContent ?? "", /ChatGPT|订阅|账号授权/);
   await click("添加连接");

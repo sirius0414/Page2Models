@@ -1,4 +1,5 @@
 /** Reconstructs model-visible conversation and source manifests from committed history. */
+import { isLegacyAccountConnection } from "../providers/connections";
 import type { InputMessage } from "../auth/protocol";
 import { ExecutionError, sameBinding, turnMode, type SessionBinding, type TurnMode } from "./types";
 import type { TurnRepository } from "./repository";
@@ -48,17 +49,13 @@ export function externalManifest(source: ExternalSource): ContextManifestEntry {
 
 /** Build from the frozen session's authoritative records, never a previous UI render. */
 export async function prepareContext(repository: TurnRepository, input: {
-  sessionId: string; registrationId?: string; modelId?: string; binding?: SessionBinding; prompt: string;
+  sessionId: string; binding: SessionBinding; prompt: string;
   mode?: TurnMode; materials?: MaterialSnapshot[]; pageIdentity?: DocumentIdentity;
 }): Promise<{ binding: SessionBinding; messages: InputMessage[]; materials: MaterialSnapshot[]; manifest: ContextManifestEntry[] }> {
-  const frozen = { ...input, mode: turnMode(input.mode), binding: input.binding ? { ...input.binding } : undefined,
+  const frozen = { ...input, mode: turnMode(input.mode), binding: { ...input.binding },
     materials: snapshotMaterials(input.materials), pageIdentity: input.pageIdentity ? snapshotDocumentIdentity(input.pageIdentity) : undefined };
-  if (!frozen.binding && (!frozen.registrationId || !frozen.modelId)) throw new ExecutionError("session_binding_mismatch");
-  const binding: SessionBinding = frozen.binding ?? {
-    connectionRevisionId: `siwc:${frozen.registrationId}`,
-    accountRegistrationId: frozen.registrationId!,
-    modelId: frozen.modelId!,
-  };
+  const { binding } = frozen;
+  if (isLegacyAccountConnection(binding.connectionRevisionId)) throw new ExecutionError("legacy_connection_read_only");
   const session = (await repository.listSessions()).find(session => session.id === frozen.sessionId);
   if (session && !sameBinding(session.binding, binding)) throw new ExecutionError("session_binding_mismatch");
   const turns = await repository.listTurns(frozen.sessionId);

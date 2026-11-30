@@ -40,7 +40,7 @@ export async function readOrigins(field: string, area: chrome.storage.StorageAre
   return decryptLocal<string[]>(await deviceKey(), field, value as EncryptedValue);
 }
 
-export const providerSettingFields = ["page2models.connectionRevisions", "hostId", "registration", "defaultSubscriptionModel"];
+export const providerSettingFields = ["page2models.connectionRevisions"];
 interface SettingsArea {
   get(keys: string[]): Promise<Record<string, unknown>>;
   set(values: Record<string, unknown>): Promise<void>;

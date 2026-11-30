@@ -19,11 +19,11 @@ export async function requireApiPermission(connection: ConnectionRevision): Prom
 }
 
 /** Start browser document authorization while the user gesture is active. */
-export async function authorizeSend(page: PageInfo, connection: ConnectionRevision | undefined, mode: TurnMode, requestApiHost = false): Promise<void> {
-  if (connection && connection.protocol !== "responses") throw new ExecutionError("legacy_connection_read_only");
-  if (mode === "think" && connection && !connection.toolsEnabled) throw new ExecutionError("think_tools_unavailable");
-  await authorizePageForSend(page, requestApiHost && connection ? apiOriginPattern(connection) : undefined);
-  if (connection) await requireApiPermission(connection);
+export async function authorizeSend(page: PageInfo, connection: ConnectionRevision, mode: TurnMode, requestApiHost = false): Promise<void> {
+  if (connection.protocol !== "responses") throw new ExecutionError("legacy_connection_read_only");
+  if (mode === "think" && !connection.toolsEnabled) throw new ExecutionError("think_tools_unavailable");
+  await authorizePageForSend(page, requestApiHost ? apiOriginPattern(connection) : undefined);
+  await requireApiPermission(connection);
 }
 
 /** Preserve explicit quotes on a capture budget failure. All other failures stop the send. */

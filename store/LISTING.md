@@ -21,9 +21,9 @@ Fast 直接利用当前页和会话材料回答。支持托管网页搜索的服
 - 安装包由 `npm run build:store` 生成，路径为 `release/Page2Models-0.3.1-chrome.zip`。
 - 128×128 PNG 已包含在扩展包中，源文件为 `extension/icons/page-128.png`。
 - 商品页截图为同目录的 `reading.png`（1280×800），使用本机示例材料。
-- [项目主页](https://github.com/sirius0414/Page2Models-Extension)
-- [隐私政策](https://github.com/sirius0414/Page2Models-Extension/blob/main/PRIVACY.md)
-- [支持与反馈](https://github.com/sirius0414/Page2Models-Extension/issues)
+- [项目主页](https://github.com/sirius0414/Page2Models)
+- [隐私政策](https://github.com/sirius0414/Page2Models/blob/main/PRIVACY.md)
+- [支持与反馈](https://github.com/sirius0414/Page2Models/issues)
 
 ## 单一用途与权限说明
 

@@ -70,20 +70,6 @@ test("Send requests missing browser access in its click and authorizes only the 
   assert.equal((await getCurrentPage())!.permission, "required");
 });
 
-test("subscription Think only needs consent for the displayed document", async () => {
-  const h = await harness();
-  const page = (await getCurrentPage())!;
-  const sending = authorizeSend(page, undefined, "think");
-  assert.deepEqual(h.permissionRequests, [["https://private.example/*"]], "prompt within the Send gesture");
-  await sending;
-  assert.equal((await capturePage(page.identity)).text, "Document A body");
-  assert.deepEqual([...h.origins], ["https://private.example/*"]);
-
-  const denied = await harness({ denyHostRequest: true });
-  await assert.rejects(authorizeSend((await getCurrentPage())!, undefined, "think"), /page_permission_denied/);
-  assert.equal(denied.injectionCalls, 0);
-});
-
 test("Responses Think uses the configured model host and document grants exclusively", async () => {
   const h = await harness({ origins: ["https://models.example/*"] });
   const connection = createConnectionRevision({ label: "API", protocol: "responses", modelId: "example", toolsEnabled: true, baseUrl: "https://models.example/v1" });
