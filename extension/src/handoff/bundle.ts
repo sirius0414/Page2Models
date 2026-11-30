@@ -13,6 +13,7 @@ export interface HandoffOptions {
   includePageBody: boolean;
   includeHistory: boolean;
   focusTurnId?: string;
+  includeCurrentPage?: boolean;
 }
 
 export interface HandoffBundle {
@@ -46,23 +47,42 @@ function projectMaterial(material: MaterialSnapshot, includeText: boolean) {
   return {
     id: material.id, url: material.source.url, title: material.source.title,
     capturedAt: material.capturedAt, contentHash: material.contentHash,
-    scope: { kind: scope.kind, complete: scope.complete, description: scope.description },
+    scope: { kind: scope.kind, complete: scope.complete, description: scope.description,
+      ...(scope.omitted && Object.keys(scope.omitted).length ? { omitted: { ...scope.omitted } } : {}) },
     ...(includeText ? { text: material.text } : {}),
   };
 }
 
 type Capture = ReturnType<typeof projectMaterial>;
 
-/** Preserve the original S-labels even if a user omits some attachments. */
-function projectTurn(turn: TurnRecord, included: Map<string, MaterialSnapshot>) {
-  return {
-    id: turn.id, prompt: turn.prompt, output: turn.output,
-    materials: turn.materialIds.flatMap((id, index) =>
-      included.has(id) ? [{ label: `S${index + 1}`, materialVersionId: id }] : []),
-  };
+/** Resolve historical S-labels against the owning turn and the immutable version supplied to the model. */
+function turnReferences(turn: TurnRecord, state: AgentState | undefined, earlierTurns: Map<string, TurnRecord>,
+  saved: Map<string, MaterialSnapshot>) {
+  const references = new Map(turn.materialIds.map((id, index) => [`S${index + 1}`, id]));
+  for (const request of state?.requests ?? []) {
+    if (request.status !== "completed") continue;
+    for (const entry of request.sources) {
+      if (entry.kind !== "selection" && entry.kind !== "page") continue;
+      const owner = earlierTurns.get(entry.turnId);
+      const material = saved.get(entry.sourceId);
+      if (!owner || !material || material.id !== entry.materialVersionId ||
+          material.kind !== entry.kind || material.contentHash !== entry.contentHash) continue;
+      const index = owner.materialIds.indexOf(material.id);
+      if (index >= 0 && entry.label === `S${index + 1}`) references.set(`${owner.id}:${entry.label}`, material.id);
+    }
+  }
+  return references;
 }
 
-function projectCitations(turns: TurnRecord[], states: AgentState[]) {
+function uncapturedUrl(value: string): string {
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") return parsed.origin + parsed.pathname;
+  } catch { /* Strip query and fragment from nonstandard addresses too. */ }
+  return value.split(/[?#]/, 1)[0];
+}
+
+function projectCitations(turns: Pick<TurnRecord, "id">[], states: AgentState[]) {
   return turns.flatMap(turn => usedExternalSources(states.find(state => state.turnId === turn.id), states).map(source => ({
     turnId: turn.id, sourceTurnId: source.turnId, sourceId: source.id, label: source.label,
     kind: source.kind, url: source.finalUrl, title: source.title,
@@ -74,22 +94,33 @@ function projectCitations(turns: TurnRecord[], states: AgentState[]) {
 function projectHandoff(input: HandoffInput) {
   const { options, sessionId } = input;
   const completed = input.turns.filter(turn => turn.sessionId === sessionId && turn.status === "completed");
-  const selected = completed.filter(turn =>
-    options.focusTurnId === undefined ? options.includeHistory : turn.id === options.focusTurnId);
-  const history = options.includeHistory ? selected : [];
+  const completedIds = new Set(completed.map(turn => turn.id));
+  const states = (input.agentStates ?? []).filter(state => state.sessionId === sessionId && completedIds.has(state.turnId));
   const included = new Map<string, MaterialSnapshot>();
   function include(material: MaterialSnapshot) {
-    if (material.kind === "selection" && !options.includeDraftQuotes) return;
+    if (material.kind === "selection" && !options.includeDraftQuotes) return false;
     if (!included.has(material.id)) included.set(material.id, material);
+    return true;
   }
   if (options.includeDraftQuotes && options.focusTurnId === undefined) {
     input.draftMaterials.filter(material => material.kind === "selection").forEach(include);
   }
   if (input.capturedPage?.kind === "page") include(input.capturedPage);
   const saved = new Map(input.savedMaterials.map(material => [material.id, material]));
-  for (const turn of selected) for (const id of turn.materialIds) {
-    const material = saved.get(id);
-    if (material) include(material);
+  // The repository supplies turns in conversation order. Only earlier completed owners can supply historical labels.
+  const earlierTurns = new Map<string, TurnRecord>();
+  const turns = [];
+  for (const turn of completed) {
+    if (options.focusTurnId === undefined ? options.includeHistory : turn.id === options.focusTurnId) {
+      const state = states.find(state => state.turnId === turn.id);
+      const materials = [];
+      for (const [label, id] of turnReferences(turn, state, earlierTurns, saved)) {
+        const material = included.get(id) ?? saved.get(id);
+        if (material && include(material)) materials.push({ label, materialVersionId: id });
+      }
+      if (options.includeHistory) turns.push({ id: turn.id, prompt: turn.prompt, output: turn.output, materials });
+    }
+    earlierTurns.set(turn.id, turn);
   }
 
   const quotes: Capture[] = [];
@@ -98,15 +129,18 @@ function projectHandoff(input: HandoffInput) {
     if (material.kind === "selection") quotes.push(projectMaterial(material, true));
     else pages.push(projectMaterial(material, options.includePageBody));
   }
+  const includeCurrentPage = options.includeCurrentPage ?? (options.focusTurnId === undefined &&
+    (options.includeDraftQuotes || options.includePageBody || options.includeHistory));
   const current = input.currentPage;
-  if (current && !pages.some(page => page.url === current.url)) pages.push({ url: current.url, title: current.title });
-
-  const completedIds = new Set(completed.map(turn => turn.id));
-  const states = (input.agentStates ?? []).filter(state => state.sessionId === sessionId && completedIds.has(state.turnId));
+  if (includeCurrentPage && current && !pages.some(page => page.url === current.url)) {
+    const url = uncapturedUrl(current.url);
+    // A tab without a document title can display the full address as its title.
+    pages.push({ url, title: current.title.replaceAll(current.url, url) });
+  }
   return {
     schema: "page2models.handoff.v1", exportedAt: new Date(input.now ?? Date.now()).toISOString(),
-    sessionId, task: options.task, quotes, pages, turns: history.map(turn => projectTurn(turn, included)),
-    citations: projectCitations(history, states),
+    sessionId, task: options.task, quotes, pages, turns,
+    citations: projectCitations(turns, states),
   };
 }
 
@@ -144,7 +178,7 @@ function markdown(data: ReturnType<typeof projectHandoff>, includeHistory: boole
     if (!data.turns.length) blocks.push("No completed turns included.");
     for (const turn of data.turns) {
       blocks.push(`### Turn ${inline(turn.id)}`, "Question", fenced(turn.prompt), "Answer", fenced(turn.output));
-      const references = turn.materials.map(item => `- ${item.label} · ${inline(item.materialVersionId)}`);
+      const references = turn.materials.map(item => `- ${inline(item.label)} · ${inline(item.materialVersionId)}`);
       for (const cite of data.citations.filter(cite => cite.turnId === turn.id)) {
         const label = cite.sourceTurnId === turn.id ? cite.label : `${cite.sourceTurnId}:${cite.label}`;
         references.push(`- ${inline(label)} · ${inline(cite.title)} · <${cite.url}> · ${cite.kind} · characters ${cite.range.start}–${cite.range.end}/${cite.range.total} · SHA-256: ${cite.contentHash}`);

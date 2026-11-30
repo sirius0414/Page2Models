@@ -4,7 +4,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createProviderAdapter, snapshotProviderTranscript, type ToolDefinition, type ProviderTranscript } from "../src/providers/adapter";
-import { ConnectionStore, createConnectionRevision, connectionEndpoint, ExtensionCredentialStore, normalizeBaseUrl, snapshotConnectionRevision, type ProviderProtocol } from "../src/providers/connections";
+import { ConnectionStore, createConnectionRevision, connectionEndpoint, ExtensionCredentialStore,
+  isReadOnlyConnection, normalizeBaseUrl, snapshotConnectionRevision, type ProviderProtocol } from "../src/providers/connections";
 import { consumeResponseStream } from "../src/auth/protocol";
 
 const materialTool: ToolDefinition = { name: "read_material", description: "Read saved material.", parameters: { type: "object", properties: {}, additionalProperties: false } };
@@ -362,7 +363,7 @@ test("legacy Fast SSE refuses tool calls only present in completed response", as
 // Persistent revisions retain history while actual credential values remain in private memory.
 test("custom connection URL rules, immutable revisions, tombstones and memory-only credentials", async () => {
   assert.equal(normalizeBaseUrl("http://localhost:1234/v1/"), "http://localhost:1234/v1");
-  for (const url of ["http://example.com/v1", "https://user:pass@example.com/v1", "https://example.com/v1?key=secret", "file:///tmp/model"]) assert.throws(() => normalizeBaseUrl(url));
+  for (const url of ["http://example.com/v1", "http://[::1]:11434/v1", "https://user:pass@example.com/v1", "https://example.com/v1?key=secret", "file:///tmp/model"]) assert.throws(() => normalizeBaseUrl(url));
   const revision = createConnectionRevision({ label: "A", protocol: "responses", baseUrl: "https://model.example/v1", modelId: "m1", toolsEnabled: true });
   assert.equal(connectionEndpoint(revision), "https://model.example/v1/responses");
   assert.ok(!JSON.stringify(snapshotConnectionRevision(Object.assign({}, revision, { apiKey: "secret" }))).includes("secret"));
@@ -380,6 +381,20 @@ test("custom connection URL rules, immutable revisions, tombstones and memory-on
   assert.equal(JSON.stringify(credentials), "{}");
   assert.ok(!JSON.stringify(storage).includes("secret"));
   credentials.clear(); assert.equal(credentials.has(revision.id), false);
+});
+
+test("a stored IPv6 HTTP revision remains read-only without blocking other connections", async () => {
+  const valid = createConnectionRevision({ label: "Local", protocol: "responses", baseUrl: "http://127.0.0.1:11434/v1", modelId: "m", toolsEnabled: false });
+  const legacy = { ...valid, id: "api:old", baseUrl: "http://[::1]:11434/v1" };
+  let storage: Record<string, unknown> = { "page2models.connectionRevisions": [legacy] };
+  const store = new ConnectionStore({ storage: { get: async () => storage, set: async value => { storage = value; } } });
+  assert.deepEqual(await store.list(), [legacy]);
+  assert.equal(isReadOnlyConnection(legacy), true);
+  assert.throws(() => connectionEndpoint(legacy), /invalid_api_base_url/);
+  assert.throws(() => createConnectionRevision(legacy), /invalid_api_base_url/);
+  await store.save(valid);
+  assert.deepEqual(await store.list(), [legacy, valid]);
+  assert.equal(isReadOnlyConnection(valid), false);
 });
 
 test("extension manifest CSP allows IPv4/localhost loopback without invalid bracketed IPv6 tokens", () => {

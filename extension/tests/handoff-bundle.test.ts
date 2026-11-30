@@ -104,6 +104,75 @@ test("focus includes only that completed turn's materials, independently of Q&A 
   assert.ok(compact.content.includes(identity.url));
 });
 
+test("uncaptured tab metadata is opt-in for a focused or task-only export and omits URL tokens", () => {
+  const currentPage = { title: "Unrelated tab", url: "https://elsewhere.test/doc?token=private#secret" };
+  const payload = { ...input, currentPage, capturedPage: null, options: { ...options, format: "json" as const } };
+  const off = { ...payload.options, includeDraftQuotes: false, includePageBody: false, includeHistory: false };
+  for (const toggles of [off, { ...payload.options, focusTurnId: completed.id }, { ...payload.options, includeCurrentPage: false }]) {
+    const content = buildHandoffBundle({ ...payload, options: toggles }).content;
+    assert.doesNotMatch(content, /elsewhere|Unrelated tab|token=private|#secret/);
+  }
+  const metadata = { url: "https://elsewhere.test/doc", title: currentPage.title };
+  for (const toggles of [payload.options, { ...off, focusTurnId: completed.id, includeCurrentPage: true }]) {
+    const content = buildHandoffBundle({ ...payload, turns: [], options: toggles }).content;
+    assert.deepEqual(JSON.parse(content).pages, [metadata]);
+  }
+  const fallback = buildHandoffBundle({ ...payload, turns: [], currentPage: { ...currentPage, url: "relative?token=private#secret" } });
+  assert.deepEqual(JSON.parse(fallback.content).pages, [{ ...metadata, url: "relative" }]);
+  const untitled = buildHandoffBundle({ ...payload, turns: [], currentPage: { ...currentPage, title: currentPage.url } });
+  assert.deepEqual(JSON.parse(untitled.content).pages, [{ ...metadata, title: metadata.url }]);
+});
+
+test("JSON retains structured omission counts on partial captures with or without their text", () => {
+  const omitted = { embedded: 1, collapsed: 2, virtualized: 3 };
+  const scope = { ...body.scope, complete: false, omitted };
+  for (const includePageBody of [true, false]) {
+    const bundle = buildHandoffBundle({ ...input, capturedPage: { ...body, scope },
+      options: { ...options, format: "json", includePageBody } });
+    const [page] = JSON.parse(bundle.content).pages;
+    assert.deepEqual(page.scope, scope);
+    assert.equal(page.text, includePageBody ? body.text : undefined);
+  }
+});
+
+test("focused handoffs resolve only verified historical S-labels once and respect the material switches", () => {
+  const other = material("unused", "selection", "never supplied");
+  const owner = { ...completed, materialIds: [quote.id, body.id, other.id] };
+  const focused = { ...turn("two"), materialIds: [] };
+  function entry(material: MaterialSnapshot, label: string): ContextManifestEntry {
+    return { turnId: owner.id, sourceId: material.id, materialVersionId: material.id, label, kind: material.kind,
+      capturedAt: material.capturedAt, contentHash: material.contentHash, range: { start: 0, end: material.text.length, total: material.text.length } };
+  }
+  const selection = entry(quote, "S1"), page = entry(body, "S2"), unused = entry(other, "S3");
+  const state: AgentState = { turnId: focused.id, sessionId: "s", sources: [], tools: [], requests: [
+    { index: 0, at: 0, inputChars: 10, status: "prepared", sources: [unused] },
+    { index: 1, at: 1, inputChars: 10, status: "completed", sources: [selection, page, selection,
+      { ...unused, materialVersionId: body.id }, { ...unused, sourceId: body.id }, { ...unused, contentHash: body.contentHash },
+      { ...unused, kind: "page" }, { ...unused, label: "S2" }, { ...unused, turnId: "later" },
+      { ...unused, turnId: "incomplete" }, { ...unused, turnId: "foreign" }] },
+    { index: 2, at: 2, inputChars: 10, status: "completed", sources: [selection, page] },
+  ] };
+  const payload = { ...input, capturedPage: null, savedMaterials: [quote, body, other],
+    turns: [owner, { ...owner, id: "incomplete", status: "interrupted" as const }, { ...owner, id: "foreign", sessionId: "elsewhere" },
+      focused, { ...owner, id: "later" }],
+    agentStates: [{ ...state, sessionId: "elsewhere", requests: [{ ...state.requests[1], sources: [unused] }] }, state],
+    options: { ...options, focusTurnId: focused.id, format: "json" as const } };
+  const quoteRef = { label: "one:S1", materialVersionId: quote.id };
+  const pageRef = { label: "one:S2", materialVersionId: body.id };
+  for (const includeDraftQuotes of [true, false]) for (const includePageBody of [true, false]) {
+    const toggles = { ...payload.options, includeDraftQuotes, includePageBody };
+    const data = JSON.parse(buildHandoffBundle({ ...payload, options: toggles }).content);
+    assert.deepEqual(data.quotes.map((item: MaterialSnapshot) => [item.id, item.text]), includeDraftQuotes ? [[quote.id, quote.text]] : []);
+    assert.deepEqual(data.pages.map((item: MaterialSnapshot) => [item.id, item.text]), [[body.id, includePageBody ? body.text : undefined]]);
+    assert.deepEqual(data.turns, [{ id: focused.id, prompt: focused.prompt, output: focused.output,
+      materials: includeDraftQuotes ? [quoteRef, pageRef] : [pageRef] }]);
+    const md = buildHandoffBundle({ ...payload, options: { ...toggles, format: "markdown" } }).content;
+    assert.equal(md.match(/^- one:S1 · version-quote$/gm)?.length ?? 0, Number(includeDraftQuotes));
+    assert.equal(md.match(/^- one:S2 · version-page$/gm)?.length, 1);
+    assert.equal(md.includes(body.text), includePageBody);
+  }
+});
+
 test("only completed turns from this session can contribute answers, attachments or citation evidence", () => {
   const hidden = material("hidden-version", "selection", "excluded content");
   const incomplete = (["queued", "running", "cancelled", "failed", "interrupted"] as const)

@@ -24,15 +24,28 @@ export interface ConnectionRevision {
 
 const string = (value: unknown, max = 200): value is string => typeof value === "string" && value.trim().length > 0 && value.length <= max;
 
-/** Model services and public source readers deliberately have separate policies. */
-export function normalizeBaseUrl(value: string): string {
+export function isHttpIpv6Loopback(url: URL): boolean {
+  return url.protocol === "http:" && url.hostname === "[::1]";
+}
+
+export function isReadOnlyConnection(connection: ConnectionRevision): boolean {
+  return connection.protocol !== "responses" || isHttpIpv6Loopback(new URL(connection.baseUrl));
+}
+
+function validatedBaseUrl(value: string, stored: boolean): string {
   let url: URL;
   try { url = new URL(value); } catch { throw new ProtocolError("invalid_api_base_url"); }
-  const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
-  if ((url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) || url.username || url.password || url.search || url.hash) {
+  const loopback = ["localhost", "127.0.0.1"].includes(url.hostname);
+  const allowed = url.protocol === "https:" || (url.protocol === "http:" && loopback) || (stored && isHttpIpv6Loopback(url));
+  if (!allowed || url.username || url.password || url.search || url.hash) {
     throw new ProtocolError("invalid_api_base_url");
   }
   return url.href.replace(/\/+$/, "");
+}
+
+/** New revisions and outgoing requests must use an endpoint allowed by the extension CSP. */
+export function normalizeBaseUrl(value: string): string {
+  return validatedBaseUrl(value, false);
 }
 
 /** Append the protocol-specific route to a validated API base URL. */
@@ -42,13 +55,13 @@ export function connectionEndpoint(connection: Pick<ConnectionRevision, "protoco
 }
 
 /** Copy only supported configuration fields so incidental data and credentials cannot persist. */
-export function snapshotConnectionRevision(input: ConnectionRevision): ConnectionRevision {
+export function snapshotConnectionRevision(input: ConnectionRevision, { stored = false } = {}): ConnectionRevision {
   if (!input || !string(input.id) || !string(input.connectionId) || !string(input.label) || !string(input.modelId) ||
       !string(input.accountRegistrationId) || !["responses", "chat-completions"].includes(input.protocol) ||
       typeof input.toolsEnabled !== "boolean" || !Number.isFinite(input.createdAt) || input.createdAt < 0 ||
       input.deleted !== undefined && typeof input.deleted !== "boolean") throw new ProtocolError("invalid_connection");
   return { id: input.id, connectionId: input.connectionId, label: input.label, protocol: input.protocol,
-    baseUrl: normalizeBaseUrl(input.baseUrl), modelId: input.modelId, accountRegistrationId: input.accountRegistrationId,
+    baseUrl: validatedBaseUrl(input.baseUrl, stored), modelId: input.modelId, accountRegistrationId: input.accountRegistrationId,
     toolsEnabled: input.toolsEnabled, createdAt: input.createdAt, ...(input.deleted ? { deleted: true } : {}) };
 }
 
@@ -88,7 +101,8 @@ export class ConnectionStore {
     const raw = (await this.storage.get(STORAGE_KEY))[STORAGE_KEY];
     if (raw === undefined) return [];
     if (!Array.isArray(raw) || raw.length > 100) throw new ProtocolError("invalid_connection");
-    return raw.map(snapshotConnectionRevision);
+    // Retain previously supported HTTP IPv6 bindings for history and copying to a new revision.
+    return raw.map(input => snapshotConnectionRevision(input, { stored: true }));
   }
   /** Append a revision, accepting an exact duplicate but refusing mutation under an existing ID. */
   save(input: ConnectionRevision): Promise<void> {

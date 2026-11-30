@@ -101,20 +101,23 @@ export async function pageDocumentAction(input: PageDocumentAction): Promise<Pag
     }
     return element.childNodes;
   };
-  const exceedsRendered = (declared: string | null, rendered: number) => {
+  const declaredCount = (declared: string | null) => {
     const count = Number(declared);
-    return Number.isInteger(count) && count > rendered;
+    return Number.isInteger(count) && count > 0 ? count : 0;
   };
+  const collectionTags = new Set(["UL", "OL", "MENU", "TABLE"]);
+  const collectionRoles = new Set(["list", "listbox", "tree", "menu", "menubar", "tablist", "radiogroup", "grid", "treegrid", "table"]);
+  const itemRoles = new Set(["option", "listitem", "treeitem", "menuitem", "menuitemcheckbox", "menuitemradio", "tab", "radio"]);
+  type Collection = { rows: number; items: number; setSize: number; tree: boolean };
   // Produce readable text with Markdown structure while preserving literal code blocks.
   const serialize = () => {
     visited = 0;
     let text = "";
     const omitted = { embedded: 0, collapsed: 0, virtualized: 0 };
-    let rows = 0, items = 0;
     const add = (value: string) => { text += value; if (text.length > maxChars) throw new Error("page_budget_exceeded"); };
     const line = () => { if (text && !text.endsWith("\n")) add("\n"); };
     // Return one for a rendered non-presentation child (ARIA's fallback when no rows/items match).
-    const walk = (node: Node, depth: number, inPre: boolean): number => {
+    const walk = (node: Node, depth: number, inPre: boolean, owner?: Collection): number => {
       checkNode(depth);
       if (node.nodeType === 3) { add(inPre ? node.textContent ?? "" : (node.textContent ?? "").replace(/\s+/g, " ")); return 0; }
       if (node.nodeType !== 1) return 0;
@@ -123,10 +126,15 @@ export async function pageDocumentAction(input: PageDocumentAction): Promise<Pag
       const tag = element.localName.toUpperCase();
       if (embedded.has(tag)) omitted.embedded++;
       if (closedDetails(element) || element.matches('[aria-expanded="false"][aria-controls]')) omitted.collapsed++;
-      const role = element.getAttribute("role");
-      if (role === "row" || tag === "TR") rows++;
-      if (tag === "LI" || role === "option" || role === "listitem" || role === "treeitem" || role === "menuitem") items++;
+      const role = element.getAttribute("role") ?? "";
       const nonPresentation = role === "presentation" || role === "none" ? 0 : 1;
+      const item = role ? itemRoles.has(role) : tag === "LI";
+      const setSize = declaredCount(element.getAttribute("aria-setsize"));
+      if (owner && (role === "row" || (!role && tag === "TR"))) owner.rows++;
+      if (owner && item) {
+        owner.items++;
+        owner.setSize = Math.max(owner.setSize, setSize);
+      }
       if (excluded.has(tag)) return nonPresentation;
       if (tag === "BR") { add("\n"); return nonPresentation; }
       const block = blocks.has(tag);
@@ -140,13 +148,18 @@ export async function pageDocumentAction(input: PageDocumentAction): Promise<Pag
         try { const url = new URL(href, location.href); if (/^https?:$/.test(url.protocol) && !url.username && !url.password) link = url.href; } catch { /* plain link text only */ }
       }
       if (link) add("[");
-      // Subtree totals are differences in traversal order, even for nested collections.
-      const rowsBefore = rows, itemsBefore = items;
+      // Count through wrappers and slots, but start a fresh count inside each nested collection.
+      const rowCount = declaredCount(element.getAttribute("aria-rowcount"));
+      const tree = role === "tree" || (role === "group" && owner?.tree === true);
+      const semanticCollection = tree || (role ? collectionRoles.has(role) : collectionTags.has(tag));
+      const collection = semanticCollection || rowCount || (!item && setSize)
+        ? { rows: 0, items: 0, setSize: item ? 0 : setSize, tree } : undefined;
       let directChildren = 0;
-      for (const child of renderedChildren(element, depth)) directChildren += walk(child, depth + 1, inPre || tag === "PRE");
+      for (const child of renderedChildren(element, depth)) directChildren += walk(child, depth + 1, inPre || tag === "PRE", collection ?? owner);
+      const fallbackCount = semanticCollection ? 0 : directChildren;
       if (element.hasAttribute("data-virtualized") || element.hasAttribute("data-virtualizer") ||
-          exceedsRendered(element.getAttribute("aria-rowcount"), (rows - rowsBefore) || directChildren) ||
-          exceedsRendered(element.getAttribute("aria-setsize"), (items - itemsBefore) || directChildren)) omitted.virtualized++;
+          (collection && (rowCount > (collection.rows || fallbackCount) ||
+            collection.setSize > (collection.items || fallbackCount)))) omitted.virtualized++;
       if (link) add(`](${link.replace(/[()\\\s]/g, char => encodeURIComponent(char))})`);
       if (tag === "PRE") { line(); add("```\n"); }
       if (tag === "TD" || tag === "TH") add("\t");

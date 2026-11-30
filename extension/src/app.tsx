@@ -20,7 +20,7 @@ import { MarkdownAnswer, CopyButton } from "./ui/markdown";
 import { HandoffPanel } from "./ui/handoff-panel";
 import { MaterialCard, TurnMaterials } from "./ui/materials";
 import { ConnectionsSettings, connectionStore } from "./ui/connections";
-import { credentials, type ConnectionRevision } from "./providers/connections";
+import { credentials, isReadOnlyConnection, type ConnectionRevision } from "./providers/connections";
 import { createProviderAdapter } from "./providers/adapter";
 import { ReasoningPicker, effortLabels } from "./ui/reasoning-picker";
 import { executeMode } from "./execution/agent";
@@ -268,7 +268,8 @@ function App() {
   const selectedModel = session?.binding.modelId ?? (usesSubscription ? model : apiConnection?.modelId ?? "");
   const modelAvailable = usesSubscription ? models.some(item => item.id === selectedModel) : !!apiConnection && apiConnection.modelId === selectedModel;
   const accountMatches = !session || (usesSubscription ? session.binding.accountRegistrationId === `${status.clientId}:${status.subject}` : session.binding.accountRegistrationId === apiConnection?.accountRegistrationId);
-  const connectionReady = usesSubscription ? hasTokens : apiConnection?.protocol === "responses" && credentials.has(apiConnection.id);
+  const readOnlyConnection = apiConnection && isReadOnlyConnection(apiConnection);
+  const connectionReady = usesSubscription ? hasTokens : apiConnection && !readOnlyConnection && credentials.has(apiConnection.id);
   // History and draft must both belong to this session before a send can consume either snapshot.
   const canSend = ready && active && !pending && !running && connectionReady && modelAvailable && accountMatches &&
     !pageBusy && draftSession === sessionId && historySession === sessionId;
@@ -283,7 +284,7 @@ function App() {
   const connectionHint = !inExtension ? "当前为界面预览，请在扩展中使用。"
     : !ready ? (notice ? "初始化未完成，请查看设置。" : "正在恢复会话…")
     : !active ? "另一页面正在使用连接，此页可查看历史。"
-    : (storeEdition && selectedConnectionId === "siwc" || apiConnection?.protocol === "chat-completions") ? "此旧连接仅支持查看历史。请添加 Responses API 连接并新建对话。"
+    : (storeEdition && selectedConnectionId === "siwc" || readOnlyConnection) ? "此旧连接仅支持查看历史。请添加 Responses API 连接并新建对话。"
     : !usesSubscription ? (!apiConnection ? "请在设置中添加 Responses API 连接。" : !connectionReady ? "请在设置中恢复原 API Key。" : "")
     : !hasCredentials ? "登录或配置 API 后即可开始对话。"
     : !hasTokens || status.state === "expired" ? "连接需要恢复，请前往设置。"

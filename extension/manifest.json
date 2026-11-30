@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Page2Models · Development",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Browser-only document reading, citations and subscription chat.",
   "homepage_url": "https://github.com/sirius0414/Page2Models-Extension",
   "minimum_chrome_version": "120",

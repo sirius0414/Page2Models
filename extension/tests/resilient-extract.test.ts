@@ -97,6 +97,36 @@ test("ARIA declared counts are compared with visible rows, items or direct non-p
   assert.deepEqual(capture(await pageDocumentAction(page)).scope.omitted, { virtualized: 3 });
 });
 
+test("nested lists, tables and tree groups count rendered members only for their nearest owning collection", async () => {
+  for (const markup of [
+    '<ul aria-setsize="2"><li>Outer<ul><li>Nested</li></ul></li></ul>',
+    '<table aria-rowcount="2"><tbody><tr><td>Outer<table><tr><td>Nested</td></tr></table></td></tr></tbody></table>',
+    '<div role="tree"><div role="treeitem" aria-setsize="2">Outer<div role="group"><span role="treeitem" aria-setsize="1">Nested</span></div></div></div>',
+  ]) {
+    dom(`<main>${markup}</main>`);
+    const { scope, text } = capture(await pageDocumentAction(page));
+    assert.match(text, /Nested/);
+    assert.equal(scope.complete, false);
+    assert.deepEqual(scope.omitted, { virtualized: 1 });
+  }
+});
+
+test("item-level aria-setsize describes the owning collection once", async () => {
+  for (const markup of [
+    '<ul><li aria-setsize="2">First</li><li aria-setsize="2">Second</li></ul>',
+    '<div role="listbox"><div role="presentation"><span role="option" aria-setsize="2">First</span><span role="option" aria-setsize="2">Second</span></div></div>',
+  ]) {
+    const fixture = dom(`<main>${markup}</main>`);
+    const full = capture(await pageDocumentAction(page));
+    assert.equal(full.scope.complete, true);
+    assert.deepEqual(full.scope.omitted ?? {}, {});
+    fixture.document.querySelectorAll("[aria-setsize]").forEach(item => item.setAttribute("aria-setsize", "3"));
+    const partial = capture(await pageDocumentAction(page));
+    assert.equal(partial.scope.complete, false);
+    assert.deepEqual(partial.scope.omitted, { virtualized: 1 });
+  }
+});
+
 test("a landmark inside an unrendered region cannot redirect capture to hidden text", async () => {
   const fixture = dom("<demo-doc><main>Unassigned content</main></demo-doc>");
   const shadow = fixture.document.querySelector("demo-doc")!.attachShadow({ mode: "open" });

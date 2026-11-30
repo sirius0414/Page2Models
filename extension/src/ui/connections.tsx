@@ -1,12 +1,21 @@
 /** Connection settings separate durable configuration from privately stored credentials. */
 import React, { useEffect, useRef, useState } from "react";
-import { ConnectionStore, ExtensionCredentialStore, createConnectionRevision, connectionEndpoint, credentials, normalizeBaseUrl, type ConnectionRevision } from "../providers/connections";
+import { ConnectionStore, ExtensionCredentialStore, createConnectionRevision, connectionEndpoint, credentials,
+  isHttpIpv6Loopback, isReadOnlyConnection, normalizeBaseUrl, type ConnectionRevision } from "../providers/connections";
 
 export const connectionStore = new ConnectionStore();
 // Internal navigation preserves forms while the execution page stays mounted.
 type ConnectionScreen = { type: "list" } | { type: "add" } | { type: "form" } | { type: "detail"; id: string };
 type FormErrors = Partial<Record<"label" | "baseUrl" | "modelId" | "key", string>>;
 const protocolLabel = (protocol: ConnectionRevision["protocol"]) => protocol === "responses" ? "Responses API" : "Chat Completions API";
+const ipv6Hint = "本机 HTTP 服务请使用 http://127.0.0.1 或 http://localhost（浏览器扩展 CSP 不支持 IPv6 字面量）。";
+
+function connectionStatus(connection: ConnectionRevision, detail = false): string {
+  if (connection.deleted) return "已删除";
+  if (isReadOnlyConnection(connection)) return "仅可查看历史";
+  if (!credentials.has(connection.id)) return "待恢复密钥";
+  return detail ? "密钥已配置 · 服务未验证" : "密钥已配置";
+}
 
 /** Reuse credential validation in a disposable store without modifying active credentials. */
 function keyError(value: string): string | undefined {
@@ -53,6 +62,7 @@ export function ConnectionsSettings({ connections, selected, busy, onSelect, onS
   // Keep deleted bindings visible when the active conversation or default choice still refers to them.
   const available = connections.filter(item => !item.deleted || item.id === currentConnectionId || item.id === selected);
   const current = screen.type === "detail" ? connections.find(item => item.id === screen.id) : undefined;
+  const readOnly = current && isReadOnlyConnection(current);
   const missingId = [currentConnectionId, selected].find(id => id && id !== "siwc" && !connections.some(item => item.id === id));
   const search = query.trim().toLocaleLowerCase();
   const filtered = available.filter(item => [item.label, item.modelId, item.baseUrl, protocolLabel(item.protocol)].join(" ").toLocaleLowerCase().includes(search));
@@ -96,10 +106,9 @@ export function ConnectionsSettings({ connections, selected, busy, onSelect, onS
     if (!label.trim() || label.length > 100) errors.label = "请填写连接名称，最多 100 个字符。";
     if (!modelId.trim() || modelId.length > 200) errors.modelId = "请填写服务支持的模型 ID，最多 200 个字符。";
     try {
-      const normalized = normalizeBaseUrl(baseUrl);
-      if (normalized.startsWith("http://[::1]")) errors.baseUrl = "本机 HTTP 服务请使用 http://127.0.0.1 或 http://localhost（浏览器扩展 CSP 不支持 IPv6 字面量）。";
-    }
-    catch { errors.baseUrl = "请填写 HTTPS 根地址（本机 HTTP 请使用 localhost 或 127.0.0.1），不能包含凭据、查询参数或片段。"; }
+      if (isHttpIpv6Loopback(new URL(baseUrl))) errors.baseUrl = ipv6Hint;
+      else normalizeBaseUrl(baseUrl);
+    } catch { errors.baseUrl = "请填写 HTTPS 根地址（本机 HTTP 请使用 localhost 或 127.0.0.1），不能包含凭据、查询参数或片段。"; }
     const credentialError = keyError(key);
     if (credentialError) errors.key = credentialError;
     setFieldErrors(errors); setError("");
@@ -127,7 +136,7 @@ export function ConnectionsSettings({ connections, selected, busy, onSelect, onS
   /** Replenish a revision's key and host permission without replacing its identity. */
   function restoreCredentials(event: React.FormEvent) {
     event.preventDefault();
-    if (!current || current.deleted || current.protocol !== "responses" || disabled) return;
+    if (!current || current.deleted || readOnly || disabled) return;
     const credentialError = keyError(restoreKey);
     if (credentialError) { setError(credentialError); return; }
     setError("");
@@ -167,7 +176,7 @@ export function ConnectionsSettings({ connections, selected, busy, onSelect, onS
           <ProviderIcon subscription /><span className="connection-list-copy"><span className="connection-list-title">ChatGPT<span className="connection-kind">订阅</span></span><span className="connection-list-model">{subscription.modelLabel || "连接后选择模型"}</span><span className="connection-list-footer"><span className={`connection-state ${subscription.ready ? "ready" : ""}`}><i aria-hidden="true" />{subscription.status}</span>{flags("siwc")}</span></span><span className="connection-chevron" aria-hidden="true">›</span>
         </button>}
         {showApi && filtered.map(item => <button key={item.id} className="connection-list-item" onClick={() => navigate({ type: "detail", id: item.id })} aria-label={`查看 ${item.label} 连接详情`}>
-          <ProviderIcon /><span className="connection-list-copy"><span className="connection-list-title">{item.label}<span className="connection-kind">API</span></span><span className="connection-list-model">{item.modelId}</span><span className="connection-list-endpoint">{new URL(item.baseUrl).host} · {item.protocol === "responses" ? "Responses" : "Chat Completions"}</span><span className="connection-list-footer"><span className="connection-state"><i aria-hidden="true" />{item.deleted ? "已删除" : credentials.has(item.id) ? "密钥已配置" : "待恢复密钥"}</span>{flags(item.id)}</span></span><span className="connection-chevron" aria-hidden="true">›</span>
+          <ProviderIcon /><span className="connection-list-copy"><span className="connection-list-title">{item.label}<span className="connection-kind">API</span></span><span className="connection-list-model">{item.modelId}</span><span className="connection-list-endpoint">{new URL(item.baseUrl).host} · {item.protocol === "responses" ? "Responses" : "Chat Completions"}</span><span className="connection-list-footer"><span className="connection-state"><i aria-hidden="true" />{connectionStatus(item)}</span>{flags(item.id)}</span></span><span className="connection-chevron" aria-hidden="true">›</span>
         </button>)}
         {!showSubscription && (!showApi || !filtered.length) && <div className="connection-empty"><p>{query ? "没有匹配的连接" : "还没有 API 连接"}</p><span>{query ? "试试其他名称、模型或地址。" : "添加服务地址和密钥，即可用于新对话。"}</span>{!query && <button className="text-button" disabled={disabled} onClick={() => openForm()}>添加 API 连接</button>}</div>}
       </div>
@@ -189,22 +198,22 @@ export function ConnectionsSettings({ connections, selected, busy, onSelect, onS
         <div className="connection-default-action">{defaultAction("siwc")}<p className="hint">只影响新建对话的默认选择。</p></div>
       </>}
       {screen.type === "detail" && screen.id !== "siwc" && (current ? <>
-        <div className="connection-detail-heading"><ProviderIcon /><div><h2 ref={titleRef} tabIndex={-1} className="connection-page-title">{current.label}</h2><span className="connection-state"><i aria-hidden="true" />{current.deleted ? "已删除" : credentials.has(current.id) ? "密钥已配置 · 服务未验证" : "待恢复密钥"}</span></div></div>
+        <div className="connection-detail-heading"><ProviderIcon /><div><h2 ref={titleRef} tabIndex={-1} className="connection-page-title">{current.label}</h2><span className="connection-state"><i aria-hidden="true" />{connectionStatus(current, true)}</span></div></div>
         <div className="connection-detail-flags">{flags(current.id)}</div>
         <dl className="connection-facts"><div><dt>协议</dt><dd>{protocolLabel(current.protocol)}</dd></div><div><dt>模型</dt><dd>{current.modelId}</dd></div><div><dt>API 根地址</dt><dd>{current.baseUrl}</dd></div><div><dt>工具能力</dt><dd>{current.toolsEnabled ? "已声明支持工具调用" : "仅 Fast"}</dd></div></dl>
-        {!current.deleted && current.protocol === "responses" ? <form className="settings-card connection-credential-form" onSubmit={restoreCredentials}>
+        {!current.deleted && !readOnly ? <form className="settings-card connection-credential-form" onSubmit={restoreCredentials}>
           <h3>{credentials.has(current.id) ? "更新密钥" : "恢复连接密钥"}</h3>
           <label htmlFor="restore-api-key">API Key</label><input id="restore-api-key" type="password" autoComplete="off" value={restoreKey} onChange={event => setRestoreKey(event.target.value)} disabled={disabled} aria-describedby="restore-key-hint" />
           <p className="hint" id="restore-key-hint">{retentionHint}</p>
           {error && <p className="connection-local-error" role="alert">{error}</p>}
           <button className="compact-button" type="submit" disabled={disabled || !restoreKey.trim()}>{saving ? "正在保存…" : "保存密钥并恢复权限"}</button>
-        </form> : <p className="connection-local-error">此连接仅可查看历史。请为支持 Responses 的服务另建连接。</p>}
+        </form> : <p className="connection-local-error">此连接仅可查看历史。{isHttpIpv6Loopback(new URL(current.baseUrl)) ? ipv6Hint : "请为支持 Responses 的服务另建连接。"}</p>}
         {credentials.has(current.id) && <button className="text-button" disabled={disabled} onClick={() => {
           setSaving(true); setError("");
           void credentials.remove(current.id).then(async () => { await onSaved(); onNotice("已清除此连接保存的密钥，配置和历史仍保留。"); })
             .catch(() => setError("密钥清除失败，请检查浏览器存储后重试。")).finally(() => setSaving(false));
         }}>清除此连接密钥</button>}
-        <div className="connection-detail-actions">{defaultAction(current.id, !!current.deleted || current.protocol !== "responses")}<button className="compact-button" disabled={disabled} onClick={() => openForm(current)}>修改并另存连接</button></div>
+        <div className="connection-detail-actions">{defaultAction(current.id, !!current.deleted || readOnly)}<button className="compact-button" disabled={disabled} onClick={() => openForm(current)}>修改并另存连接</button></div>
         <p className="hint">修改配置将另存为新连接，原连接与已有对话保留。Think 需要服务支持 Responses 托管网页搜索。</p>
       </> : <><h2 ref={titleRef} tabIndex={-1} className="connection-page-title">连接配置缺失</h2><p className="hint">原连接配置不在本机记录中。新连接可用于新对话，不会改写已有对话的绑定。</p></>)}
       {screen.type === "form" && <form className="settings-card connection-editor" onSubmit={saveConnection} noValidate>

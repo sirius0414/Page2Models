@@ -261,6 +261,21 @@ test("API-only edition adds a Responses connection directly and keeps old Chat C
   assert.equal(permissionRequests.length, 0);
 });
 
+test("old IPv6 HTTP bindings can be copied and the form explains how to correct the address", async () => {
+  const legacy = { ...connection(), baseUrl: "http://[::1]:11434/v1" };
+  await act(async () => root.render(React.createElement(ConnectionsSettings, props([legacy]))));
+  await click("查看 工作 API 连接详情");
+  assert.equal(control("设为新对话默认").disabled, true);
+  assert.equal(container.querySelector("#restore-api-key"), null);
+  await click("修改并另存连接");
+  await fill("#api-key", "test-key");
+  await click("保存为新连接");
+  assert.equal(container.querySelector("#api-base-error")?.textContent,
+    "本机 HTTP 服务请使用 http://127.0.0.1 或 http://localhost（浏览器扩展 CSP 不支持 IPv6 字面量）。");
+  assert.deepEqual(permissionRequests, []);
+  assert.equal(storageWrites, 0);
+});
+
 test("opening an old subscription binding in the store edition offers only API connections", async () => {
   await act(async () => root.render(React.createElement(ConnectionsSettings, {
     ...props(), selected: "", currentConnectionId: "siwc", focusConnection: { id: "siwc", request: 1 }, subscription: undefined,

@@ -4,7 +4,7 @@
 
 | 命令 | 内容 |
 | --- | --- |
-| `npm run build:store` | 构建 API Key 版到 `extension/dist-store/` 并生成 `release/Page2Models-0.3.0-chrome.zip`。 |
+| `npm run build:store` | 构建 API Key 版到 `extension/dist-store/` 并生成 `release/Page2Models-0.3.1-chrome.zip`。 |
 | `npm run build:dev` 或 `npm run build` | 构建含实验性订阅登录的开发版到 `extension/dist/`。 |
 | `npm run validate` | 类型检查、单元与集成回归、原 OAuth PoC 测试，以及两种实际构建和商店包检查。 |
 
@@ -14,7 +14,7 @@
 
 自定义连接只创建 Responses API 请求，Fast 不声明工具，Think 声明服务端 `web_search` 和扩展本机 `read_material`。后者只接受当前会话已有材料。旧 Chat Completions 连接为只读，旧搜索结果可以在历史查看。模型与 API 地址绑定到会话的连接版本。
 
-每轮发送或诊断验证都要确认接收服务、页面和数据范围。Chrome 需要访问权限时从同意手势申请当前主机权限，采集前后会核对标签页、文档和导航状态。引用进入草稿后由用户决定何时发送。来源定位依实际材料、文档身份和唯一文本匹配完成。
+发送确认按网页范围、接收服务的 origin 和托管搜索权限保存在 `chrome.storage.session`。同一浏览器会话中，确认可用于当前文档的后续提问。如果确认时已选择「记住此站点」，同源页面也可复用。Chrome 需要访问权限时从同意手势申请当前主机权限，采集前后会核对标签页、文档和导航状态。引用进入草稿后由用户决定何时发送。来源定位依实际材料、文档身份和唯一文本匹配完成。
 
 开发版的 OAuth PoC 保存在 `poc/siwc-extension`。完整订阅实现被排除在商店包之外。开发流在浏览器内处理回环回调和令牌，官方支持边界见[开发版隐私与接入说明](PRIVACY-DEV.md)。
 
