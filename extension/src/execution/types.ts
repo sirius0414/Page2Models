@@ -2,6 +2,8 @@
 import { isReasoningEffort, type ReasoningEffort } from "../providers/reasoning";
 import { snapshotAttachments, type AttachmentRef } from "../materials/attachments";
 import { snapshotPageIdentities, snapshotDocumentIdentity, snapshotMaterials, type DocumentIdentity, type MaterialSnapshot } from "../materials/types";
+import { ExecutionError } from "./failure-codes";
+export { ExecutionError } from "./failure-codes";
 
 export type TurnStatus = "queued" | "running" | "completed" | "cancelled" | "failed" | "interrupted";
 /** Fast uses supplied context; Think may request registered read-only tools. */
@@ -77,11 +79,6 @@ export interface TurnEvent {
   at: number;
   delta?: string;
   errorCode?: string;
-}
-
-/** Carries a stable application code for callers to classify without raw diagnostics. */
-export class ExecutionError extends Error {
-  constructor(public readonly code: string) { super(code); this.name = "ExecutionError"; }
 }
 
 /** Terminal turns cannot accept additional output or resume provider execution. */

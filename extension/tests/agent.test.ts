@@ -3,7 +3,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { IDBFactory } from "fake-indexeddb";
 import { createProviderAdapter, type ProviderAdapter, type ToolCall } from "../src/providers/adapter";
-import { type ProviderProtocol } from "../src/providers/connections";
 import { ToolRunner } from "../src/tools/runner";
 import { executeMode } from "../src/execution/agent";
 import { prepareContext, externalManifest } from "../src/execution/context";
@@ -33,8 +32,8 @@ function sse(values: unknown[]): Response {
 function answer(text: string): Response {
   return sse([{ type: "response.output_text.delta", delta: text }, { type: "response.completed", response: { status: "completed", output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text }] }] } }]);
 }
-function call(protocol: ProviderProtocol, value: ToolCall): Response {
-  const item = { type: "function_call", id: `item-${value.id}`, call_id: value.id, name: value.name, arguments: value.arguments, ...(protocol === "siwc" ? { namespace: "page2models" } : {}) };
+function call(value: ToolCall): Response {
+  const item = { type: "function_call", id: `item-${value.id}`, call_id: value.id, name: value.name, arguments: value.arguments };
   return sse([{ type: "response.output_item.added", output_index: 0, item: { ...item, arguments: "" } },
     { type: "response.function_call_arguments.delta", output_index: 0, item_id: item.id, delta: value.arguments },
     { type: "response.output_item.done", output_index: 0, item },
@@ -42,24 +41,24 @@ function call(protocol: ProviderProtocol, value: ToolCall): Response {
 }
 const materialCall: ToolCall = { id: "read-1", name: "read_material", arguments: JSON.stringify({materialVersionId: "current", start: null, end: null}) };
 
-for (const protocol of ["siwc", "responses"] as const) test(`${protocol} Think pairs only saved material after hosted search, restores citations and can continue in Fast`, async () => {
+test(`Responses Think pairs only saved material after hosted search, restores citations and can continue in Fast`, async () => {
   const { repository, storage, owner, runner } = await setup();
-  const connection = { ...binding, connectionRevisionId: protocol === "siwc" ? "siwc:account" : "api:custom" };
+  const connection = { ...binding, connectionRevisionId: "api:custom" };
   const page = await createMaterialSnapshot({ kind: "page", source: {
     url: "https://docs.example.com/intro", title: "Introduction", tabId: 1, frameId: 0,
     documentId: "intro", navigationEpoch: 0, documentKey: "intro",
   }, capturedAt: 100, text: "Saved page about cancellation.", scope: { kind: "main", complete: true, description: "Main article" } });
   const hosted = { id: "ws_1", type: "web_search_call", status: "completed", action: { type: "search", query: "Cancellation API" } };
   const reasoning = { id: "rs_1", type: "reasoning", summary: [], encrypted_content: "opaque" };
-  const local = { id: "fc_1", type: "function_call", call_id: "local_1", ...(protocol === "siwc" ? {namespace: "page2models"} : {}), name: "read_material",
+  const local = { id: "fc_1", type: "function_call", call_id: "local_1", name: "read_material",
     arguments: JSON.stringify({ materialVersionId: page.id, start: null, end: null }) };
   const citation = { type: "url_citation", url: "https://example.org/guide", title: "Guide", start_index: 0, end_index: 5 };
   const message = { id: "msg_1", type: "message", role: "assistant", content: [
     { type: "output_text", text: "Guide agrees with the saved page [E1].", annotations: [citation] },
   ] };
   const requests: Record<string, any>[] = [];
-  const adapter = createProviderAdapter({ protocol, baseUrl: "https://model.example/v1", getCredential: () => "fixture", fetch: async (url, init) => {
-    assert.equal(String(url), protocol === "siwc" ? "https://api.openai.com/v1/responses" : "https://model.example/v1/responses");
+  const adapter = createProviderAdapter({ protocol: "responses", baseUrl: "https://model.example/v1", getCredential: () => "fixture", fetch: async (url, init) => {
+    assert.equal(String(url), "https://model.example/v1/responses");
     assert.equal(init?.redirect, "error"); assert.equal(init?.credentials, "omit");
     requests.push(JSON.parse(String(init?.body)));
     if (requests.length === 1) return sse([
@@ -81,8 +80,7 @@ for (const protocol of ["siwc", "responses"] as const) test(`${protocol} Think p
     assert.equal(request.store, false);
     assert.equal(request.tools[0].type, "web_search");
     assert.equal(request.tools.length, 2);
-    if (protocol === "siwc") assert.deepEqual(request.tools[1].tools.map((tool: {name: string}) => tool.name), ["read_material"]);
-    else assert.equal(request.tools[1].name, "read_material");
+    assert.equal(request.tools[1].name, "read_material");
   }
   assert.deepEqual(requests[1].input.slice(-4, -1), [reasoning, hosted, local]);
   const result = requests[1].input.at(-1);
@@ -107,21 +105,21 @@ for (const protocol of ["siwc", "responses"] as const) test(`${protocol} Think p
   reopened.close();
 });
 
-test("subscription Think keeps capability, authentication and network failures distinct without running local search", async () => {
+test("Responses Think keeps capability, authentication and network failures distinct without running local search", async () => {
   const cases: [string, () => Response][] = [
     ["hosted_web_search_unavailable", () => Response.json({ error: {
       code: "invalid_request_error", message: "Web search is not supported by this model.",
     } }, { status: 400 })],
     ["auth_required", () => new Response(null, { status: 401 })],
     ["provider_unavailable", () => { throw new TypeError("network unavailable"); }],
-    ["unsupported_tool_call", () => call("siwc", {...materialCall, name: "web_search"})],
+    ["unsupported_tool_call", () => call({...materialCall, name: "web_search"})],
   ];
   for (const [expected, respond] of cases) {
     const { repository, owner, runner } = await setup();
     let requests = 0, localCalls = 0;
-    const adapter = createProviderAdapter({ protocol: "siwc", getCredential: () => "fixture",
+    const adapter = createProviderAdapter({ protocol: "responses", baseUrl: "https://model.example/v1", getCredential: () => "fixture",
       fetch: async () => { requests++; return respond(); } });
-    const turn = await runner.run({ ...input(), binding: { ...binding, connectionRevisionId: "siwc:account" } },
+    const turn = await runner.run(input(),
       context => executeMode({ repository, context, adapter, messages: [{ role: "user", content: "Search the docs" }],
         toolRunner: { execute: async () => { localCalls++; throw new Error("unexpected local call"); } } }));
     assert.equal(turn.errorCode, expected);
@@ -152,7 +150,7 @@ test("request id replay cannot change frozen mode", async () => {
 
 test("Fast rejects unexpected tool calls without invoking the tool executor", async () => {
   const { repository, owner, runner } = await setup(); let toolCalls = 0;
-  const adapter = createProviderAdapter({ protocol: "responses", baseUrl: "https://api.example.com/v1", getCredential: () => "SECRET", fetch: async () => call("responses", materialCall) });
+  const adapter = createProviderAdapter({ protocol: "responses", baseUrl: "https://api.example.com/v1", getCredential: () => "SECRET", fetch: async () => call(materialCall) });
   const turn = await runner.run(input("fast"), context => executeMode({ repository, context, adapter, messages: [{ role: "user", content: "Hello" }],
     toolRunner: { execute: async () => { toolCalls++; return { status: "succeeded", sources: [], output: "unused" }; } } }));
   assert.equal(turn.status, "failed"); assert.equal(turn.errorCode, "fast_tool_call_received"); assert.equal(toolCalls, 0);
@@ -161,7 +159,7 @@ test("Fast rejects unexpected tool calls without invoking the tool executor", as
 
 test("cancelling a pending tool closes its persisted status and prevents late continuation", async () => {
   const { repository, owner, runner } = await setup(); const started = deferred(), release = deferred(); let requests = 0;
-  const adapter = createProviderAdapter({ protocol: "responses", baseUrl: "https://api.example.com/v1", getCredential: () => "SECRET", fetch: async () => { requests++; return call("responses", materialCall); } });
+  const adapter = createProviderAdapter({ protocol: "responses", baseUrl: "https://api.example.com/v1", getCredential: () => "SECRET", fetch: async () => { requests++; return call(materialCall); } });
   const task = runner.run(input(), context => executeMode({ repository, context, adapter, messages: [{ role: "user", content: "Question" }], toolRunner: {
     execute: async () => { started.resolve(); await release.promise; return { status: "succeeded", sources: [], output: "late result" }; },
   } }));
@@ -178,7 +176,7 @@ test("cancelling a pending tool closes its persisted status and prevents late co
 
 test("tool result persistence failure prevents model continuation and keeps failed state", async () => {
   const { repository, owner, runner } = await setup(); let requests = 0;
-  const adapter = createProviderAdapter({ protocol: "responses", baseUrl: "https://api.example.com/v1", getCredential: () => "SECRET", fetch: async () => { requests++; return call("responses", materialCall); } });
+  const adapter = createProviderAdapter({ protocol: "responses", baseUrl: "https://api.example.com/v1", getCredential: () => "SECRET", fetch: async () => { requests++; return call(materialCall); } });
   // Fail the result write, after the tool has already started, at the persistence boundary.
   const save = repository.saveAgentState.bind(repository);
   repository.saveAgentState = (state, signal) => {
@@ -233,7 +231,7 @@ test("tool output and growing input budgets stop before another model request", 
     { output: "x".repeat(8000), question: "q".repeat(94_000), error: "agent_input_budget_exceeded" },
   ]) {
     const { repository, owner, runner } = await setup(); let requests = 0;
-    const adapter = createProviderAdapter({ protocol: "responses", baseUrl: "https://api.example.com/v1", getCredential: () => "SECRET", fetch: async () => { requests++; return call("responses", materialCall); } });
+    const adapter = createProviderAdapter({ protocol: "responses", baseUrl: "https://api.example.com/v1", getCredential: () => "SECRET", fetch: async () => { requests++; return call(materialCall); } });
     const turn = await runner.run(input(), context => executeMode({ repository, context, adapter,
       messages: [{ role: "user", content: question }],
       toolRunner: { execute: async () => ({ status: "succeeded", sources: [], output }) } }));
@@ -262,7 +260,7 @@ test("tool failure is preserved while Think may answer the supported portion", a
   const { repository, owner, runner } = await setup(); let requests = 0;
   const adapter = createProviderAdapter({ protocol: "responses", baseUrl: "https://api.example.com/v1", getCredential: () => "SECRET", fetch: async (_url, init) => {
     requests++;
-    if (requests === 1) return call("responses", materialCall);
+    if (requests === 1) return call(materialCall);
     assert.ok(String(init?.body).includes("material_not_found"));
     return answer("Search failed; I can only explain the current material.");
   } });
@@ -280,7 +278,7 @@ test("replayed call IDs return the persisted result without new tool I/O", async
     const { repository, owner, runner } = await setup(); let requests = 0, tools = 0;
     const adapter = createProviderAdapter({ protocol: "responses", baseUrl: "https://api.example.com/v1", getCredential: () => "SECRET", fetch: async (_url, init) => {
       requests++;
-      if (requests <= 2) return call("responses", materialCall);
+      if (requests <= 2) return call(materialCall);
       const body = JSON.parse(String(init?.body));
       assert.equal(body.input.filter((item: { type?: string }) => item.type === "function_call").length, 1, "protocol transcript is paired and deduplicated");
       return answer("Finished with the saved result.");
@@ -300,7 +298,7 @@ test("a continuation rejected by credential or permission checks leaves fetched 
     text:"FETCHED_BUT_NOT_RECEIVED", capturedAt:100, scope:{kind:"main",complete:true,description:"Visible content"}});
   const adapter = createProviderAdapter({ protocol: "responses", baseUrl: "https://api.example.com/v1",
     getCredential: () => { if (++credentials === 2) throw new ExecutionError("api_permission_required"); return "SECRET"; },
-    fetch: async () => { network++; return call("responses", {...materialCall, arguments: JSON.stringify({materialVersionId:page.id})}); },
+    fetch: async () => { network++; return call({...materialCall, arguments: JSON.stringify({materialVersionId:page.id})}); },
   });
   const turn = await runner.run(input(), context => executeMode({ repository, context, adapter, messages: [{ role: "user", content: "Question" }],
     toolRunner: new ToolRunner({ turnId: context.turn.id, materials: [page] }) }));

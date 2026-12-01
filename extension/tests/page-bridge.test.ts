@@ -9,78 +9,7 @@ import { authorizeSend } from "../src/execution/preflight";
 import { createConnectionRevision } from "../src/providers/connections";
 import type { DocumentIdentity } from "../src/materials/types";
 
-/** Minimal event bus lets tests inject browser lifecycle events in a controlled order. */
-function event() {
-  const listeners: ((...args: any[]) => any)[] = [];
-  return { addListener: (fn: (...args: any[]) => any) => listeners.push(fn), removeListener: (fn: (...args: any[]) => any) => { const i = listeners.indexOf(fn); if (i >= 0) listeners.splice(i, 1); }, emit: (...args: any[]) => listeners.map(fn => fn(...args)), listeners };
-}
-const tick = () => new Promise(resolve => setTimeout(resolve, 0));
-let harnessSequence = 0;
-/** Create isolated browser/storage doubles and load a fresh worker module per scenario. */
-async function harness(seed: { session?: Record<string, any>; local?: Record<string, any>; origins?: string[]; selectionText?: string; denyHostRequest?: boolean } = {}) {
-  const session: Record<string, any> = structuredClone(seed.session ?? {});
-  const local: Record<string, any> = structuredClone(seed.local ?? {});
-  const origins = new Set<string>(seed.origins);
-  const permissionRequests: string[][] = [];
-  const frames = new Map<number, { url: string; documentId: string; documentLifecycle: string }>([[1, { url: "https://private.example/doc-a", documentId: "doc-a", documentLifecycle: "active" }]]);
-  const tabs = new Map<number, any>([[1, { id: 1, url: "https://private.example/doc-a", title: "A", status: "complete", windowId: 1 }]]);
-  const onMessage = event();
-  let active = 1;
-  let injectionCalls = 0;
-  let beforeInjectionReturn: (() => Promise<void>) | undefined;
-  let beforeFrameRead: (() => Promise<void>) | undefined;
-  const nav = { onBeforeNavigate: event(), onCommitted: event(), onHistoryStateUpdated: event(), onReferenceFragmentUpdated: event(), getFrame: async ({ tabId }: { tabId: number }) => { const before = beforeFrameRead; beforeFrameRead = undefined; if (before) await before(); return frames.get(tabId); } };
-  const permissions = {
-    getAll: async () => ({ origins: [...origins] }), onRemoved: event(), contains: async ({ origins: requested }: { origins: string[] }) => requested.every(value => origins.has(value)),
-    request: async ({ origins: requested }: { origins: string[] }) => {
-      permissionRequests.push(requested);
-      if (seed.denyHostRequest) return false;
-      requested.forEach(value => origins.add(value));
-      return true;
-    },
-    remove: async ({ origins: requested }: { origins: string[] }) => { requested.forEach(value => origins.delete(value)); permissions.onRemoved.emit({ origins: requested }); return true; },
-  };
-  const storage = (data: Record<string, any>) => ({ remove: async (key: string) => { delete data[key]; }, setAccessLevel: async () => {}, get: async (key: string) => ({ [key]: structuredClone(data[key]) }), set: async (input: Record<string, any>) => { Object.assign(data, structuredClone(input)); } });
-  const api = {
-    runtime: { id: "extension-test", getURL: (path: string) => `chrome-extension://extension-test/${path}`, onMessage, onInstalled: event(), onStartup: event(), sendMessage: async (message: Record<string, unknown>) => {
-      if (message.channel !== "page2models.pages") return;
-      try { return { ok: true, value: await request(String(message.type), message) }; }
-      catch (error) { return { ok: false, error: (error as Error).message }; }
-    } },
-    storage: { session: storage(session), local: storage(local) },
-    permissions, webNavigation: nav,
-    tabs: { get: async (id: number) => { if (!tabs.has(id)) throw new Error("no tab"); return tabs.get(id); }, query: async (query: { active?: boolean }) => query.active ? [tabs.get(active)] : [...tabs.values()], update: async (id: number) => { active = id; return tabs.get(id); }, create: async ({ url }: { url: string }) => ({ id: 99, url }), onRemoved: event(), onUpdated: event(), onActivated: event() },
-    windows: { update: async () => {}, onFocusChanged: event() },
-    sidePanel: { open: async () => {} }, action: { onClicked: event() }, commands: { onCommand: event() },
-    contextMenus: { onClicked: event(), removeAll: (cb: () => void) => cb(), create: (_: unknown, cb: () => void) => cb() },
-    scripting: { executeScript: async ({ target, args }: any) => {
-      injectionCalls++;
-      const input = args[0];
-      const value = input.action === "locate" ? { ok: true, status: "located" } : {
-        ok: true, url: frames.get(target.tabId)?.url, title: "A", text: input.mode === "selection" ? seed.selectionText ?? "  selected code" : "Document A body",
-        contentHash: "a".repeat(64), scope: { kind: input.mode === "selection" ? "selection" : "main", complete: true, description: "Read main region" },
-        ...(input.mode === "selection" ? { anchor: { exact: seed.selectionText ?? "  selected code", prefix: "", suffix: "", start: 0, end: (seed.selectionText ?? "  selected code").length } } : {}),
-      };
-      if (beforeInjectionReturn) await beforeInjectionReturn();
-      return [{ documentId: target.documentIds[0], frameId: 0, result: value }];
-    } },
-  };
-  (globalThis as any).chrome = api;
-  const { installPageWorker } = await import(`../src/pages/worker.ts?test=${++harnessSequence}`);
-  installPageWorker();
-  // Use the same versioned request envelope and trusted sender shape as the real UI.
-  async function request(type: string, data: Record<string, unknown> = {}, sender: any = { id: api.runtime.id, url: api.runtime.getURL("index.html") }): Promise<any> {
-    return new Promise((resolve, reject) => {
-      const handled = onMessage.listeners[0]({ channel: "page2models.pages", version: 1, type, ...data }, sender, (response: any) => response.ok ? resolve(response.value) : reject(new Error(response.error)));
-      if (handled === undefined) { /* synchronous rejection calls respond */ }
-    });
-  }
-  async function navigate(url: string, doc = "doc-a", kind: "onCommitted" | "onHistoryStateUpdated" = "onHistoryStateUpdated") {
-    frames.set(1, { url, documentId: doc, documentLifecycle: "active" }); tabs.get(1).url = url;
-    nav[kind].emit({ tabId: 1, frameId: 0, url, documentId: doc }); await tick();
-  }
-  return { api, request, navigate, session, local, origins, permissionRequests, tabs, frames, get injectionCalls() { return injectionCalls; }, setBeforeInjectionReturn(fn: () => Promise<void>) { beforeInjectionReturn = fn; }, setBeforeFrameRead(fn: () => Promise<void>) { beforeFrameRead = fn; }, setActive(id: number) { active = id; } };
-}
+import { harness, tick } from "./fixtures/page-worker";
 
 test("public catalog is exact host/path and rejects sensitive query or lookalike origins", () => {
   assert.equal(isKnownPublicDocument("https://developer.mozilla.org/en-US/docs/Web/API"), true);
@@ -139,20 +68,6 @@ test("Send requests missing browser access in its click and authorizes only the 
   assert.deepEqual(await h.request("sites"), []);
   await h.navigate("https://private.example/doc-b");
   assert.equal((await getCurrentPage())!.permission, "required");
-});
-
-test("subscription Think only needs consent for the displayed document", async () => {
-  const h = await harness();
-  const page = (await getCurrentPage())!;
-  const sending = authorizeSend(page, undefined, "think");
-  assert.deepEqual(h.permissionRequests, [["https://private.example/*"]], "prompt within the Send gesture");
-  await sending;
-  assert.equal((await capturePage(page.identity)).text, "Document A body");
-  assert.deepEqual([...h.origins], ["https://private.example/*"]);
-
-  const denied = await harness({ denyHostRequest: true });
-  await assert.rejects(authorizeSend((await getCurrentPage())!, undefined, "think"), /page_permission_denied/);
-  assert.equal(denied.injectionCalls, 0);
 });
 
 test("Responses Think uses the configured model host and document grants exclusively", async () => {
@@ -333,9 +248,12 @@ test("unrelated browser navigation does not collect its metadata", async () => {
   assert.equal(JSON.stringify(h.session).includes("unrelated.example"), false);
 });
 
-test("revocation of an unrelated origin preserves a document's activeTab grant", async () => {
+test("the toolbar click opens the sidebar synchronously and its activeTab grant survives an unrelated revocation", async t => {
   const h = await harness(); await h.request("current");
-  h.api.action.onClicked.emit(h.tabs.get(1)); await tick(); await tick();
+  const open = t.mock.method(h.api.sidePanel, "open");
+  h.api.action.onClicked.emit(h.tabs.get(1));
+  assert.deepEqual(open.mock.calls[0]?.arguments, [{ windowId: 1 }]);
+  await tick(); await tick();
   const page = await h.request("current");
   assert.equal(page.browserPermission, true);
   await h.request("grant", { identity: page.identity });
@@ -557,16 +475,19 @@ test("selected background tabs retain exact document identities and do not activ
   const pages = await h.request("list_tabs",{windowId:1}) as PageInfo[];
   const secondary = pages.find(item => item.identity.tabId === 2)!;
   assert.ok(secondary);
+  const disclosure = { recipient: "https://model.example", mode: "fast", confirmed: true, rememberSite: false };
+  await assert.rejects(h.request("capture_selected", { identity: secondary.identity }), /page_invalid_message/);
   assert.equal(h.injectionCalls,0);
-  await assert.rejects(h.request("capture_selected",{identity:secondary.identity}),/page_permission_required/);
-  await h.api.permissions.request({origins:["https://second.example/*"]});
+  await assert.rejects(h.request("capture_selected",{identity:secondary.identity, disclosure}),/page_permission_required/);
+  await h.api.permissions.request({origins:["https://second.example/*", "https://model.example/*"]});
   await h.request("grant_selected",{identity:secondary.identity,addedBrowserPermission:true});
-  const captured=await h.request("capture_selected",{identity:secondary.identity});
+  await assert.rejects(h.request("capture_selected", {identity: secondary.identity, disclosure: { ...disclosure, confirmed: false }}), /page_permission_revoked/);
+  const captured=await h.request("capture_selected",{identity:secondary.identity, disclosure});
   assert.equal(captured.source.documentId,"second-v1");
   assert.equal((await h.request("current")).identity.tabId,1);
   await assert.rejects(h.request("capture",{identity:secondary.identity}),/page_document_changed/);
   h.frames.set(2,{url:"https://second.example/reference",documentId:"second-v2",documentLifecycle:"active"});
-  await assert.rejects(h.request("capture_selected",{identity:secondary.identity}),/page_document_changed/);
+  await assert.rejects(h.request("capture_selected",{identity:secondary.identity, disclosure}),/page_document_changed/);
   const restored = await h.request("reopen_page",{identity:secondary.identity,windowId:1});
   assert.equal(restored.identity.documentId,"second-v2");
   assert.equal(restored.permission,"required");

@@ -168,10 +168,10 @@ export function ComposerAddMenu({ tabs, disabled, canCapture, canNewChat, onTogg
   </div>;
 }
 
-export function ChatMenu({ sessions, currentId, canSwitch, onSession, onHistory, onSettings, onMaterials, triggerRef }: {
+export function ChatMenu({ sessions, currentId, canSwitch, onSession, onHistory, onSettings, onMaterials, onHandoff, onNewChat, triggerRef }: {
   sessions: { id: string; title: string }[]; currentId: string; canSwitch: boolean;
   onSession: (id: string) => void; onHistory: () => void; onSettings: () => void; onMaterials: () => void;
-  triggerRef?: React.Ref<HTMLButtonElement>;
+  onHandoff?: () => void; onNewChat?: () => void; triggerRef?: React.Ref<HTMLButtonElement>;
 }) {
   const menu = usePanelMenu("below");
   useImperativeHandle(triggerRef, () => menu.trigger.current!, [menu.trigger]);
@@ -187,6 +187,8 @@ export function ChatMenu({ sessions, currentId, canSwitch, onSession, onHistory,
           checked={currentId === session.id} disabled={!canSwitch && currentId !== session.id}
           onClick={() => execute(() => onSession(session.id))}><span className="sidebar-row-title">{session.title}</span></MenuRow>)}
         <hr /></>}
+      <MenuRow icon="compose" disabled={!onNewChat} onClick={() => onNewChat && execute(onNewChat)}>新建对话</MenuRow>
+      <MenuRow icon="pages" disabled={!onHandoff} onClick={() => onHandoff && execute(onHandoff)}>交接给 Agent</MenuRow>
       <MenuRow icon="history" onClick={() => execute(onHistory)}>全部历史</MenuRow>
       <MenuRow icon="pages" onClick={() => execute(onMaterials)}>会话材料</MenuRow>
       <MenuRow icon="settings" onClick={() => execute(onSettings)}>设置</MenuRow>

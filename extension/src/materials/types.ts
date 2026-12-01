@@ -1,6 +1,9 @@
 /** Material schemas, validation, and deterministic identities for captured source text. */
 import type { AttachmentRef, SharedPage } from "./attachments";
 import type { ReasoningEffort } from "../providers/reasoning";
+import { ExecutionError } from "../execution/failure-codes";
+import type { ExtractScope, OmittedRegions } from "../pages/extract";
+export type { ExtractScope, OmittedRegions } from "../pages/extract";
 
 /** Browser identity is distinct from both a URL and a captured content version. */
 export interface DocumentIdentity {
@@ -30,7 +33,7 @@ export interface MaterialSnapshot {
   capturedAt: number;
   contentHash: string;
   text: string;
-  scope: { kind: "main" | "body" | "selection"; complete: boolean; description: string };
+  scope: ExtractScope;
   anchor?: TextAnchor;
 }
 
@@ -99,6 +102,16 @@ export function sameDocument(a: DocumentIdentity, b: DocumentIdentity): boolean 
     a.documentId === b.documentId && a.navigationEpoch === b.navigationEpoch && a.documentKey === b.documentKey;
 }
 
+const regionKinds = ["embedded", "collapsed", "virtualized"] as const;
+/** An incomplete page is usable only when its capture records bounded omission counts. */
+export function isAcceptableMaterialScope({ kind, scope }: MaterialSnapshot): boolean {
+  const { omitted } = scope;
+  if (omitted === undefined) return scope.complete;
+  if (scope.complete || kind !== "page" || !omitted || typeof omitted !== "object" || Array.isArray(omitted)) return false;
+  const counts = regionKinds.map(key => omitted[key]).filter(count => count !== undefined);
+  return counts.length > 0 && counts.every(count => Number.isSafeInteger(count) && count >= 1 && count <= 100_000);
+}
+
 /** Validate and copy the closed material schema, including any selection anchor. */
 export function snapshotMaterial(input: MaterialSnapshot): MaterialSnapshot {
   if (!input || !validString(input.id, 200) || !validString(input.materialId, 200) ||
@@ -107,11 +120,19 @@ export function snapshotMaterial(input: MaterialSnapshot): MaterialSnapshot {
       !validString(input.text, 100_000) || !input.scope || !["main", "body", "selection"].includes(input.scope.kind) ||
       typeof input.scope.complete !== "boolean" || !validString(input.scope.description, 2000) ||
       (input.kind === "selection") !== (input.scope.kind === "selection")) throw new MaterialError("invalid_material");
+  if (!isAcceptableMaterialScope(input)) throw new ExecutionError("material_scope_incomplete");
+  // Project in fixed order so equal omissions produce the same immutable version ID.
+  const omitted: OmittedRegions = {};
+  for (const key of regionKinds) {
+    const count = input.scope.omitted?.[key];
+    if (count !== undefined) omitted[key] = count;
+  }
   const snapshot: MaterialSnapshot = {
     id: input.id, materialId: input.materialId, kind: input.kind,
     source: { ...snapshotDocumentIdentity(input.source), title: input.source.title },
     capturedAt: input.capturedAt, contentHash: input.contentHash, text: input.text,
-    scope: { kind: input.scope.kind, complete: input.scope.complete, description: input.scope.description },
+    scope: { kind: input.scope.kind, complete: input.scope.complete, description: input.scope.description,
+      ...(input.scope.omitted ? { omitted } : {}) },
   };
   if (input.anchor !== undefined) {
     const anchor = input.anchor;

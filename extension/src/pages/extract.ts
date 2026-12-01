@@ -1,8 +1,14 @@
 /** Isolated DOM capture and exact source relocation, with bounded traversal and output. */
 /** These data-only types also describe the result of an isolated-world injection. */
+export interface OmittedRegions {
+  embedded?: number;
+  collapsed?: number;
+  virtualized?: number;
+}
 export interface ExtractScope {
   kind: "main" | "body" | "selection";
   complete: boolean;
+  omitted?: OmittedRegions;
   description: string;
 }
 /** Preserve the quote, neighboring text, and original UTF-16 offsets for relocation. */
@@ -38,88 +44,134 @@ export async function pageDocumentAction(input: PageDocumentAction): Promise<Pag
   // A failed lookup must not leave an earlier location looking like this match.
   if (input.action === "locate") clearHighlight();
   if (location.href !== input.expectedUrl) return fail("document_changed");
-  if (!/^https?:$/.test(location.protocol) || !["text/html", "application/xhtml+xml"].includes(document.contentType) || !document.body || document.querySelector('embed[type="application/pdf"],object[type="application/pdf"]')) return fail("page_unsupported");
+  if (!/^https?:$/.test(location.protocol) || !["text/html", "application/xhtml+xml"].includes(document.contentType) || !document.body) return fail("page_unsupported");
   if (document.readyState === "loading") return fail("page_loading");
   // Fail when content exceeds the allowance instead of labeling a partial capture complete.
   const maxChars = input.action === "capture" ? Math.min(Math.max(input.maxChars ?? 100_000, 1), 100_000) : 100_000;
   const excluded = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "NAV", "FORM", "INPUT", "TEXTAREA", "SELECT", "BUTTON", "IFRAME", "OBJECT", "EMBED", "SVG", "CANVAS"]);
-  const blocks = new Set(["ADDRESS", "ARTICLE", "BLOCKQUOTE", "DD", "DIV", "DL", "DT", "FIGCAPTION", "FIGURE", "H1", "H2", "H3", "H4", "H5", "H6", "HR", "LI", "MAIN", "OL", "P", "SECTION", "TABLE", "TR", "UL"]);
+  const embedded = new Set(["IFRAME", "OBJECT", "EMBED", "CANVAS"]);
+  const blocks = new Set(["ADDRESS", "ARTICLE", "BLOCKQUOTE", "DD", "DETAILS", "DIV", "DL", "DT", "FIGCAPTION", "FIGURE", "H1", "H2", "H3", "H4", "H5", "H6", "HR", "LI", "MAIN", "OL", "P", "PRE", "SECTION", "SUMMARY", "TABLE", "TR", "UL"]);
   let visited = 0;
-  const checkNode = () => { if (++visited > 50_000) throw new Error("page_node_budget_exceeded"); };
+  const checkNode = (depth: number) => { if (++visited > 50_000 || depth > 1000) throw new Error("page_node_budget_exceeded"); };
   const hidden = (element: Element): boolean => {
     if (element.hasAttribute("hidden") || element.getAttribute("aria-hidden") === "true" || element.hasAttribute("inert")) return true;
     const style = getComputedStyle(element);
     return style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse" || style.contentVisibility === "hidden";
   };
-  const skip = (element: Element) => excluded.has(element.tagName) || hidden(element) ||
-    (root === document.body && ["HEADER", "FOOTER", "ASIDE"].includes(element.tagName)) ||
+  const skip = (element: Element, bodyScope: boolean) => hidden(element) ||
+    (bodyScope && ["header", "footer", "aside"].includes(element.localName)) ||
     element.matches('[contenteditable=""],[contenteditable="true"],[role="navigation"],[role="banner"],[role="contentinfo"]');
   // Explicit selection is a narrower user instruction than whole-page reading.
   // Visible chosen notes/navigation remain quotable; executable/form contents do not.
-  const skipSelection = (element: Element) => (excluded.has(element.tagName) && element.tagName !== "NAV") || hidden(element) ||
+  const skipSelection = (element: Element) => (excluded.has(element.localName.toUpperCase()) && element.localName !== "nav") || hidden(element) ||
     element.matches('[contenteditable=""],[contenteditable="true"]');
-  const root = document.querySelector("main") ?? document.querySelector('[role="main"]') ?? document.querySelector("article") ?? document.body;
-  const scopeKind = root === document.body ? "body" as const : "main" as const;
-  // Reject known partial representations before promising a complete page snapshot.
-  const hasMissingRegions = (): boolean => {
+  let root: Element = document.body;
+  const shadowRoots = new Set<ShadowRoot>();
+  const closedDetails = (element: Element) => element.localName === "details" && !element.hasAttribute("open");
+  const pageRoot = (): Element => {
     visited = 0;
-    const inspect = (element: Element, depth: number): boolean => {
-      checkNode();
-      if (depth > 1000) throw new Error("page_node_budget_exceeded");
-      if (hidden(element) || element.matches('nav,form,[role="navigation"],[role="banner"],[role="contentinfo"]') ||
-          (root === document.body && ["HEADER", "FOOTER", "ASIDE"].includes(element.tagName))) return false;
-      if (["IFRAME", "OBJECT", "EMBED", "CANVAS"].includes(element.tagName) || element.shadowRoot ||
-          element.matches("details:not([open]),[aria-expanded='false'][aria-controls],[data-virtualized],[data-virtualizer]")) return true;
-      // A declared virtualized/partial collection is conservatively unsupported;
-      // querying an unbounded descendant list just to count it is avoided.
-      if (element.hasAttribute("aria-rowcount") || element.hasAttribute("aria-setsize")) return true;
-      if (skip(element)) return false;
-      for (const child of element.children) if (inspect(child, depth + 1)) return true;
-      return false;
-    };
-    return inspect(root, 0);
+    const candidate = document.querySelector("main") ?? document.querySelector('[role="main"]') ?? document.querySelector("article") ?? document.body;
+    // A light-DOM landmark may be hidden behind a shadow host or a closed disclosure.
+    // Starting at the body in that case lets the rendered traversal choose visible children.
+    let depth = 0;
+    for (let ancestor: Element | null = candidate; ancestor; ancestor = ancestor.parentElement) {
+      checkNode(depth++);
+      if (skip(ancestor, false) || excluded.has(ancestor.localName.toUpperCase()) ||
+          (ancestor !== candidate && (ancestor.shadowRoot || closedDetails(ancestor)))) return document.body;
+    }
+    return candidate;
   };
+  // Follow rendered content: open hosts replace their light tree, slots project assigned nodes,
+  // and only the first direct summary is visible when a disclosure is closed.
+  const renderedChildren = (element: Element, depth: number): Iterable<Node> => {
+    if (closedDetails(element)) {
+      for (let child = element.firstChild; child; child = child.nextSibling) {
+        if (child.nodeType === 1 && (child as Element).localName === "summary") return [child];
+        checkNode(depth + 1);
+      }
+      return [];
+    }
+    if (element.shadowRoot) {
+      shadowRoots.add(element.shadowRoot);
+      return element.shadowRoot.childNodes;
+    }
+    if (element.localName === "slot") {
+      const assigned = (element as HTMLSlotElement).assignedNodes();
+      if (assigned.length) return assigned;
+    }
+    return element.childNodes;
+  };
+  const declaredCount = (declared: string | null) => {
+    const count = Number(declared);
+    return Number.isInteger(count) && count > 0 ? count : 0;
+  };
+  const collectionTags = new Set(["UL", "OL", "MENU", "TABLE"]);
+  const collectionRoles = new Set(["list", "listbox", "tree", "menu", "menubar", "tablist", "radiogroup", "grid", "treegrid", "table"]);
+  const itemRoles = new Set(["option", "listitem", "treeitem", "menuitem", "menuitemcheckbox", "menuitemradio", "tab", "radio"]);
+  type Collection = { rows: number; items: number; setSize: number; tree: boolean };
   // Produce readable text with Markdown structure while preserving literal code blocks.
-  const serialize = (): string => {
+  const serialize = () => {
     visited = 0;
     let text = "";
+    const omitted = { embedded: 0, collapsed: 0, virtualized: 0 };
     const add = (value: string) => { text += value; if (text.length > maxChars) throw new Error("page_budget_exceeded"); };
     const line = () => { if (text && !text.endsWith("\n")) add("\n"); };
-    const walk = (node: Node, inPre = false) => {
-      checkNode();
-      if (node.nodeType === 3) { add(inPre ? node.textContent ?? "" : (node.textContent ?? "").replace(/\s+/g, " ")); return; }
-      if (node.nodeType !== 1) return;
+    // Return one for a rendered non-presentation child (ARIA's fallback when no rows/items match).
+    const walk = (node: Node, depth: number, inPre: boolean, owner?: Collection): number => {
+      checkNode(depth);
+      if (node.nodeType === 3) { add(inPre ? node.textContent ?? "" : (node.textContent ?? "").replace(/\s+/g, " ")); return 0; }
+      if (node.nodeType !== 1) return 0;
       const element = node as HTMLElement;
-      if (skip(element)) return;
-      if (element.tagName === "BR") { add("\n"); return; }
-      if (element.tagName === "DETAILS" && !element.hasAttribute("open")) return;
-      const block = blocks.has(element.tagName) || element.tagName === "PRE";
-      if (block) line();
-      // Preformatted content is copied literally; no trim/collapse on code.
-      if (element.tagName === "PRE") {
-        add("```\n");
-        for (const child of element.childNodes) walk(child, true);
-        if (!text.endsWith("\n")) add("\n");
-        add("```\n");
-        return;
+      if (skip(element, root === document.body)) return 0;
+      const tag = element.localName.toUpperCase();
+      if (embedded.has(tag)) omitted.embedded++;
+      if (closedDetails(element) || element.matches('[aria-expanded="false"][aria-controls]')) omitted.collapsed++;
+      const role = element.getAttribute("role") ?? "";
+      const nonPresentation = role === "presentation" || role === "none" ? 0 : 1;
+      const item = role ? itemRoles.has(role) : tag === "LI";
+      const setSize = declaredCount(element.getAttribute("aria-setsize"));
+      if (owner && (role === "row" || (!role && tag === "TR"))) owner.rows++;
+      if (owner && item) {
+        owner.items++;
+        owner.setSize = Math.max(owner.setSize, setSize);
       }
-      const heading = /^H[1-6]$/.test(element.tagName) ? Number(element.tagName[1]) : 0;
-      if (heading) add(`${"#".repeat(heading)} `);
-      if (element.tagName === "LI") add("- ");
-      const anchor = element.tagName === "A" ? element as HTMLAnchorElement : undefined;
-      const href = anchor?.getAttribute("href");
+      if (excluded.has(tag)) return nonPresentation;
+      if (tag === "BR") { add("\n"); return nonPresentation; }
+      const block = blocks.has(tag);
+      if (block) line();
+      if (tag === "PRE") add("```\n");
+      if (/^H[1-6]$/.test(tag)) add(`${"#".repeat(Number(tag[1]))} `);
+      if (tag === "LI") add("- ");
+      const href = tag === "A" ? element.getAttribute("href") : null;
       let link = "";
       if (href) {
         try { const url = new URL(href, location.href); if (/^https?:$/.test(url.protocol) && !url.username && !url.password) link = url.href; } catch { /* plain link text only */ }
       }
       if (link) add("[");
-      for (const child of element.childNodes) walk(child, inPre);
+      // Count through wrappers and slots, but start a fresh count inside each nested collection.
+      const rowCount = declaredCount(element.getAttribute("aria-rowcount"));
+      const tree = role === "tree" || (role === "group" && owner?.tree === true);
+      const semanticCollection = tree || (role ? collectionRoles.has(role) : collectionTags.has(tag));
+      const collection = semanticCollection || rowCount || (!item && setSize)
+        ? { rows: 0, items: 0, setSize: item ? 0 : setSize, tree } : undefined;
+      let directChildren = 0;
+      for (const child of renderedChildren(element, depth)) directChildren += walk(child, depth + 1, inPre || tag === "PRE", collection ?? owner);
+      const fallbackCount = semanticCollection ? 0 : directChildren;
+      if (element.hasAttribute("data-virtualized") || element.hasAttribute("data-virtualizer") ||
+          (collection && (rowCount > (collection.rows || fallbackCount) ||
+            collection.setSize > (collection.items || fallbackCount)))) omitted.virtualized++;
       if (link) add(`](${link.replace(/[()\\\s]/g, char => encodeURIComponent(char))})`);
-      if (element.tagName === "TD" || element.tagName === "TH") add("\t");
+      if (tag === "PRE") { line(); add("```\n"); }
+      if (tag === "TD" || tag === "TH") add("\t");
       if (block) line();
+      return nonPresentation;
     };
-    walk(root);
-    return text.trim();
+    walk(root, 0, false);
+    const regions: OmittedRegions = {};
+    for (const key of ["embedded", "collapsed", "virtualized"] as const) {
+      if (omitted[key]) regions[key] = omitted[key];
+    }
+    return { text: text.trim(), omitted: regions };
   };
   type Segment = { node: Text; start: number; end: number };
   // Map visible text offsets back to DOM Text nodes without inserting formatting characters.
@@ -127,8 +179,8 @@ export async function pageDocumentAction(input: PageDocumentAction): Promise<Pag
     visited = 0;
     let text = "";
     const segments: Segment[] = [];
-    const walk = (node: Node) => {
-      checkNode();
+    const walk = (node: Node, depth: number) => {
+      checkNode(depth);
       if (node.nodeType === 3) {
         const value = node.textContent ?? "";
         segments.push({ node: node as Text, start: text.length, end: text.length + value.length });
@@ -137,11 +189,33 @@ export async function pageDocumentAction(input: PageDocumentAction): Promise<Pag
         return;
       }
       if (node.nodeType !== 1 || skipSelection(node as Element)) return;
-      if ((node as Element).tagName === "DETAILS" && !(node as Element).hasAttribute("open")) return;
-      for (const child of node.childNodes) walk(child);
+      for (const child of renderedChildren(node as Element, depth)) walk(child, depth + 1);
     };
-    walk(document.body);
+    walk(document.body, 0);
     return { text, segments };
+  };
+  // Chrome can retarget getRangeAt() to a shadow host. Resolve the real boundaries
+  // only inside open roots reached by the same visibility-filtered traversal.
+  const selectionRange = (selection: Selection): Range | undefined => {
+    if (shadowRoots.size && selection.getComposedRanges) {
+      const [bounds] = selection.getComposedRanges({ shadowRoots: [...shadowRoots] });
+      if (!bounds || bounds.startContainer.getRootNode() !== bounds.endContainer.getRootNode()) return;
+      const range = document.createRange();
+      range.setStart(bounds.startContainer, bounds.startOffset);
+      range.setEnd(bounds.endContainer, bounds.endOffset);
+      return range;
+    }
+    const range = selection.getRangeAt(0);
+    // Older Chromium exposes shadowRoot.getSelection() instead of composed ranges.
+    if (range.collapsed) {
+      for (const shadow of shadowRoots) {
+        const scoped = (shadow as ShadowRoot & { getSelection?(): Selection | null }).getSelection?.();
+        if (scoped?.rangeCount !== 1 || scoped.isCollapsed) continue;
+        const local = scoped.getRangeAt(0);
+        if (local.startContainer.getRootNode() === shadow && local.endContainer.getRootNode() === shadow) return local;
+      }
+    }
+    return range;
   };
   const locate = (): LocatedDocument => {
     if (input.action !== "locate") return { ok: true, status: "unsupported" };
@@ -163,11 +237,14 @@ export async function pageDocumentAction(input: PageDocumentAction): Promise<Pag
       const first = raw.segments.find(segment => segment.start <= start && segment.end > start);
       const last = raw.segments.find(segment => segment.start < end && segment.end >= end);
       if (!first || !last) return { ok: true, status: "not_found" };
-      range = document.createRange();
-      range.setStart(first.node, start - first.start);
-      range.setEnd(last.node, end - last.start);
+      if (first.node.getRootNode() !== document || last.node.getRootNode() !== document) return { ok: true, status: "unsupported" };
+      try {
+        range = document.createRange();
+        range.setStart(first.node, start - first.start);
+        range.setEnd(last.node, end - last.start);
+      } catch { return { ok: true, status: "unsupported" }; }
     } else {
-      if (input.scope.kind !== scopeKind || hasMissingRegions() || serialize() !== input.text) return { ok: true, status: "changed" };
+      if (serialize().text !== input.text) return { ok: true, status: "changed" };
       range = document.createRange();
       range.selectNodeContents(root);
     }
@@ -190,7 +267,9 @@ export async function pageDocumentAction(input: PageDocumentAction): Promise<Pag
     // executor or a way to keep the extension service worker alive.
     if (typeof MutationObserver !== "undefined") {
       highlightState.observer = new MutationObserver(clearHighlight);
-      highlightState.observer.observe(document.body, { subtree: true, childList: true, characterData: true });
+      const options = { subtree: true, childList: true, characterData: true };
+      highlightState.observer.observe(document.body, options);
+      for (const shadow of shadowRoots) highlightState.observer.observe(shadow, options);
     }
     highlightState.timer = setTimeout(clearHighlight, 30_000);
     (highlightState.timer as unknown as { unref?: () => void }).unref?.();
@@ -199,6 +278,7 @@ export async function pageDocumentAction(input: PageDocumentAction): Promise<Pag
     return { ok: true, status: "located" };
   };
   try {
+    if (input.action === "locate" ? input.scope.kind !== "selection" : input.mode === "page") root = pageRoot();
     if (input.action === "locate") return locate();
     let text: string;
     let anchor: TextAnchor | undefined;
@@ -206,9 +286,10 @@ export async function pageDocumentAction(input: PageDocumentAction): Promise<Pag
     let scope: ExtractScope;
     if (input.mode === "selection") {
       const selection = getSelection();
-      if (!selection || selection.rangeCount !== 1 || selection.isCollapsed) return fail("selection_lost");
-      const range = selection.getRangeAt(0);
+      if (!selection || selection.rangeCount !== 1 || (selection.isCollapsed && !selection.toString())) return fail("selection_lost");
       const raw = rawText();
+      const range = selectionRange(selection);
+      if (!range) return fail("selection_unsupported");
       const selected = raw.segments.filter(segment => range.intersectsNode(segment.node));
       if (!selected.length) return fail("selection_unsupported");
       const first = selected[0]; const last = selected[selected.length - 1];
@@ -226,23 +307,36 @@ export async function pageDocumentAction(input: PageDocumentAction): Promise<Pag
       anchor = { exact: text, prefix: raw.text.slice(Math.max(0, start - 64), start), suffix: raw.text.slice(end, end + 64), start, end };
       scope = { kind: "selection", complete: true, description: "用户明确选择的文字或代码；仅此摘录，未读取全文" };
     } else {
-      if (hasMissingRegions()) return fail("page_incomplete");
-      text = serialize();
+      const serialized = serialize();
+      text = serialized.text;
       if (!text) return fail("page_empty");
-      scope = { kind: scopeKind, complete: true, description: scopeKind === "main" ? "当前已加载的主区域文本与代码；已排除表单、隐藏内容与可识别的导航" : "当前已加载的页面可见文本与代码；已排除表单、隐藏内容与可识别的导航" };
+      const { omitted } = serialized;
+      const missing = [];
+      if (omitted.embedded) missing.push(`${omitted.embedded} 处嵌入内容`);
+      if (omitted.collapsed) missing.push(`${omitted.collapsed} 处折叠区域`);
+      if (omitted.virtualized) missing.push(`${omitted.virtualized} 处虚拟化区域的未渲染内容`);
+      const scopeKind = root === document.body ? "body" : "main";
+      const label = scopeKind === "main" ? "当前已加载的主区域" : "当前已加载的页面可见";
+      scope = missing.length
+        ? { kind: scopeKind, complete: false, omitted, description: `${label}文本与代码已读取；已略过 ${missing.join("、")}` }
+        : { kind: scopeKind, complete: true, description: `${label}文本与代码；已排除表单、隐藏内容与可识别的导航` };
     }
     // Hashing yields to the page, so revalidate both the URL and captured content afterward.
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
     if (location.href !== input.expectedUrl) return fail("document_changed");
     if (selectedBoundary) {
       const selection = getSelection();
-      if (!selection || selection.rangeCount !== 1 || selection.isCollapsed) return fail("selection_changed");
-      const currentRange = selection.getRangeAt(0);
-      if (!selectedBoundary.startContainer.isConnected || !selectedBoundary.endContainer.isConnected ||
+      if (!selection || selection.rangeCount !== 1 || (selection.isCollapsed && !selection.toString())) return fail("selection_changed");
+      const currentRange = selectionRange(selection);
+      if (!currentRange || !selectedBoundary.startContainer.isConnected || !selectedBoundary.endContainer.isConnected ||
           currentRange.startContainer !== selectedBoundary.startContainer || currentRange.startOffset !== selectedBoundary.startOffset ||
           currentRange.endContainer !== selectedBoundary.endContainer || currentRange.endOffset !== selectedBoundary.endOffset || currentRange.toString() !== text) return fail("selection_changed");
     }
-    if (input.mode === "page" && serialize() !== text) return fail("page_changed");
+    if (input.mode === "page") {
+      if (pageRoot() !== root) return fail("page_changed");
+      const current = serialize();
+      if (current.text !== text || JSON.stringify(current.omitted) !== JSON.stringify(scope.omitted ?? {})) return fail("page_changed");
+    }
     return { ok: true, url: location.href, title: document.title.slice(0, 1000), text, contentHash: [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join(""), scope, ...(anchor ? { anchor } : {}) };
   } catch (error) {
     const code = error instanceof Error && ["page_budget_exceeded", "page_node_budget_exceeded"].includes(error.message) ? error.message : "page_read_failed";

@@ -1,6 +1,7 @@
 import { ExecutionError } from "../execution/types";
 import type { DocumentIdentity, MaterialSnapshot } from "../materials/types";
 import { permissionPattern, type PageInfo } from "./policy";
+import type { CaptureDisclosure } from "./send-consent";
 import { pageRequest } from "./bridge";
 
 export interface SidebarScreenshot {
@@ -29,24 +30,25 @@ export async function listPageTabs(): Promise<PageInfo[]> {
   return pageRequest("list_tabs", { windowId: window.id });
 }
 /** Request missing origins together while the confirmation click still carries user activation. */
-export async function authorizeSelectedPages(pages: PageInfo[]): Promise<void> {
+export async function authorizeSelectedPages(pages: PageInfo[], apiHostPattern?: string): Promise<void> {
   const origins = [...new Set(pages.filter(page => !page.browserPermission).map(page => permissionPattern(page.origin)))];
+  if (apiHostPattern && !origins.includes(apiHostPattern)) origins.push(apiHostPattern);
   let added: string[] = [];
   if (origins.length) {
     const already = Promise.all(origins.map(origin => chrome.permissions.contains({ origins: [origin] })));
     const granted = await chrome.permissions.request({ origins }).catch(() => false);
-    if (!granted) throw new ExecutionError("page_permission_denied");
+    if (!granted) throw new ExecutionError(apiHostPattern ? "api_permission_required" : "page_permission_denied");
     const existing = await already;
-    added = origins.filter((_origin, index) => !existing[index]);
+    added = origins.filter((origin, index) => origin !== apiHostPattern && !existing[index]);
   }
-  const results = await Promise.allSettled(pages.map(page => pageRequest("grant_selected", {
+  const results = await Promise.allSettled(pages.filter(page => !page.browserPermission || page.permission === "required").map(page => pageRequest("grant_selected", {
     identity: page.identity, addedBrowserPermission: added.includes(permissionPattern(page.origin)),
   })));
   const failed = results.find(result => result.status === "rejected");
   if (failed?.status === "rejected") throw failed.reason;
 }
-export function captureSelectedPage(identity: DocumentIdentity): Promise<MaterialSnapshot> {
-  return pageRequest("capture_selected", { identity });
+export function captureSelectedPage(identity: DocumentIdentity, disclosure: CaptureDisclosure): Promise<MaterialSnapshot> {
+  return pageRequest("capture_selected", { identity, disclosure });
 }
 export async function reopenSelectedPage(identity: DocumentIdentity): Promise<PageInfo> {
   const window = await chrome.windows.getCurrent();

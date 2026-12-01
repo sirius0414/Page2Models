@@ -1,14 +1,12 @@
 // Offline-only browser harness. The production build never imports this file.
-import { AUTH_ORIGIN, RESOURCE, TOKEN } from "../../src/auth/protocol";
-import { fixtureTokens } from "./oauth";
-
+export {};
 /** One-shot response modes expose progress, interruption, and HTTP error states in the UI. */
 type ResponseMode = "complete" | "slow" | "incomplete" | "http429" | "http401";
 /** Browser automation can configure the next scenario and inspect synthetic request evidence. */
 type FixtureState = {
-  evidence: "offline_browser_fixture_not_real_authorization_or_inference";
+  evidence: "offline_browser_fixture";
   nextResponse: ResponseMode;
-  requests: { kind: "models" | "response" | "revoke" | "refresh"; model?: string; input?: unknown; tools?: unknown; protocol?: string }[];
+  requests: { kind: "response"; model?: string; input?: unknown; tools?: unknown; protocol?: string }[];
   completedStreams: number;
   cancelledStreams: number;
   blockedRequests: number;
@@ -17,7 +15,7 @@ type FixtureState = {
 declare global { interface Window { __page2modelsFixture: FixtureState } }
 
 const fixture: FixtureState = {
-  evidence: "offline_browser_fixture_not_real_authorization_or_inference",
+  evidence: "offline_browser_fixture",
   nextResponse: "complete", requests: [], completedStreams: 0, cancelledStreams: 0, blockedRequests: 0, externalPermission: false,
 };
 window.__page2modelsFixture = fixture;
@@ -58,8 +56,8 @@ function eventsResponse(events: unknown[]): Response {
   return new Response(events.map(event => `data: ${typeof event === "string" ? event : JSON.stringify(event)}\n\n`).join(""), { headers: { "content-type": "text/event-stream" } });
 }
 
-/** Model a server search and a namespaced local read in the same subscription round. */
-function hostedSearchResponse(input: Record<string, unknown>[], namespaced: boolean): Response {
+/** Model hosted search and a local material read in the same Responses request. */
+function hostedSearchResponse(input: Record<string, unknown>[]): Response {
   const search = { type: "web_search_call", id: "ws_fixture", status: "completed", action: { type: "search", query: "React use API" } };
   const result = input.find(item => item.type === "function_call_output" && item.call_id === "fixture-material");
   if (!result) {
@@ -67,7 +65,7 @@ function hostedSearchResponse(input: Record<string, unknown>[], namespaced: bool
     const content = Array.isArray(lastUser?.content) ? lastUser.content.find(part => part.type === "input_text")?.text : lastUser?.content;
     const context = JSON.parse(String(content).split("\n").at(-1)!) as { sources: { materialVersionId: string }[] };
     if (!context.sources?.length) return eventsResponse([{ type: "response.output_text.delta", delta: "已读取本轮附件。" }, { type: "response.completed", response: { status: "completed", output: [] } }]);
-    const material = { type: "function_call", id: "fc_fixture", call_id: "fixture-material", ...(namespaced ? { namespace: "page2models" } : {}), name: "read_material",
+    const material = { type: "function_call", id: "fc_fixture", call_id: "fixture-material", name: "read_material",
       arguments: JSON.stringify({ materialVersionId: context.sources[0]!.materialVersionId, start: null, end: null }) };
     return eventsResponse([
       { type: "response.output_item.done", output_index: 0, item: search },
@@ -150,14 +148,7 @@ globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise
   const url = input instanceof Request ? input.url : String(input);
   const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
   signal?.throwIfAborted();
-  if (url === `${RESOURCE}/models`) {
-    fixture.requests.push({ kind: "models" });
-    return Response.json({ models: [
-      { slug: "fixture-alpha", display_name: "UI Fixture · Alpha", visibility: "list" },
-      { slug: "fixture-beta", display_name: "UI Fixture · Beta", visibility: "list" },
-    ] });
-  }
-  if (url === `${RESOURCE}/responses` || url === "https://models.fixture.test/v1/responses") {
+  if (url === "https://models.fixture.test/v1/responses") {
     const body = JSON.parse(String(init?.body)) as { model: string; input: unknown[]; tools?: unknown[] };
     // Synthetic UI data only. Never retain headers or credentials; there is no
     // real network fallback and this module is excluded from extension/dist.
@@ -166,20 +157,12 @@ globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise
     const mode = fixture.nextResponse;
     fixture.nextResponse = "complete";
     if (mode === "http429" || mode === "http401") {
-      return Response.json({ error: { code: mode === "http429" ? "subscription_sharing_usage_limit_exceeded" : "invalid_token" } }, { status: mode === "http429" ? 429 : 401 });
+      return Response.json({ error: { code: mode === "http429" ? "rate_limit_exceeded" : "invalid_api_key" } }, { status: mode === "http429" ? 429 : 401 });
     }
     if (body.tools?.length) {
-      return hostedSearchResponse(body.input as Record<string, unknown>[], body.tools.some(tool => (tool as { type: string }).type === "namespace"));
+      return hostedSearchResponse(body.input as Record<string, unknown>[]);
     }
     return new Response(responseStream(mode, signal), { headers: { "content-type": "text/event-stream" } });
-  }
-  if (url === `${AUTH_ORIGIN}/ui-fixture-revoke`) {
-    fixture.requests.push({ kind: "revoke" });
-    return new Response(null, { status: 200 });
-  }
-  if (url === TOKEN) {
-    fixture.requests.push({ kind: "refresh" });
-    return Response.json(fixtureTokens());
   }
   fixture.blockedRequests++;
   throw new TypeError("Offline UI fixture blocked unexpected request");

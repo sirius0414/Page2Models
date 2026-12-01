@@ -1,4 +1,5 @@
 /** Shared URL, document identity, and sender rules for browser page access. */
+import type { SendConsentState } from "./send-consent";
 import type { DocumentIdentity } from "../materials/types";
 
 /** Product authorization is separate from Chrome's host or activeTab permission. */
@@ -12,6 +13,7 @@ export interface PageInfo {
   browserPermission: boolean;
   cachedIconUrl?: string;
   tabActive?: boolean;
+  sendConsents?: SendConsentState;
 }
 
 /** Only our fixed SIWC redirect route, not arbitrary loopback documents. */

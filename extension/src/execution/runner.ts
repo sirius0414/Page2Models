@@ -3,7 +3,7 @@ import { ExecutionOwner } from "./owner";
 import { TurnRepository } from "./repository";
 import { ExecutionError, isTerminal, snapshotInput, type TurnEvent, type TurnInput, type TurnRecord } from "./types";
 import { ProtocolError } from "../auth/protocol";
-import { TokenSessionError } from "../auth/token-session";
+import { isLegacyAccountConnection } from "../providers/connections";
 import { EXECUTION_FAILURE_CODES } from "./failure-codes";
 
 // Transport/parser failures retain their fixed categories in durable history.
@@ -16,18 +16,14 @@ const RESPONSE_FAILURE_CODES = new Set([
 /** Only typed, fixed categories cross into history; raw server text never does. */
 function failureCategory(error: unknown): string {
   if (error instanceof ExecutionError && EXECUTION_FAILURE_CODES.includes(error.code as typeof EXECUTION_FAILURE_CODES[number])) return error.code;
-  if (!(error instanceof ProtocolError) && !(error instanceof TokenSessionError)) return "execution_failed";
-  const code = error.code;
-  if (["credential_storage_failed", "credential_restore_invalid", "credential_rotation_interrupted"].includes(code)) return code;
-  if (["sign_in_required", "invalid_grant", "invalid_refresh_token", "token_expired", "refresh_token_expired", "refresh_token_invalidated", "refresh_token_reused", "id_token_invalid", "invalid_token_response", "session_changed", "subscription_sharing_invalid_user"].includes(code) || (error instanceof ProtocolError && error.status === 401)) return "auth_required";
-  if (code === "subscription_sharing_usage_limit_exceeded" || (error instanceof ProtocolError && error.status === 429)) return "usage_limited";
-  if (["refresh_network_error", "refresh_unavailable", "refresh_rate_limited", "refresh_not_due", "session_busy", "responses_network_or_timeout", "subscription_sharing_usage_unavailable", "subscription_sharing_user_unavailable"].includes(code) || (error instanceof ProtocolError && error.status !== undefined && error.status >= 500)) return "provider_unavailable";
-  // Preserve the parser/transport's fixed failure reason: rejecting a response
-  // format before reading it is different from losing an established stream.
-  if (error instanceof ProtocolError && RESPONSE_FAILURE_CODES.has(code)) return code;
-  if (error instanceof ProtocolError && EXECUTION_FAILURE_CODES.includes(code as typeof EXECUTION_FAILURE_CODES[number])) return code;
-  if (error instanceof ProtocolError && code === "error") return "response_error";
-  if (["subscription_scope_missing", "invalid_client", "refresh_rejected", "subscription_sharing_user_not_eligible", "subscription_sharing_unsupported_capability", "subscription_sharing_route_not_supported", "chatpass_v2_scope_not_authorized", "chatpass_v2_invalid_authorization_context"].includes(code) || (error instanceof ProtocolError && error.status === 403)) return "provider_rejected";
+  if (!(error instanceof ProtocolError)) return "execution_failed";
+  const { code, status } = error;
+  if (status === 401) return "auth_required";
+  if (status === 429) return "usage_limited";
+  if (code === "responses_network_or_timeout" || status !== undefined && status >= 500) return "provider_unavailable";
+  if (RESPONSE_FAILURE_CODES.has(code) || EXECUTION_FAILURE_CODES.includes(code as typeof EXECUTION_FAILURE_CODES[number])) return code;
+  if (code === "error") return "response_error";
+  if (status === 403) return "provider_rejected";
   return "execution_failed";
 }
 
@@ -90,6 +86,7 @@ export class TaskRunner {
       this.options.owner.assertHeld();
       if (this.#disposed) throw new ExecutionError("execution_owner_lost");
       input = snapshotInput(raw);
+      if (isLegacyAccountConnection(input.binding.connectionRevisionId)) throw new ExecutionError("legacy_connection_read_only");
     } catch (error) { return Promise.reject(error); }
     if (this.#active) {
       if (this.#active.input.requestId === input.requestId && JSON.stringify(this.#active.input) === JSON.stringify(input)) return this.#active.promise;

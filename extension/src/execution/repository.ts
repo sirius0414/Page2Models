@@ -1,7 +1,7 @@
 /** IndexedDB history with atomic turn transitions and session-scoped evidence storage. */
 import { ExecutionError, isTerminal, sameBinding, snapshotInput, turnMode, type SessionRecord, type TurnEvent, type TurnInput, type TurnRecord } from "./types";
 import { readAttachmentFile, snapshotAttachment, snapshotAttachments, snapshotSharedPages, type AttachmentRef, type SharedPage } from "../materials/attachments";
-import { hashText, matchesPageSelection, snapshotDocumentIdentity, sameMaterialVersion, snapshotMaterial, snapshotMaterials, type CitationRecord, type DraftState, type MaterialSnapshot, type SourceRecord, type StoredMaterial } from "../materials/types";
+import { hashText, isAcceptableMaterialScope, matchesPageSelection, snapshotDocumentIdentity, sameMaterialVersion, snapshotMaterial, snapshotMaterials, type CitationRecord, type DraftState, type MaterialSnapshot, type SourceRecord, type StoredMaterial } from "../materials/types";
 import { closePendingTools, snapshotAgentState, type AgentState } from "./agent-state";
 import { EXECUTION_FAILURE_CODES } from "./failure-codes";
 import { isReasoningEffort } from "../providers/reasoning";
@@ -52,7 +52,7 @@ export class TurnRepository {
     // Hashing is asynchronous and must finish before opening the IndexedDB transaction.
     for (const material of input.materials ?? []) {
       if (await hashText(material.text) !== material.contentHash) throw new ExecutionError("material_hash_mismatch");
-      if (!material.scope.complete) throw new ExecutionError("material_scope_incomplete");
+      if (!isAcceptableMaterialScope(material)) throw new ExecutionError("material_scope_incomplete");
     }
     return this.transaction(async tx => {
       const supplied = new Map((input.materials ?? []).map(material => [material.id, material]));
@@ -63,7 +63,7 @@ export class TurnRepository {
         if (stored && incoming && !sameMaterialVersion(stored, incoming)) throw new ExecutionError("material_version_conflict");
         const snapshot = stored ? snapshotMaterial(stored) : incoming;
         if (!snapshot) throw new ExecutionError("material_not_found");
-        if (!snapshot.scope.complete) throw new ExecutionError("material_scope_incomplete");
+        if (!isAcceptableMaterialScope(snapshot)) throw new ExecutionError("material_scope_incomplete");
         snapshots.push(snapshot);
       }
       if (!matchesPageSelection(snapshots, input.pageIdentities, input.pageIdentity)) throw new ExecutionError("material_document_mismatch");
@@ -173,6 +173,32 @@ export class TurnRepository {
     }, options.signal);
   }
 
+  /** Remove a retryable turn and its private rows; optionally move it to an empty draft in the same commit. */
+  async deleteIncompleteTurn(sessionId: string, turnId: string, restoredDraft?: DraftState): Promise<void> {
+    await this.transaction(async tx => {
+      const turn = await tx.get<TurnRecord | undefined>("turns", turnId);
+      if (!turn || turn.sessionId !== sessionId || !["failed", "interrupted", "cancelled"].includes(turn.status)) {
+        throw new ExecutionError("turn_not_retryable");
+      }
+      const draft = await tx.get<DraftState | undefined>("drafts", sessionId);
+      if (restoredDraft) {
+        if (draft?.text.trim() || draft?.materials?.length || draft?.attachments?.length) throw new ExecutionError("draft_in_use");
+        for (const ref of turn.attachments ?? []) await attachmentBytes(tx, sessionId, ref);
+        tx.put("drafts", { sessionId, ...snapshotDraft({ ...draft, ...restoredDraft, attachments: turn.attachments }) });
+      } else if (turn.attachments?.length) {
+        const turns = await tx.all<TurnRecord>("turns", sessionId, "sessionId");
+        const retained = new Set([...(draft?.attachments ?? []),
+          ...turns.filter(other => other.id !== turnId).flatMap(other => other.attachments ?? [])].map(ref => ref.id));
+        for (const ref of turn.attachments) if (!retained.has(ref.id)) tx.delete("attachments", [sessionId, ref.id]);
+      }
+      for (const store of ["events", "citations"] as const) {
+        for (const id of await tx.keys(store, "turnId", turnId)) tx.delete(store, id);
+      }
+      tx.delete("agentStates", turnId);
+      tx.delete("turns", turnId);
+    });
+  }
+
   /** Recover abandoned work as interrupted without replaying provider calls or tools. */
   async interruptPending(now = Date.now()): Promise<TurnRecord[]> {
     return this.transaction(async tx => {
@@ -243,7 +269,7 @@ export class TurnRepository {
       if (removed.length) {
         const turns = await tx.all<TurnRecord>("turns", sessionId, "sessionId");
         const used = new Set(turns.flatMap(turn => turn.attachments ?? []).map(ref => ref.id));
-        for (const ref of removed) if (!used.has(ref.id)) tx.remove("attachments", [sessionId, ref.id]);
+        for (const ref of removed) if (!used.has(ref.id)) tx.delete("attachments", [sessionId, ref.id]);
       }
       tx.put("drafts", { sessionId, ...draft });
     });
@@ -306,7 +332,7 @@ export class TurnRepository {
       const draft = await tx.get<DraftState | undefined>("drafts", sessionId);
       if (draft?.attachments?.some(ref => ref.id === id)) return;
       const turns = await tx.all<TurnRecord>("turns", sessionId, "sessionId");
-      if (!turns.some(turn => turn.attachments?.some(ref => ref.id === id))) tx.remove("attachments", [sessionId, id]);
+      if (!turns.some(turn => turn.attachments?.some(ref => ref.id === id))) tx.delete("attachments", [sessionId, id]);
     });
   }
 

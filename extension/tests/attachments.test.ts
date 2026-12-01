@@ -69,48 +69,46 @@ test("explicit pages are checked as a set and empty sharing survives restart; le
   repo.close();
 });
 
-for (const protocol of ["siwc", "responses"] as const) {
-  test(protocol + " sends mixed file content in Fast and replays completed inputs in Think", async () => {
-    const repo = await TurnRepository.open(openOptions());
-    const image = await repo.addAttachment(sessionId, pngFile());
-    const pdf = await repo.addAttachment(sessionId, new File(["%PDF-1.7\nfixture\n%%EOF"], "label.pdf"));
-    const code = await repo.addAttachment(sessionId, new File(["const pi = 3.14;"], "example.ts"));
-    const quote = await createMaterialSnapshot({ kind: "selection", source: { ...page(3), title: "Quoted page" },
-      capturedAt: 1, text: "selected passage", scope: { kind: "selection", complete: true, description: "quote" } });
-    const bodies: any[] = [];
-    const adapter = createProviderAdapter({ protocol, baseUrl: "https://model.example/v1", getCredential: () => "fixture", fetch: async (_url, init) => {
-      bodies.push(JSON.parse(String(init?.body)));
-      const response = { type: "response.completed", response: { output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text: "Seen [A1]." }] }] } };
-      return new Response("data: " + JSON.stringify(response) + "\n\n", { headers: { "content-type": "text/event-stream" } });
-    } });
-    const locks = { request: async (_n: string, _o: unknown, cb: (lock: object) => Promise<unknown>) => cb({}) } as Pick<LockManager,"request">;
-    const owner = (await ExecutionOwner.acquire({ locks }))!;
-    const runner = new TaskRunner({ repository: repo, owner, flushMs: 1 });
-    try {
-      for (const mode of ["fast", "think"] as const) {
-        const request = { sessionId, binding, requestId: mode, mode, prompt: mode, materials: mode === "fast" ? [quote] : [],
-          attachments: mode === "fast" ? [image, code, pdf] : [], pageIdentities: [] };
-        const prepared = await prepareContext(repo, request);
-        const turn = await runner.run(request, context => executeMode({ repository: repo, context, adapter,
-          messages: prepared.messages, manifest: prepared.manifest, toolRunner: new ToolRunner({turnId: context.turn.id, materials: []}) }));
-        assert.equal(turn.status, "completed", turn.errorCode);
-        const state = await repo.getAgentState(turn.id);
-        assert.deepEqual(state?.requests[0].sources.filter(source => source.label.startsWith("A")).map(source => source.label), ["A1", "A2", "A3"]);
-      }
-      const parts = bodies[0].input[0].content;
-      assert.deepEqual(parts.map((part: any) => part.type), ["input_text", "input_image", "input_file"]);
-      assert.match(parts[0].text, /selected passage/);
-      assert.match(parts[0].text, /const pi = 3\.14/);
-      assert.match(parts[1].image_url, /^data:image\/png;base64,/);
-      assert.equal(parts[2].filename, pdf.name);
-      assert.equal(parts[2].file_data, await repo.getAttachmentDataUrl(sessionId, pdf));
-      assert.equal(bodies[1].input[0].content[1].image_url, parts[1].image_url);
-      assert.ok(bodies[1].tools.length);
-      const restored = (await repo.listTurns(sessionId))[0];
-      assert.deepEqual(restored.attachments, [image, code, pdf]);
-    } finally { await owner.release(); repo.close(); }
-  });
-}
+test("Responses sends mixed file content in Fast and replays completed inputs in Think", async () => {
+  const repo = await TurnRepository.open(openOptions());
+  const image = await repo.addAttachment(sessionId, pngFile());
+  const pdf = await repo.addAttachment(sessionId, new File(["%PDF-1.7\nfixture\n%%EOF"], "label.pdf"));
+  const code = await repo.addAttachment(sessionId, new File(["const pi = 3.14;"], "example.ts"));
+  const quote = await createMaterialSnapshot({ kind: "selection", source: { ...page(3), title: "Quoted page" },
+    capturedAt: 1, text: "selected passage", scope: { kind: "selection", complete: true, description: "quote" } });
+  const bodies: any[] = [];
+  const adapter = createProviderAdapter({ protocol: "responses", baseUrl: "https://model.example/v1", getCredential: () => "fixture", fetch: async (_url, init) => {
+    bodies.push(JSON.parse(String(init?.body)));
+    const response = { type: "response.completed", response: { output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text: "Seen [A1]." }] }] } };
+    return new Response("data: " + JSON.stringify(response) + "\n\n", { headers: { "content-type": "text/event-stream" } });
+  } });
+  const locks = { request: async (_n: string, _o: unknown, cb: (lock: object) => Promise<unknown>) => cb({}) } as Pick<LockManager,"request">;
+  const owner = (await ExecutionOwner.acquire({ locks }))!;
+  const runner = new TaskRunner({ repository: repo, owner, flushMs: 1 });
+  try {
+    for (const mode of ["fast", "think"] as const) {
+      const request = { sessionId, binding, requestId: mode, mode, prompt: mode, materials: mode === "fast" ? [quote] : [],
+        attachments: mode === "fast" ? [image, code, pdf] : [], pageIdentities: [] };
+      const prepared = await prepareContext(repo, request);
+      const turn = await runner.run(request, context => executeMode({ repository: repo, context, adapter,
+        messages: prepared.messages, manifest: prepared.manifest, toolRunner: new ToolRunner({turnId: context.turn.id, materials: []}) }));
+      assert.equal(turn.status, "completed", turn.errorCode);
+      const state = await repo.getAgentState(turn.id);
+      assert.deepEqual(state?.requests[0].sources.filter(source => source.label.startsWith("A")).map(source => source.label), ["A1", "A2", "A3"]);
+    }
+    const parts = bodies[0].input[0].content;
+    assert.deepEqual(parts.map((part: any) => part.type), ["input_text", "input_image", "input_file"]);
+    assert.match(parts[0].text, /selected passage/);
+    assert.match(parts[0].text, /const pi = 3\.14/);
+    assert.match(parts[1].image_url, /^data:image\/png;base64,/);
+    assert.equal(parts[2].filename, pdf.name);
+    assert.equal(parts[2].file_data, await repo.getAttachmentDataUrl(sessionId, pdf));
+    assert.equal(bodies[1].input[0].content[1].image_url, parts[1].image_url);
+    assert.ok(bodies[1].tools.length);
+    const restored = (await repo.listTurns(sessionId))[0];
+    assert.deepEqual(restored.attachments, [image, code, pdf]);
+  } finally { await owner.release(); repo.close(); }
+});
 
 test("invalid file types, text encoding, binary sizes and provider capability rejections are actionable", async () => {
   await assert.rejects(readAttachmentFile(new File(["not a PDF"], "wrong.pdf")), /attachment_type_unsupported/);
@@ -165,4 +163,48 @@ test("completed history counts toward the binary request limit before preparing 
   await assert.rejects(repo.startTurn({ sessionId, binding, prompt: "false attribution", requestId: "wrong", attachments: [badRef] }), /attachment_not_found/);
   assert.equal((await repo.listTurns()).length, 1);
   repo.close();
+});
+
+test("old account sessions with attachments remain readable and never acquire credentials or send", async () => {
+  const repo = await TurnRepository.open(openOptions());
+  try {
+    const image = await repo.addAttachment(sessionId, pngFile());
+    const old = { ...binding, connectionRevisionId: "siwc:old-account" };
+    await repo.startTurn({ sessionId, binding: old, prompt: "archived", requestId: "old", attachments: [image] });
+    assert.deepEqual((await repo.listTurns(sessionId))[0].attachments, [image]);
+    assert.match(await repo.getAttachmentDataUrl(sessionId, image), /^data:image\/png/);
+    await assert.rejects(prepareContext(repo, { sessionId, binding: old, prompt: "retry", attachments: [image] }), /legacy_connection_read_only/);
+    assert.throws(() => createProviderAdapter({ protocol: "siwc", getCredential: assert.fail, fetch: () => assert.fail("retired transport fetched") }), /legacy_connection_read_only/);
+  } finally { repo.close(); }
+});
+
+test("retry transfers attachment ownership atomically, protects file-only drafts and releases only unowned bytes", async () => {
+  const repo = await TurnRepository.open(openOptions());
+  try {
+    const shared = await repo.addAttachment(sessionId, pngFile());
+    const original = await repo.addAttachment(sessionId, new File(["original"], "original.txt"));
+    const newer = await repo.addAttachment(sessionId, new File(["newer"], "newer.txt"));
+    const retry = async (requestId: string) => {
+      const { turn } = await repo.startTurn({ sessionId, binding, requestId, prompt: "retry", attachments: [shared, original] });
+      await repo.appendEvent({ protocolVersion: 1, requestId, sessionId, turnId: turn.id, eventSeq: 1, at: 2, type: "failed" });
+      return turn;
+    };
+    const first = await retry("first"), second = await retry("second");
+    await repo.startTurn({ sessionId, binding, requestId: "other", prompt: "shared file", attachments: [shared] });
+    const restore = { text: first.prompt, materials: [] };
+    await repo.saveDraftState(sessionId, { text: "", materials: [], attachments: [newer], sharedPages: [] });
+    await assert.rejects(repo.deleteIncompleteTurn(sessionId, first.id, restore), /draft_in_use/);
+    assert.ok(await repo.getTurn(first.id));
+    assert.deepEqual((await repo.getDraftState(sessionId)).attachments, [newer]);
+    await repo.saveDraftState(sessionId, { text: "", materials: [], sharedPages: [] });
+    await assert.rejects(repo.getAttachmentDataUrl(sessionId, newer), /attachment_not_found/);
+    await repo.deleteIncompleteTurn(sessionId, first.id, restore);
+    assert.deepEqual((await repo.getDraftState(sessionId)).attachments, [shared, original]);
+    assert.deepEqual(await repo.listEvents(first.id), []);
+    await repo.saveDraftState(sessionId, { text: "", materials: [] });
+    assert.ok(await repo.getAttachmentDataUrl(sessionId, original), "the second failed turn still owns the bytes");
+    await repo.deleteIncompleteTurn(sessionId, second.id);
+    await assert.rejects(repo.getAttachmentDataUrl(sessionId, original), /attachment_not_found/);
+    assert.ok(await repo.getAttachmentDataUrl(sessionId, shared));
+  } finally { repo.close(); }
 });

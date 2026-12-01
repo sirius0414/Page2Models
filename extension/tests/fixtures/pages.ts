@@ -1,6 +1,7 @@
 // Isolated UI fixture only. No Chrome permissions, tabs, DOM or network are read.
 import { ExecutionError } from "../../src/execution/types";
 import { createMaterialSnapshot, sameDocument, snapshotMaterial, type DocumentIdentity, type MaterialSnapshot } from "../../src/materials/types";
+import { clearConsentForDocument, clearConsentForPermissions, consentsForPage, hasSendConsent, recordSendConsent, type CaptureDisclosure, type SendConsentState } from "../../src/pages/send-consent";
 import type { PageInfo } from "../../src/pages/policy";
 import type { SidebarContext } from "../../src/pages/sidebar-bridge";
 import type { SelectionInbox, SourceLocationResult } from "../../src/pages/bridge";
@@ -13,6 +14,7 @@ type SyntheticPage = { identity: DocumentIdentity; title: string; content: strin
 type NavigateOptions = { public?: boolean; tabId?: number };
 const listeners = new Set<() => void>();
 const sites = new Set<string>();
+let sendConsents: SendConsentState = [];
 const grants = new Map<number, DocumentIdentity>();
 let selections: SelectionInbox["items"] = [];
 let pending: { identity: DocumentIdentity; text: string } | undefined;
@@ -39,8 +41,9 @@ function find(identity: DocumentIdentity): SyntheticPage {
 function info(page: SyntheticPage): PageInfo {
   const origin = new URL(page.identity.url).origin;
   const grant = grants.get(page.identity.tabId);
-  return { identity: structuredClone(page.identity), title: page.title, origin, browserPermission: page.browserPermission,
+  const metadata: PageInfo = { identity: structuredClone(page.identity), title: page.title, origin, browserPermission: page.browserPermission,
     permission: sites.has(origin) && page.browserPermission ? "site" : grant && sameDocument(grant, page.identity) ? "document" : page.public ? "public" : "required" };
+  return { ...metadata, sendConsents: consentsForPage(sendConsents, metadata) };
 }
 /** Apply both permission layers before exposing synthetic page contents. */
 function readable(identity: DocumentIdentity): SyntheticPage {
@@ -144,6 +147,7 @@ const fixture = {
   },
   /** Simulate a browser-level revocation across every synthetic page on the same origin. */
   revokeBrowserPermission(origin = new URL(pages[active].identity.url).origin) {
+    sendConsents = clearConsentForPermissions(sendConsents, [origin + "/*"]);
     sites.delete(origin);
     for (const page of Object.values(pages)) if (new URL(page.identity.url).origin === origin) { page.browserPermission = false; grants.delete(page.identity.tabId); }
     if (pending && new URL(pending.identity.url).origin === origin) pending = undefined;
@@ -158,17 +162,36 @@ export async function getCurrentPage(): Promise<PageInfo | null> { return fixtur
 /** Resolve metadata only when the caller still references the current document. */
 export async function getPage(identity: DocumentIdentity): Promise<PageInfo> { return info(find(identity)); }
 /** Use the same capture path as fixture selections, with whole-page content. */
-export async function capturePage(identity: DocumentIdentity): Promise<MaterialSnapshot> { return capture(identity, "page"); }
+export async function capturePage(identity: DocumentIdentity, disclosure?: CaptureDisclosure): Promise<MaterialSnapshot> {
+  return captureForSend(identity, disclosure, true);
+}
+
+async function captureForSend(identity: DocumentIdentity, disclosure: CaptureDisclosure | undefined, activeOnly: boolean) {
+  const page = await getPage(identity);
+  if (activeOnly) requireActive(identity);
+  readable(identity);
+  if (disclosure && !disclosure.confirmed && !hasSendConsent(sendConsents, page, disclosure.recipient, disclosure.mode)) throw new ExecutionError("page_permission_revoked");
+  if (disclosure?.confirmed) {
+    const scope = page.permission === "site" && !disclosure.rememberSite ? { ...page, permission: "document" as const } : page;
+    sendConsents = recordSendConsent(sendConsents, scope, disclosure.recipient, disclosure.mode);
+    emit();
+  }
+  const result = await capture(identity, "page", undefined, activeOnly);
+  if (disclosure && !hasSendConsent(sendConsents, await getPage(identity), disclosure.recipient, disclosure.mode)) throw new ExecutionError("page_permission_revoked");
+  return result;
+}
 /** A Send gesture concerns only the displayed page, independently of pending quotes. */
-export async function authorizePageForSend(page: PageInfo): Promise<void> {
-  requireActive(page.identity);
+export async function authorizePageForSend(page: PageInfo, apiOrigin?: string, activeOnly = true): Promise<void> {
+  if (activeOnly) requireActive(page.identity);
+  if (apiOrigin && !await chrome.permissions.request({ origins: [apiOrigin] })) throw new ExecutionError("api_permission_required");
   if (page.browserPermission && page.permission !== "required") return;
   const current = find(page.identity);
   if (!page.browserPermission) {
     const decision = fixture.nextPermission; fixture.nextPermission = "allow";
     event("browser_permission_requested", current);
     if (await decision === "deny") { event("consent", current, "denied"); throw new ExecutionError("page_permission_denied"); }
-    requireActive(page.identity);
+    find(page.identity);
+    if (activeOnly) requireActive(page.identity);
     current.browserPermission = true;
   }
   grants.set(page.identity.tabId, structuredClone(page.identity));
@@ -194,6 +217,7 @@ export async function listSites(): Promise<string[]> { return [...sites]; }
 export async function revokeSite(origin: string): Promise<void> { fixture.revokeBrowserPermission(origin); }
 /** Drop document consent while preserving access supplied by a remembered site. */
 export async function revokeDocument(identity: DocumentIdentity): Promise<void> {
+  sendConsents = clearConsentForDocument(sendConsents, identity);
   const page = find(identity); grants.delete(identity.tabId); page.browserPermission = sites.has(new URL(identity.url).origin);
   if (pending && sameDocument(pending.identity, identity)) pending = undefined;
   event("document_permission_revoked", page); emit();
@@ -210,6 +234,11 @@ export async function acknowledgeSelections(ids: string[]): Promise<void> { sele
 export async function discardPendingSelection(): Promise<void> { pending = undefined; inboxError = undefined; event("selection_discarded"); emit(); }
 /** Match the bridge subscription contract, including listener cleanup on unmount. */
 export function subscribePageChanges(callback: () => void): () => void { listeners.add(callback); return () => { listeners.delete(callback); }; }
+
+export function subscribeComposerFocus(callback: () => void) {
+  window.addEventListener("page2models.pages.focus", callback);
+  return () => window.removeEventListener("page2models.pages.focus", callback);
+}
 
 /** Simulate source-location outcomes using identity and quote checks, without DOM highlighting. */
 export async function returnToSource(raw: MaterialSnapshot): Promise<SourceLocationResult> {
@@ -243,12 +272,13 @@ export async function returnToSource(raw: MaterialSnapshot): Promise<SourceLocat
 export async function listPageTabs(): Promise<PageInfo[]> {
   return Object.values(pages).filter(page => !page.closed).map(page => ({ ...info(page), tabActive: page === pages[active] }));
 }
-export async function captureSelectedPage(identity: DocumentIdentity) {
-  return capture(identity, "page", undefined, false);
+export async function captureSelectedPage(identity: DocumentIdentity, disclosure: CaptureDisclosure) {
+  return captureForSend(identity, disclosure, false);
 }
-export async function authorizeSelectedPages(selected: PageInfo[]) {
+export async function authorizeSelectedPages(selected: PageInfo[], apiHost?: string) {
+  if (apiHost && !await chrome.permissions.request({ origins: [apiHost] })) throw new ExecutionError("api_permission_required");
   for (const page of selected) {
-    if (!page.browserPermission || page.permission === "required") await grantCurrentDocument(page);
+    await authorizePageForSend(page, undefined, false);
   }
 }
 export async function reopenSelectedPage(identity: DocumentIdentity) {

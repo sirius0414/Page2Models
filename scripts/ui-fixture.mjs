@@ -20,15 +20,10 @@ await build({
   outdir, bundle: true, format: "esm", target: "chrome120", minify: false,
   sourcemap: false, legalComments: "eof",
   define: { "process.env.NODE_ENV": '"production"', __STORE_EDITION__: String(store) },
-  // Substitute only the app-facing auth/page seams; the real UI, repository, and execution code still run.
+  // Substitute only the app-facing page bridge; the real UI, repository, and execution code still run.
   plugins: [{
-    name: "offline-ui-oauth-fixture",
+    name: "offline-ui-page-fixture",
     setup(plugin) {
-      plugin.onResolve({ filter: /^\.\/oauth$/ }, args => {
-        if (args.importer === join(root, "extension/src/auth/subscription.ts")) {
-          return { path: join(root, "extension/tests/fixtures/oauth.ts") };
-        }
-      });
       plugin.onResolve({ filter: /(?:^\.\/|^\.\.\/)pages\/(?:bridge|sidebar-bridge)$/ }, args => {
         if (args.importer.startsWith(join(root, "extension/src/"))) {
           return { path: join(root, "extension/tests/fixtures/pages.ts") };
@@ -80,7 +75,7 @@ server.on("error", error => {
   process.exitCode = 1;
 });
 server.listen(port, "127.0.0.1", () => {
-  console.log(`OFFLINE UI FIXTURE (synthetic auth and model data only): http://127.0.0.1:${port}`);
+  console.log(`OFFLINE UI FIXTURE (synthetic model data only): http://127.0.0.1:${port}`);
   console.log(`Bundle: ${outdir}; production extension/dist is unchanged.`);
 });
 // Release the loopback listener when the development process is interrupted.

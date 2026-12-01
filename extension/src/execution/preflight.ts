@@ -1,22 +1,38 @@
 import { authorizePageForSend, type PageInfo } from "../pages/bridge";
+import { authorizeSelectedPages } from "../pages/sidebar-bridge";
+import type { MaterialSnapshot } from "../materials/types";
 import { connectionEndpoint, type ConnectionRevision } from "../providers/connections";
 import { ExecutionError, type TurnMode } from "./types";
 
-export async function requireApiPermission(connection: ConnectionRevision): Promise<void> {
+function apiOriginPattern(connection: ConnectionRevision): string {
   const endpoint = new URL(connectionEndpoint(connection));
-  if (!await chrome.permissions.contains({ origins: [`${endpoint.protocol}//${endpoint.hostname}/*`] })) {
+  return `${endpoint.protocol}//${endpoint.hostname}/*`;
+}
+
+export function hasApiPermission(connection: ConnectionRevision): Promise<boolean> {
+  return chrome.permissions.contains({ origins: [apiOriginPattern(connection)] });
+}
+
+export async function requireApiPermission(connection: ConnectionRevision): Promise<void> {
+  if (!await hasApiPermission(connection)) {
     throw new ExecutionError("api_permission_required");
   }
 }
 
-export function validateSendConnection(connection: ConnectionRevision | undefined, mode: TurnMode): void {
-  if (connection && connection.protocol !== "responses") throw new ExecutionError("legacy_connection_read_only");
-  if (mode === "think" && connection && !connection.toolsEnabled) throw new ExecutionError("think_tools_unavailable");
+/** Start browser document authorization while the user gesture is active. */
+export async function authorizeSend(pages: PageInfo | PageInfo[], connection: ConnectionRevision, mode: TurnMode, requestApiHost = false): Promise<void> {
+  if (connection.protocol !== "responses") throw new ExecutionError("legacy_connection_read_only");
+  if (mode === "think" && !connection.toolsEnabled) throw new ExecutionError("think_tools_unavailable");
+  const apiHost = requestApiHost ? apiOriginPattern(connection) : undefined;
+  if (Array.isArray(pages)) await authorizeSelectedPages(pages, apiHost);
+  else await authorizePageForSend(pages, apiHost);
+  await requireApiPermission(connection);
 }
 
-/** Start browser document authorization while the user gesture is active. */
-export async function authorizeSend(page: PageInfo, connection: ConnectionRevision | undefined, mode: TurnMode): Promise<void> {
-  validateSendConnection(connection, mode);
-  await authorizePageForSend(page);
-  if (connection) await requireApiPermission(connection);
+/** Preserve explicit quotes on a capture budget failure. All other failures stop the send. */
+export function selectionFallback(error: unknown, materials: MaterialSnapshot[]): MaterialSnapshot[] {
+  if (!(error instanceof ExecutionError) || !["page_budget_exceeded", "page_node_budget_exceeded"].includes(error.code)) throw error;
+  const selections = materials.filter(item => item.kind === "selection");
+  if (!selections.length) throw error;
+  return selections;
 }

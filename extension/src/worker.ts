@@ -3,13 +3,14 @@ import { upgradeExistingHistory } from "./storage/history-store";
 import { providerSettingFields, readSettings } from "./storage/local-value";
 import { credentialVault } from "./auth/credential-vault";
 import { installPageWorker } from "./pages/worker";
-// The worker handles entry points and upgrade cleanup. Inference runs in the side panel.
+// The action listener opens the panel synchronously and binds activeTab to the clicked document.
 chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: false }).catch(() => {});
 // Reapply installation-time behavior and keep extension storage inaccessible to content scripts.
 chrome.runtime.onInstalled.addListener(({ reason }) => {
   if (reason === "update") {
     // The next panel open retries an upgrade interrupted by worker suspension.
     void upgradeExistingHistory().catch(() => {});
+    void chrome.storage.local.remove(["hostId", "registration", "defaultSubscriptionModel"]).catch(() => {});
     void readSettings(chrome.storage.local, providerSettingFields).catch(() => {});
     void credentialVault.open(true).catch(() => {}).finally(() => credentialVault.dispose());
   }

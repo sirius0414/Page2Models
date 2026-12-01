@@ -1,3 +1,8 @@
+/** Carries a stable application code for callers to classify without raw diagnostics. */
+export class ExecutionError extends Error {
+  constructor(public readonly code: string) { super(code); this.name = "ExecutionError"; }
+}
+
 /** Shared allowlist for runner error classification and repository event validation.
  * These are fixed, user-actionable categories, never raw provider or tool exception text. */
 export const EXECUTION_FAILURE_CODES = [

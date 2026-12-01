@@ -1,12 +1,11 @@
 {
   "manifest_version": 3,
   "name": "Page2Models · Development",
-  "version": "0.3.0",
-  "description": "Browser-only document reading, citations and subscription chat.",
-  "homepage_url": "https://github.com/sirius0414/Page2Models-Extension",
+  "version": "0.3.1",
+  "description": "在侧栏用自选 Responses API 阅读当前网页、解释选区并查看回答依据。",
+  "homepage_url": "https://github.com/sirius0414/Page2Models",
   "minimum_chrome_version": "120",
   "permissions": [
-    "webRequest",
     "storage",
     "sidePanel",
     "activeTab",
@@ -15,11 +14,6 @@
     "contextMenus",
     "webNavigation",
     "tabs"
-  ],
-  "host_permissions": [
-    "http://127.0.0.1/*",
-    "https://auth.openai.com/*",
-    "https://api.openai.com/*"
   ],
   "background": {
     "service_worker": "worker.js",
@@ -39,13 +33,20 @@
   },
   "options_page": "index.html",
   "content_security_policy": {
-    "extension_pages": "script-src 'self'; object-src 'none'; connect-src 'self' https: http://127.0.0.1:* http://localhost:* http://[::1]:*"
+    "extension_pages": "script-src 'self'; object-src 'none'; connect-src 'self' https: http://127.0.0.1:* http://localhost:*"
   },
   "optional_host_permissions": [
     "http://*/*",
     "https://*/*"
   ],
   "commands": {
+    "focus-composer": {
+      "suggested_key": {
+        "default": "Alt+Shift+E",
+        "mac": "Alt+Shift+E"
+      },
+      "description": "打开 Page2Models 并聚焦输入框"
+    },
     "add-selection": {
       "suggested_key": {
         "default": "Alt+Shift+Q",

@@ -10,7 +10,7 @@
 
 **详细描述**
 
-打开一篇网页，在侧栏中选中想弄懂的段落、提出问题并返回原文核对。Page2Models 会先显示本次要分享的文档和模型服务。在「＋」勾选网页、框选屏幕区域或添加文件后，确认发送才会把网页正文、完整网址、选区、裁图、附件、问题和相关历史交给配置的 Responses API。
+打开一篇网页，选中想弄懂的段落，在侧栏提问并返回原文核对。从「＋」可以勾选多个网页、框选屏幕或添加文件。首次发送时，你会看到要分享的文档和接收服务。确认后，扩展将可读取的正文、完整网址、选区、所附文件和裁图、问题和相关历史发给你配置的 Responses API。同一浏览器会话内，在当前文档向同一服务追问可沿用确认。确认时已选择「记住此站点」的，其他同源页面也可沿用。发送本机附件或快照、换用新的接收服务、首次启用 Think 托管搜索或撤销授权后再次发送时，需要重新确认。
 
 Fast 直接利用当前页和会话材料回答。支持托管网页搜索的服务可在 Think 模式中补充来源。对话、草稿和摘录加密保存在这台设备。扩展可在你关闭侧栏以后恢复阅读进度。
 
@@ -18,12 +18,12 @@ Fast 直接利用当前页和会话材料回答。支持托管网页搜索的服
 
 ## 素材与公开链接
 
-- 安装包由 `npm run build:store` 生成，路径为 `release/Page2Models-0.3.0-chrome.zip`。
+- 安装包由 `npm run build:store` 生成，路径为 `release/Page2Models-0.3.1-chrome.zip`。
 - 128×128 PNG 已包含在扩展包中，源文件为 `extension/icons/page-128.png`。
 - 商品页截图为同目录的 `reading.png`（1280×800），使用本机示例材料。
-- [项目主页](https://github.com/sirius0414/Page2Models-Extension)
-- [隐私政策](https://github.com/sirius0414/Page2Models-Extension/blob/main/PRIVACY.md)
-- [支持与反馈](https://github.com/sirius0414/Page2Models-Extension/issues)
+- [项目主页](https://github.com/sirius0414/Page2Models)
+- [隐私政策](https://github.com/sirius0414/Page2Models/blob/main/PRIVACY.md)
+- [支持与反馈](https://github.com/sirius0414/Page2Models/issues)
 
 ## 单一用途与权限说明
 

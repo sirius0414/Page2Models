@@ -1,9 +1,10 @@
 /** Present persisted tool activity and citations from evidence included in completed model requests. */
 import React from "react";
 import type { AgentState, ToolRecord } from "../execution/agent-state";
-import type { ExternalSource } from "../tools/types";
+import { usedExternalSources } from "../execution/verified-sources";
 import type { MaterialSnapshot } from "../materials/types";
 import type { SourceReference } from "./markdown";
+export { usedExternalSources };
 
 // Translate machine codes at display time; persisted activity stays independent of UI wording.
 const toolNames: Record<string, string> = { web_search: "搜索公开资料", read_source: "读取外部正文", read_material: "读取已保存材料" };
@@ -24,19 +25,6 @@ const toolErrors: Record<string, string> = {
   tool_text_budget_exceeded: "本轮工具文本预算已用完", source_response_too_large: "来源响应超过大小上限", source_parse_budget_exceeded: "正文解析超过处理上限",
   invalid_tool_call: "工具调用不完整", invalid_tool_arguments: "工具参数无效", unknown_tool: "工具未开放", tool_call_id_conflict: "调用标识冲突",
 };
-
-/** Resolve evidence against actual model-request manifests, never answer links. */
-export function usedExternalSources(state: AgentState | undefined, states: AgentState[]): ExternalSource[] {
-  if (!state) return [];
-  const resolved = new Map<string, ExternalSource>();
-  for (const request of state.requests.filter(request => request.status === "completed")) for (const entry of request.sources) {
-    const source = states.find(item => item.turnId === entry.turnId)?.sources.find(item =>
-      item.id === entry.sourceId && item.kind === entry.kind && item.contentHash === entry.contentHash &&
-      item.range.start === entry.range.start && item.range.end === entry.range.end);
-    if (source) resolved.set(`${source.turnId}:${source.id}`, source);
-  }
-  return [...resolved.values()];
-}
 
 /** Build trusted citation targets, qualifying historical labels with the originating turn ID. */
 export function sourceReferences(state: AgentState | undefined, states: AgentState[], materials: MaterialSnapshot[], ids: string[]): SourceReference[] {

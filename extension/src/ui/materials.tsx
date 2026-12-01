@@ -10,6 +10,7 @@ export function MaterialCard({ material, label, onRemove }: {
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const partial = !material.scope.complete && !!material.scope.omitted;
   /** Attempt source highlighting; expose the saved excerpt when exact relocation is unavailable. */
   async function locate() {
     if (busy) return;
@@ -32,9 +33,10 @@ export function MaterialCard({ material, label, onRemove }: {
       </button>
       {onRemove && <button className="text-button material-remove" type="button" aria-label={`移除引用 ${material.source.title}`} onClick={onRemove}>×</button>}
     </div>
+    {partial && <p className="material-status"><span className="material-scope-badge">部分可见正文</span> {material.scope.description}</p>}
     <button type="button" className="text-button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? "收起摘录" : "查看保存摘录"}</button>
     {expanded && <div className="material-detail">
-      <p>{material.scope.description} · {material.text.length.toLocaleString()} 字符<br />
+      <p>{!partial && `${material.scope.description} · `}{material.text.length.toLocaleString()} 字符<br />
         {new Date(material.capturedAt).toLocaleString("zh-CN", { hour12: false })} · 版本 {material.contentHash.slice(0, 8)}</p>
       <a href={material.source.url} target="_blank" rel="noopener noreferrer">{material.source.url}</a>
       <pre tabIndex={0}>{material.text}</pre>
