@@ -4,7 +4,7 @@ import { ExecutionError } from "../execution/types";
 // These identifiers are the existing primary keys and indexes. All user-facing data is sealed.
 const identityFields = {
   sessions: ["id"], turns: ["id", "requestId", "sessionId"], events: ["turnId", "eventSeq"],
-  drafts: ["sessionId"], materials: ["sessionId", "id"], sources: ["sessionId", "id"],
+  drafts: ["sessionId"], materials: ["sessionId", "id"], attachments: ["sessionId", "id"], sources: ["sessionId", "id"],
   citations: ["id", "turnId", "sessionId"], agentStates: ["turnId", "sessionId"],
 } as const;
 type Store = keyof typeof identityFields;
@@ -13,12 +13,12 @@ const historyName = "page2models-history";
 
 /** Share the same schema setup and resumable migration between the worker and side panel. */
 export async function openHistory(factory: IDBFactory, name = historyName, existingOnly = false) {
-  const request = factory.open(name, 4);
+  const request = factory.open(name, 5);
   request.onupgradeneeded = event => {
     // The user might delete the database after the worker enumerates existing databases.
     if (existingOnly && event.oldVersion === 0) { request.transaction!.abort(); return; }
     const db = request.result;
-    db.createObjectStore(HISTORY_META);
+    if (!db.objectStoreNames.contains(HISTORY_META)) db.createObjectStore(HISTORY_META);
     if (!db.objectStoreNames.contains("sessions")) {
       db.createObjectStore("sessions", { keyPath: "id" });
       const turns = db.createObjectStore("turns", { keyPath: "id" });
@@ -27,7 +27,7 @@ export async function openHistory(factory: IDBFactory, name = historyName, exist
       db.createObjectStore("events", { keyPath: ["turnId", "eventSeq"] }).createIndex("turnId", "turnId");
       db.createObjectStore("drafts", { keyPath: "sessionId" });
     }
-    for (const name of ["materials", "sources"]) {
+    for (const name of ["materials", "sources", "attachments"]) {
       if (!db.objectStoreNames.contains(name)) db.createObjectStore(name, { keyPath: ["sessionId", "id"] }).createIndex("sessionId", "sessionId");
     }
     if (!db.objectStoreNames.contains("citations")) {
@@ -85,7 +85,10 @@ export class HistoryChange {
     const rows = await requestValue(this.reader(name, index).getAll(id));
     return Promise.all(rows.map(row => unseal<T>(this.key, context(this.db, name, row), row.sealed)));
   }
-  keys(store: Store, index: string, id: IDBValidKey): Promise<IDBValidKey[]> {
+  has(store: Store, key: IDBValidKey): Promise<boolean> {
+    return requestValue(this.reader(store).count(key)).then(count => count > 0);
+  }
+  keys(store: Store, index?: string, id?: IDBValidKey): Promise<IDBValidKey[]> {
     return requestValue(this.reader(store, index).getAllKeys(id));
   }
   delete(store: Store, id: IDBValidKey) { this.writes.push({ store, operation: "delete", id }); }

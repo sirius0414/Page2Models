@@ -1,6 +1,7 @@
 import type { AgentState } from "../execution/agent-state";
 import type { TurnRecord } from "../execution/types";
-import { usedExternalSources } from "../execution/verified-sources";
+import { usedExternalSources, webCitations } from "../execution/verified-sources";
+import type { AttachmentRef } from "../materials/attachments";
 import type { MaterialSnapshot } from "../materials/types";
 import { utf8Bytes } from "../tools/text-budget";
 
@@ -35,6 +36,8 @@ interface HandoffInput {
   currentPage?: PageMetadata | null;
   capturedPage?: MaterialSnapshot | null;
   draftMaterials: MaterialSnapshot[];
+  draftAttachments?: AttachmentRef[];
+  attachmentTexts?: ReadonlyMap<string, string>;
   savedMaterials: MaterialSnapshot[];
   turns: TurnRecord[];
   agentStates?: AgentState[];
@@ -55,7 +58,7 @@ function projectMaterial(material: MaterialSnapshot, includeText: boolean) {
 
 type Capture = ReturnType<typeof projectMaterial>;
 
-/** Resolve historical S-labels against the owning turn and the immutable version supplied to the model. */
+/** Resolve source labels against their owning turn. Only a completed request verifies replayed evidence. */
 function turnReferences(turn: TurnRecord, state: AgentState | undefined, earlierTurns: Map<string, TurnRecord>,
   saved: Map<string, MaterialSnapshot>) {
   const references = new Map(turn.materialIds.map((id, index) => [`S${index + 1}`, id]));
@@ -74,6 +77,52 @@ function turnReferences(turn: TurnRecord, state: AgentState | undefined, earlier
   return references;
 }
 
+function verifiedFiles(turn: TurnRecord, state: AgentState | undefined, earlierTurns: Map<string, TurnRecord>) {
+  const attachments = new Map<string, AttachmentRef>();
+  for (const request of state?.requests ?? []) {
+    if (request.status !== "completed") continue;
+    for (const entry of request.sources) {
+      if (entry.kind === "image" || entry.kind === "pdf" || entry.kind === "text") {
+        const owner = entry.turnId === turn.id ? turn : earlierTurns.get(entry.turnId);
+        const index = owner?.attachments?.findIndex(ref => ref.id === entry.sourceId) ?? -1;
+        const file = owner?.attachments?.[index];
+        if (file && entry.label === `A${index + 1}` && file.kind === entry.kind && file.contentHash === entry.contentHash && file.capturedAt === entry.capturedAt &&
+            entry.range.start === 0 && entry.range.end === file.size && entry.range.total === file.size) {
+          attachments.set(entry.turnId === turn.id ? entry.label : `${entry.turnId}:${entry.label}`, file);
+        }
+      }
+    }
+  }
+  return attachments;
+}
+
+type AttachmentScope = Pick<HandoffInput, "sessionId" | "turns" | "agentStates" | "draftAttachments"> &
+  Pick<HandoffOptions, "focusTurnId" | "includeHistory">;
+
+function handoffFiles(scope: AttachmentScope) {
+  const history = new Map<string, Map<string, AttachmentRef>>();
+  const earlier = new Map<string, TurnRecord>();
+  for (const turn of scope.turns) {
+    if (turn.sessionId !== scope.sessionId || turn.status !== "completed") continue;
+    if (scope.includeHistory && (scope.focusTurnId === undefined || turn.id === scope.focusTurnId)) {
+      const state = scope.agentStates?.find(item => item.sessionId === scope.sessionId && item.turnId === turn.id);
+      history.set(turn.id, verifiedFiles(turn, state, earlier));
+    }
+    earlier.set(turn.id, turn);
+  }
+  const draft = scope.focusTurnId === undefined ? scope.draftAttachments ?? [] : [];
+  return { history, draft };
+}
+
+export function handoffTextFiles(scope: AttachmentScope): AttachmentRef[] {
+  const { draft, history } = handoffFiles(scope);
+  const unique = new Map<string, AttachmentRef>();
+  for (const file of [...draft, ...Array.from(history.values()).flatMap(files => [...files.values()])]) {
+    if (file.kind === "text") unique.set(file.id, file);
+  }
+  return [...unique.values()];
+}
+
 function uncapturedUrl(value: string): string {
   try {
     const parsed = new URL(value);
@@ -82,13 +131,26 @@ function uncapturedUrl(value: string): string {
   return value.split(/[?#]/, 1)[0];
 }
 
-function projectCitations(turns: Pick<TurnRecord, "id">[], states: AgentState[]) {
-  return turns.flatMap(turn => usedExternalSources(states.find(state => state.turnId === turn.id), states).map(source => ({
-    turnId: turn.id, sourceTurnId: source.turnId, sourceId: source.id, label: source.label,
-    kind: source.kind, url: source.finalUrl, title: source.title,
-    capturedAt: source.capturedAt, contentHash: source.contentHash,
-    range: { start: source.range.start, end: source.range.end, total: source.range.total },
-  })));
+function projectCitations(turns: Pick<TurnRecord, "id" | "output">[], states: AgentState[]) {
+  return turns.flatMap(turn => {
+    const state = states.find(state => state.turnId === turn.id);
+    const evidence = usedExternalSources(state, states).map(source => ({
+      turnId: turn.id, sourceTurnId: source.turnId, sourceId: source.id, label: source.label,
+      kind: source.kind, url: source.finalUrl, title: source.title,
+      capturedAt: source.capturedAt, contentHash: source.contentHash,
+      range: { start: source.range.start, end: source.range.end, total: source.range.total },
+    }));
+    // A hosted citation establishes a link in the answer, without a local body, hash or read range.
+    const links = new Map<string, string>();
+    if (state?.requests.at(-1)?.status === "completed" && !state.transcript?.pendingCalls.length) {
+      for (const { end, url, title } of webCitations(state.transcript, turn.output)) {
+        if (Number.isFinite(end) && !links.has(url)) links.set(url, title);
+      }
+    }
+    return [...evidence, ...Array.from(links, ([url, title], i) => ({
+      turnId: turn.id, label: `W${i + 1}`, kind: "url_citation" as const, url, title,
+    }))];
+  });
 }
 
 function projectHandoff(input: HandoffInput) {
@@ -96,6 +158,12 @@ function projectHandoff(input: HandoffInput) {
   const completed = input.turns.filter(turn => turn.sessionId === sessionId && turn.status === "completed");
   const completedIds = new Set(completed.map(turn => turn.id));
   const states = (input.agentStates ?? []).filter(state => state.sessionId === sessionId && completedIds.has(state.turnId));
+  const files = handoffFiles({ ...input, ...options });
+  function projectFile(label: string, file: AttachmentRef) {
+    const text = file.kind === "text" ? input.attachmentTexts?.get(file.id) : undefined;
+    return { label, name: file.name, mimeType: file.mimeType, size: file.size, contentHash: file.contentHash,
+      ...(text !== undefined ? { kind: file.kind, text } : {}) };
+  }
   const included = new Map<string, MaterialSnapshot>();
   function include(material: MaterialSnapshot) {
     if (material.kind === "selection" && !options.includeDraftQuotes) return false;
@@ -114,11 +182,14 @@ function projectHandoff(input: HandoffInput) {
     if (options.focusTurnId === undefined ? options.includeHistory : turn.id === options.focusTurnId) {
       const state = states.find(state => state.turnId === turn.id);
       const materials = [];
-      for (const [label, id] of turnReferences(turn, state, earlierTurns, saved)) {
+      const attachments = Array.from(files.history.get(turn.id) ?? [], ([label, file]) => projectFile(label, file));
+      const references = turnReferences(turn, state, earlierTurns, saved);
+      for (const [label, id] of references) {
         const material = included.get(id) ?? saved.get(id);
         if (material && include(material)) materials.push({ label, materialVersionId: id });
       }
-      if (options.includeHistory) turns.push({ id: turn.id, prompt: turn.prompt, output: turn.output, materials });
+      if (options.includeHistory) turns.push({ id: turn.id, prompt: turn.prompt, output: turn.output, materials,
+        ...(attachments.length ? { attachments } : {}) });
     }
     earlierTurns.set(turn.id, turn);
   }
@@ -140,6 +211,7 @@ function projectHandoff(input: HandoffInput) {
   return {
     schema: "page2models.handoff.v1", exportedAt: new Date(input.now ?? Date.now()).toISOString(),
     sessionId, task: options.task, quotes, pages, turns,
+    ...(files.draft.length ? { draftAttachments: files.draft.map((file, i) => projectFile(`A${i + 1}`, file)) } : {}),
     citations: projectCitations(turns, states),
   };
 }
@@ -173,13 +245,25 @@ function markdown(data: ReturnType<typeof projectHandoff>, includeHistory: boole
   blocks.push("## Page Context");
   data.pages.forEach((page, i) => blocks.push(`### Page ${i + 1}`, markdownSource(page)));
   if (!data.pages.length) blocks.push("No page included.");
+  function attachmentLines(file: NonNullable<typeof data.draftAttachments>[number]) {
+    const metadata = `- ${inline(file.label)} · ${inline(file.name)} · ${file.mimeType} · ${file.size} bytes · SHA-256: ${file.contentHash}`;
+    return file.text === undefined ? metadata : [metadata, fenced(file.text)].join("\n\n");
+  }
+  if (data.draftAttachments?.length) blocks.push("## Draft Attachments", ...data.draftAttachments.map(attachmentLines));
   if (includeHistory) {
     blocks.push("## Prior Verified Q&A");
     if (!data.turns.length) blocks.push("No completed turns included.");
     for (const turn of data.turns) {
       blocks.push(`### Turn ${inline(turn.id)}`, "Question", fenced(turn.prompt), "Answer", fenced(turn.output));
       const references = turn.materials.map(item => `- ${inline(item.label)} · ${inline(item.materialVersionId)}`);
+      for (const file of turn.attachments ?? []) {
+        references.push(attachmentLines(file));
+      }
       for (const cite of data.citations.filter(cite => cite.turnId === turn.id)) {
+        if (cite.kind === "url_citation") {
+          references.push(`- ${cite.label} · ${inline(cite.title)} · <${cite.url}> · Web citation`);
+          continue;
+        }
         const label = cite.sourceTurnId === turn.id ? cite.label : `${cite.sourceTurnId}:${cite.label}`;
         references.push(`- ${inline(label)} · ${inline(cite.title)} · <${cite.url}> · ${cite.kind} · characters ${cite.range.start}–${cite.range.end}/${cite.range.total} · SHA-256: ${cite.contentHash}`);
       }

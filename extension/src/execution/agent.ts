@@ -31,7 +31,7 @@ export async function executeMode(options: {
   const mode = turnMode(turn.mode), now = options.clock ?? Date.now;
   if (mode === "think" && !toolRunner) throw new ExecutionError("think_tools_unavailable");
   const toolConfig = mode === "think" ? THINK_TOOLS : undefined;
-  const messages = options.messages.map(message => ({ role: message.role, content: message.content }));
+  const messages = options.messages.map(message => ({ ...message, ...(message.binaries ? { binaries: message.binaries.map(part => ({ ...part })) } : {}) }));
   // Context is prepared before a turn ID exists; resolve its placeholder only here.
   const initialManifest = (options.manifest ?? []).map(entry => snapshotManifestEntry({ ...entry,
     turnId: entry.turnId === "__current__" ? turn.id : entry.turnId }));

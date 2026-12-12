@@ -9,7 +9,7 @@ export interface ContextManifestEntry {
   sourceId: string;
   materialVersionId?: string;
   label: string;
-  kind: "page" | "selection" | ExternalSource["kind"];
+  kind: "page" | "selection" | "image" | "pdf" | "text" | ExternalSource["kind"];
   capturedAt: number;
   contentHash: string;
   range: { start: number; end: number; total: number };
@@ -50,7 +50,7 @@ const number = (value: unknown): value is number => typeof value === "number" &&
 /** Validate provenance and copy only supported fields into the persisted manifest. */
 export function snapshotManifestEntry(value: ContextManifestEntry): ContextManifestEntry {
   if (!value || !string(value.turnId) || !string(value.sourceId) || !string(value.label) ||
-      !["page", "selection", "search_summary", "external_body", "material_excerpt"].includes(value.kind) ||
+      !["page", "selection", "image", "pdf", "text", "search_summary", "external_body", "material_excerpt"].includes(value.kind) ||
       !number(value.capturedAt) || !/^[a-f0-9]{64}$/.test(value.contentHash) ||
       !value.range || ![value.range.start, value.range.end, value.range.total].every(item => Number.isSafeInteger(item) && item >= 0) ||
       value.range.start > value.range.end || value.range.end > value.range.total ||

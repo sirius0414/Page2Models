@@ -7,12 +7,12 @@
 - 构建实际 `extension/src/app.tsx`。esbuild 将网页桥接替换为合成 A/B/C 文档，fetch 为配置的测试端点返回 Responses 事件流。
 - 保留真实 CredentialVault、ExecutionOwner/Web Locks、TaskRunner、prepareContext、TurnRepository/IndexedDB 和 Responses SSE 解析器。
 - 页面运行在独立 localhost origin，与实际扩展历史隔离。此 origin 的 `page2models-ui-fixture-local-v2` 与 `page2models-ui-fixture-session-v2` 两个 localStorage 项模拟扩展的 local/session 区域，只包含合成凭据。重载与关闭重开保留合成 API Key；删除 session 模拟项再重载可模拟浏览器重启（仅用于此离线 fixture，不代表真实 `chrome.storage.session` 落盘）。
-- fetch 无原网络回退，HTTP CSP 禁止所有 connect 请求与图片加载。不会访问真实模型服务。产物写入系统临时目录下的 `page2models-ui-fixture-dev` 或 `page2models-ui-fixture-store`，不会修改正式构建。
+- fetch 无原网络回退，HTTP CSP 禁止所有 connect 请求与图片加载。不会访问真实模型服务。产物写入系统临时目录下的 `page2models-ui-fixture`，不会修改正式构建。
 - 默认响应约 4 秒，含中文、标题、列表、引用、代码块、长行和表格。可以从连接设置开始测试添加模型、新建对话和打开历史。
 
-两个版本的 fixture 支持以下离线场景。
+Fixture 支持以下离线场景。
 
-- **API Key 模式**在两个版本中可用。开发版可勾选「记住这台设备」测试加密本机保存。商店版 fixture 运行 `node scripts/ui-fixture.mjs --store`。在连接设置中添加 Responses API，根地址填写 `https://models.fixture.test/v1`，模型 ID 和 API Key 使用合成字符串。
+- **API Key 保存**可测试默认的会话保存，以及勾选「记住这台设备」后的加密本机保存。在连接设置中添加 Responses API，根地址填写 `https://models.fixture.test/v1`，模型 ID 和 API Key 使用合成字符串。
 - **Fast** 返回合成文字流。**Think** 请为自定义连接勾选「此服务支持 Responses 托管网页搜索」。合成服务通过 Responses SSE 返回网页搜索事件、读取本会话材料的工具调用和带引用的回答。
 - 首次向该服务发送当前文档前会显示数据告知窗口。同一浏览器会话中，后续发送按页面范围、接收方和搜索权限复用确认。「取消」保留草稿，「同意并发送」后才请求页面权限、采集正文并提交给合成服务。可以检查 `window.__page2modelsFixture.requests` 和 `window.__page2modelsPagesFixture.captures`。刷新页面前请等待当前草稿事务提交。
 

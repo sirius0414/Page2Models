@@ -1,6 +1,7 @@
 /** Streams Responses requests and validates live and historical provider transcripts. */
 
-import { abortCheck, object, ProtocolError, type Fetcher, type InputMessage } from "../auth/protocol";
+import { MAX_ATTACHMENT_BYTES, MAX_REQUEST_ATTACHMENT_BYTES } from "../materials/attachments";
+import { abortCheck, responseMessage, object, ProtocolError, type Fetcher, type InputMessage } from "../auth/protocol";
 import { safeSourceUrl } from "../materials/types";
 import { connectionEndpoint, type ProviderProtocol } from "./connections";
 import { isReasoningEffort, type ReasoningEffort } from "./reasoning";
@@ -61,7 +62,7 @@ function boundedArray(raw: unknown, max: number): unknown[] {
 }
 
 /** Only actual navigable citations become links. Other annotation types may accompany them. */
-function snapshotCitation(raw: unknown): UrlCitation | undefined {
+export function snapshotCitation(raw: unknown): UrlCitation | undefined {
   const item = object(raw);
   if (item.type !== "url_citation" || !isString(item.title, 16_384) ||
       !Number.isSafeInteger(item.start_index) || !Number.isSafeInteger(item.end_index) ||
@@ -213,13 +214,20 @@ function jsonEvent(data: string): Record<string, unknown> {
   catch { throw new ProtocolError("invalid_sse_json"); }
 }
 
-type RequestedCapabilities = Pick<ProviderRequest, "hostedWebSearch" | "reasoningEffort">;
+type RequestedCapabilities = Pick<ProviderRequest, "hostedWebSearch" | "reasoningEffort"> & Partial<Pick<ProviderRequest, "messages">>;
 
 /** Report a capability rejection only when the upstream error identifies the requested feature. */
 function responseErrorCode(raw: unknown, requested: RequestedCapabilities): string | undefined {
   const body = object(raw), detail = object(body.error ?? body);
   const message = isString(detail.message, 16_384) ? detail.message : "";
   const code = isString(detail.code, 200) ? detail.code : "";
+  if (requested.messages?.some(item => item.binaries?.length)) {
+    const description = [detail.param, code, message].join(" ").replaceAll("_", " ");
+    if (/image|vision|file data|input file|multimodal|pdf/i.test(description) &&
+        /unsupported|invalid|does(?:n.t| not) (?:support|accept)|not (?:supported|allowed|enabled)|only supports/i.test(description)) {
+      return "attachment_input_unsupported";
+    }
+  }
   if (requested.reasoningEffort) {
     const effortNamed = /^(?:reasoning|reasoning[._]effort)$/.test(String(detail.param)) ||
       /\breasoning[. _-]effort\b/i.test(message) || /['"`]reasoning['"`]/i.test(message);
@@ -454,9 +462,31 @@ export function createProviderAdapter(options: {
       const prior = request.transcript ? snapshotProviderTranscript(request.transcript) : { protocol, items: [], pendingCalls: [] };
       if (prior.protocol !== protocol || prior.pendingCalls.length) throw new ProtocolError("unpaired_tool_calls");
       if (!isString(request.model, 200, false) || !Array.isArray(request.messages) || request.messages.length > 1000) throw new ProtocolError("invalid_provider_request");
+      let binaryBytes = 0, binaryChars = 0;
       const messages = request.messages.map(message => {
         if (!["user", "assistant", "system", "developer"].includes(message.role) || !isString(message.content, 100_000, true)) throw new ProtocolError("invalid_provider_request");
-        return { role: message.role, content: message.content };
+        if (message.binaries !== undefined && (!Array.isArray(message.binaries) || message.binaries.length > 100)) throw new ProtocolError("invalid_provider_request");
+        for (const part of message.binaries ?? []) {
+          if (!part || message.role !== "user") throw new ProtocolError("invalid_provider_request");
+          const isImage = part.type === "input_image";
+          const value = isImage ? part.image_url : part.type === "input_file" ? part.file_data : "";
+          if (typeof value !== "string") throw new ProtocolError("invalid_provider_request");
+          const comma = value.indexOf(",");
+          const media = value.slice(0, comma);
+          const valid = isImage ? /^data:image\/(?:png|jpeg|gif|webp);base64$/.test(media) && part.detail === "auto"
+            : media === "data:application/pdf;base64" && isString(part.filename, 255, false);
+          if (!valid || !value.length || value.length - comma - 1 > 4 * Math.ceil(MAX_ATTACHMENT_BYTES / 3)) throw new ProtocolError("invalid_provider_request");
+          const payload = value.slice(comma + 1);
+          if (!payload.length || payload.length % 4 || /[^A-Za-z0-9+/=]/.test(payload) || payload.indexOf("=") >= 0 && !/^[^=]+={1,2}$/.test(payload)) {
+            throw new ProtocolError("invalid_provider_request");
+          }
+          const bytes = payload.length / 4 * 3 - (payload.endsWith("==") ? 2 : payload.endsWith("=") ? 1 : 0);
+          if (bytes > MAX_ATTACHMENT_BYTES) throw new ProtocolError("attachment_budget_exceeded");
+          binaryBytes += bytes;
+          binaryChars += payload.length;
+          if (binaryBytes > MAX_REQUEST_ATTACHMENT_BYTES) throw new ProtocolError("attachment_budget_exceeded");
+        }
+        return responseMessage(message);
       });
       const functions = (request.tools ?? []).map(tool => ({ type: "function", name: tool.name, description: tool.description, parameters: tool.parameters, strict: true }));
       const responseTools = [
@@ -466,13 +496,14 @@ export function createProviderAdapter(options: {
       const body = { model: request.model, input: [...messages, ...prior.items], store: false, stream: true,
         ...(request.reasoningEffort ? { reasoning: { effort: request.reasoningEffort } } : {}),
         ...(responseTools.length ? { tools: responseTools, include: ["reasoning.encrypted_content"] } : {}) };
-      if (JSON.stringify(body).length > MAX_TRANSCRIPT) throw new ProtocolError("input_budget_exceeded");
+      const serialized = JSON.stringify(body);
+      if (serialized.length - binaryChars > MAX_TRANSCRIPT) throw new ProtocolError("input_budget_exceeded");
       const credential = await options.getCredential();
       abortCheck(request.signal);
       if (!isString(credential, 16_384, false) || /[\r\n]/.test(credential)) throw new ProtocolError("api_key_missing");
       let response: Response;
       try { response = await fetcher(endpoint, { method: "POST", credentials: "omit", cache: "no-store", redirect: "error", signal: request.signal,
-        headers: { Authorization: `Bearer ${credential}`, "Content-Type": "application/json", Accept: "text/event-stream" }, body: JSON.stringify(body) }); }
+        headers: { Authorization: `Bearer ${credential}`, "Content-Type": "application/json", Accept: "text/event-stream" }, body: serialized }); }
       catch { abortCheck(request.signal); throw new ProtocolError("responses_network_or_timeout"); }
       abortCheck(request.signal);
       if (!response.ok) {

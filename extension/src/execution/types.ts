@@ -1,6 +1,7 @@
 /** Closed history schemas and input snapshots shared by the runner and repository. */
 import { isReasoningEffort, type ReasoningEffort } from "../providers/reasoning";
-import { snapshotDocumentIdentity, snapshotMaterials, type DocumentIdentity, type MaterialSnapshot } from "../materials/types";
+import { MAX_REQUEST_ATTACHMENT_BYTES, snapshotAttachments, type AttachmentRef } from "../materials/attachments";
+import { snapshotPageIdentities, snapshotDocumentIdentity, snapshotMaterials, type DocumentIdentity, type MaterialSnapshot } from "../materials/types";
 import { ExecutionError } from "./failure-codes";
 export { ExecutionError } from "./failure-codes";
 
@@ -32,6 +33,8 @@ export interface TurnInput {
   materialIds?: string[];
   materials?: MaterialSnapshot[];
   pageIdentity?: DocumentIdentity;
+  pageIdentities?: DocumentIdentity[];
+  attachments?: AttachmentRef[];
 }
 
 /** Conversation metadata, with activity timestamps for listing recent sessions first. */
@@ -54,6 +57,8 @@ export interface TurnRecord {
   reasoningEffort?: ReasoningEffort;
   materialIds: string[];
   pageIdentity?: DocumentIdentity;
+  pageIdentities?: DocumentIdentity[];
+  attachments?: AttachmentRef[];
   citationIds?: string[];
   output: string;
   status: TurnStatus;
@@ -79,6 +84,15 @@ export interface TurnEvent {
 /** Terminal turns cannot accept additional output or resume provider execution. */
 export function isTerminal(status: TurnStatus): boolean {
   return ["completed", "cancelled", "failed", "interrupted"].includes(status);
+}
+
+/** The provider receives each replayed attachment again, even when its file was reused. */
+export function checkAttachmentBudget(turns: readonly TurnRecord[], draft: readonly AttachmentRef[]): void {
+  let bytes = draft.reduce((sum, file) => sum + file.size, 0);
+  for (const turn of turns) {
+    if (turn.status === "completed") for (const file of turn.attachments ?? []) bytes += file.size;
+  }
+  if (bytes > MAX_REQUEST_ATTACHMENT_BYTES) throw new ExecutionError("attachment_budget_exceeded");
 }
 
 /** All routing identifiers must agree before history can join an existing session. */
@@ -110,6 +124,8 @@ export function snapshotInput(input: TurnInput): TurnInput & { materialIds: stri
     },
     materialIds,
     ...(materials.length ? { materials } : {}),
+    ...(input.pageIdentities !== undefined ? { pageIdentities: snapshotPageIdentities(input.pageIdentities) } : {}),
+    ...(input.attachments !== undefined ? { attachments: snapshotAttachments(input.attachments) } : {}),
     ...(input.pageIdentity ? { pageIdentity: snapshotDocumentIdentity(input.pageIdentity) } : {}),
   };
 }

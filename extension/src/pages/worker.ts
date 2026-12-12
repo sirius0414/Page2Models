@@ -1,8 +1,11 @@
 /** Trusted service-worker coordinator for document grants, capture, and selection delivery. */
 import { createMaterialSnapshot, snapshotDocumentIdentity, snapshotMaterial, type DocumentIdentity, type MaterialSnapshot } from "../materials/types";
 import { readOrigins, writeOrigins } from "../storage/local-value";
+import { createSidebarWorker } from "./sidebar-worker";
+import { createExecutionWorker, executionErrorCode } from "../execution/worker-engine";
+import { normalizePageUrl, pageBindingKey, removePageBinding, setPageBinding, type PageBindings, type SidebarMode, type TrackedPageRef } from "./page-binding";
 import { pageDocumentAction } from "./extract";
-import { documentKey, isKnownPublicDocument, isSiwcCallbackUrl, isTrustedPageSender, pageUrl, permissionPattern, permissionPatternCovers, sameDocument, type PageInfo } from "./policy";
+import { cachedFavicon, documentKey, isKnownPublicDocument, isSiwcCallbackUrl, isTrustedPageSender, pageUrl, permissionPattern, permissionPatternCovers, sameDocument, type PageInfo } from "./policy";
 import { clearConsentForDocument, clearConsentForPermissions, clearConsentForSite, consentsForPage, hasSendConsent, recordSendConsent, type CaptureDisclosure, type SendConsentState } from "./send-consent";
 import type { SelectionInbox, SourceLocationResult } from "./bridge";
 
@@ -15,17 +18,27 @@ const MENU = "page2models-add-selection";
 /** Epochs distinguish repeated visits even when Chrome reuses a document ID for a route. */
 interface Navigation { url: string; documentId: string; epoch: number }
 /** Session state survives worker suspension, but document grants expire at browser restart. */
-interface PageState {
+interface PageState extends PageBindings {
   navigation: Record<string, Navigation>;
   grants: Record<string, DocumentIdentity>;
   gestures: Record<string, DocumentIdentity>;
   temporaryOrigins: string[];
   selections: SelectionInbox["items"];
   sendConsents: SendConsentState;
+  lastMeaningfulSessionId?: string;
+  previousPage?: TrackedPageRef;
+  currentTrackedPage?: TrackedPageRef;
+  explicitOpenTabs: Record<string, number>;
+  // Tab-specific panels outlive the one-shot open gesture and override the global panel.
+  panelTabs: Record<string, true>;
 }
-const emptyState = (): PageState => ({ navigation: {}, grants: {}, gestures: {}, temporaryOrigins: [], selections: [], sendConsents: [] });
+const emptyState = (): PageState => ({
+  navigation: {}, grants: {}, gestures: {}, temporaryOrigins: [], selections: [], sendConsents: [],
+  tabBindings: {}, previousBindings: {}, explicitOpenTabs: {}, panelTabs: {},
+});
 let state = emptyState();
 let sites: string[] = [];
+let sidebarMode: SidebarMode = "per-page";
 // Keep pre-approval selection hints in memory; only captured, authorized material is persisted.
 let pendingSelection: { identity: DocumentIdentity; text?: string } | undefined;
 let selectionError: string | undefined;
@@ -36,14 +49,38 @@ const failedGrantWrites = new WeakMap<DocumentIdentity, DocumentIdentity | undef
 let initialized = false;
 // A revoke/regrant cycle must still invalidate captures started under the earlier permission.
 const permissionRevisions = new Map<string, number>();
-const bumpPermission = (origin: string) => permissionRevisions.set(origin, (permissionRevisions.get(origin) ?? 0) + 1);
+const bumpPermission = (origin: string) => {
+  permissionRevisions.set(origin, (permissionRevisions.get(origin) ?? 0) + 1);
+  sidebar.invalidateOrigins(value => value === origin);
+};
+const sidebar = createSidebarWorker(chrome, {
+  info, readable, selection: identity => capture(identity, "selection"),
+  captureGesture: identity => !!state.gestures[String(identity.tabId)] && sameDocument(identity, state.gestures[String(identity.tabId)]),
+});
+
+const validSessionId = (id: unknown): id is string => typeof id === "string" && id.trim().length > 0 && id.length <= 200;
+const validTabId = (id: unknown): id is number => typeof id === "number" && Number.isSafeInteger(id) && id >= 0;
+function trackedPage(tabId: unknown, url: unknown, title: unknown): TrackedPageRef | undefined {
+  const normalized = typeof url === "string" && normalizePageUrl(url);
+  if (validTabId(tabId) && normalized) return { tabId, url: normalized, title: typeof title === "string" ? title.slice(0, 2000) : "" };
+}
+function applySidebarModeOptions() {
+  const options = sidebarMode === "global" ? { path: "index.html", enabled: true } : { enabled: false };
+  return chrome.sidePanel?.setOptions?.(options)?.catch?.(() => {});
+}
+function enablePanelTab(tabId: number) {
+  state.panelTabs[tabId] = true;
+  return chrome.sidePanel?.setOptions?.({ tabId, path: "index.html", enabled: true })?.catch?.(() => {});
+}
 // Restore trusted state before handling events or exposing page metadata.
 const ready = (async () => {
   await chrome.storage.session?.setAccessLevel?.({ accessLevel: "TRUSTED_CONTEXTS" });
   const [session, remembered, temporary, previous] = await Promise.all([
     chrome.storage.session?.get(SESSION_KEY) ?? {}, readOrigins(SITE_KEY, chrome.storage.local), readOrigins(TEMP_HOST_KEY, chrome.storage.local),
-    chrome.storage.local.get("externalReadingEnabled"),
+    chrome.storage.local.get(["externalReadingEnabled", "sidebarMode"]),
   ]);
+  sidebarMode = previous.sidebarMode === "global" ? "global" : "per-page";
+  await applySidebarModeOptions();
   // Previous versions explicitly requested this single blanket grant for external search.
   // Chrome may report individual origins as contained by a wildcard, so inspect the exact grant.
   if (typeof previous.externalReadingEnabled === "boolean") {
@@ -52,13 +89,42 @@ const ready = (async () => {
       await chrome.permissions.remove({ origins: ["https://*/*"] }).catch(() => false);
     if (cleared) await chrome.storage.local.remove("externalReadingEnabled");
   }
-  const saved = session[SESSION_KEY] as PageState | undefined;
+  const saved = session[SESSION_KEY] as Partial<PageState> | undefined;
+  let scrubbedCallback = false;
   if (saved?.navigation && saved.grants && saved.gestures && Array.isArray(saved.temporaryOrigins) && Array.isArray(saved.selections)) {
-    state = { ...saved, sendConsents: Array.isArray(saved.sendConsents) ? saved.sendConsents : [] };
+    const tabBindings: PageState["tabBindings"] = {};
+    const previousBindings: PageState["previousBindings"] = {};
+    for (const [key, id] of Object.entries(saved.tabBindings ?? {})) {
+      const match = /^(\d+):(.+)$/s.exec(key);
+      const normalized = match && pageBindingKey(Number(match[1]), match[2]);
+      if (normalized && validSessionId(id)) {
+        tabBindings[normalized] = id;
+        const previous = saved.previousBindings?.[key];
+        if (Array.isArray(previous) && previous.length && previous.every((value, i) => validSessionId(value) || i === 0 && value === null)) {
+          previousBindings[normalized] = previous;
+        }
+      }
+    }
+    const explicitOpenTabs: PageState["explicitOpenTabs"] = {};
+    for (const [key, at] of Object.entries(saved.explicitOpenTabs ?? {})) {
+      if (/^\d+$/.test(key) && validTabId(Number(key)) && Number.isFinite(at) && at >= 0) explicitOpenTabs[Number(key)] = at;
+    }
+    const panelTabs: PageState["panelTabs"] = {};
+    for (const [key, enabled] of Object.entries(saved.panelTabs ?? {})) {
+      if (/^\d+$/.test(key) && validTabId(Number(key)) && enabled === true) panelTabs[Number(key)] = true;
+    }
+    const previousPage = trackedPage(saved.previousPage?.tabId, saved.previousPage?.url, saved.previousPage?.title);
+    const currentTrackedPage = trackedPage(saved.currentTrackedPage?.tabId, saved.currentTrackedPage?.url, saved.currentTrackedPage?.title);
+    state = { ...state, ...saved, navigation: saved.navigation, grants: saved.grants, gestures: saved.gestures,
+      temporaryOrigins: saved.temporaryOrigins, selections: saved.selections, sendConsents: Array.isArray(saved.sendConsents) ? saved.sendConsents : [],
+      tabBindings, previousBindings, previousPage, currentTrackedPage, lastMeaningfulSessionId: validSessionId(saved.lastMeaningfulSessionId) ? saved.lastMeaningfulSessionId : undefined,
+      explicitOpenTabs: { ...explicitOpenTabs, ...state.explicitOpenTabs }, panelTabs: { ...panelTabs, ...state.panelTabs } };
+    scrubbedCallback = JSON.stringify(tabBindings) !== JSON.stringify(saved.tabBindings ?? {}) ||
+      JSON.stringify(previousBindings) !== JSON.stringify(saved.previousBindings ?? {}) ||
+      JSON.stringify(previousPage) !== JSON.stringify(saved.previousPage) || JSON.stringify(currentTrackedPage) !== JSON.stringify(saved.currentTrackedPage);
   }
   // Older development builds treated the OAuth redirect as a document. Remove
   // that route's metadata before exposing or rewriting restored page state.
-  let scrubbedCallback = false;
   for (const [key, navigation] of Object.entries(state.navigation)) if (isSiwcCallbackUrl(navigation.url)) {
     state.navigation[key] = { url: "", documentId: "", epoch: Math.max(Date.now(), navigation.epoch + 1) };
     scrubbedCallback = true;
@@ -84,6 +150,8 @@ const ready = (async () => {
 })();
 /** Queue immutable snapshots so slower storage writes cannot overwrite newer state. */
 function save(): Promise<void> {
+  // A click can wake a suspended worker before restoration finishes.
+  if (!initialized) return ready.then(save);
   const snapshot = structuredClone(state);
   writes = writes.catch(() => {}).then(async () => {
     await writeOrigins(TEMP_HOST_KEY, snapshot.temporaryOrigins, chrome.storage.local);
@@ -118,6 +186,7 @@ async function releaseUnusedOrigin(origin: string): Promise<void> {
 }
 /** Advance identity and clear document-scoped authorization after navigation. */
 function invalidate(tabId: number, url?: string, documentId?: string): void {
+  sidebar.invalidateTab(tabId);
   const key = String(tabId);
   const previous = state.navigation[key];
   if (previous?.url) state.sendConsents = clearConsentForDocument(state.sendConsents, {
@@ -127,7 +196,7 @@ function invalidate(tabId: number, url?: string, documentId?: string): void {
   const callback = isSiwcCallbackUrl(nextUrl);
   // Keep a content-free epoch tombstone so A→callback→A cannot reuse an old
   // identity, but never persist the callback URL/query or its document metadata.
-  state.navigation[key] = { url: callback ? "" : nextUrl, documentId: callback ? "" : documentId ?? previous?.documentId ?? "", epoch: Math.max(Date.now(), (previous?.epoch ?? 0) + 1) };
+  state.navigation[key] = { url: callback ? "" : nextUrl, documentId: callback ? "" : documentId ?? previous?.documentId ?? "", epoch: previous ? Math.max(Date.now(), previous.epoch + 1) : 0 };
   const origin = pageUrl(state.grants[key]?.url)?.origin;
   delete state.grants[key]; delete state.gestures[key];
   if (pendingSelection?.identity.tabId === tabId) { pendingSelection = undefined; selectionError = "page_document_changed"; }
@@ -135,17 +204,20 @@ function invalidate(tabId: number, url?: string, documentId?: string): void {
   changed();
 }
 
-/** Resolve the active top frame and reconcile missed navigation events after suspension. */
-async function identityFor(tabId: number): Promise<DocumentIdentity> {
+function tracked(tabId: number): boolean {
+  return !!(state.navigation[tabId] || state.grants[tabId] || state.gestures[tabId] || pendingSelection?.identity.tabId === tabId);
+}
+/** Reconcile tracked documents while keeping unselected picker candidates ephemeral. */
+async function identityFor(tabId: number, candidate = false): Promise<DocumentIdentity> {
   await ready;
   const frame = await chrome.webNavigation.getFrame({ tabId, frameId: 0 }).catch(() => undefined);
   if (!frame?.documentId || !pageUrl(frame.url) || frame.documentLifecycle !== "active") fail("page_unsupported");
   const prior = state.navigation[String(tabId)];
-  if (!prior || prior.documentId !== frame.documentId || prior.url !== frame.url) {
+  if ((!candidate || tracked(tabId)) && (!prior || prior.documentId !== frame.documentId || prior.url !== frame.url)) {
     invalidate(tabId, frame.url, frame.documentId);
   }
   const current = state.navigation[String(tabId)];
-  return { url: frame.url, tabId, frameId: 0, documentId: frame.documentId, navigationEpoch: current.epoch, documentKey: documentKey(frame.url) };
+  return { url: frame.url, tabId, frameId: 0, documentId: frame.documentId, navigationEpoch: current?.epoch ?? 0, documentKey: documentKey(frame.url) };
 }
 /** Re-read browser identity rather than trusting a document reference from the UI. */
 async function assertIdentity(expected: DocumentIdentity): Promise<DocumentIdentity> {
@@ -155,7 +227,9 @@ async function assertIdentity(expected: DocumentIdentity): Promise<DocumentIdent
 }
 /** Combine product consent with current browser permission without touching the DOM. */
 async function info(identity: DocumentIdentity): Promise<PageInfo> {
-  await assertIdentity(identity);
+  return describePage(await assertIdentity(identity));
+}
+async function describePage(identity: DocumentIdentity): Promise<PageInfo> {
   const tab = await chrome.tabs.get(identity.tabId).catch(() => undefined);
   if (!tab) fail("page_unavailable");
   const origin = pageUrl(identity.url)!.origin;
@@ -164,7 +238,8 @@ async function info(identity: DocumentIdentity): Promise<PageInfo> {
   const browserPermission = durable || !!gesture && sameDocument(gesture, identity);
   const grant = state.grants[String(identity.tabId)];
   const permission = sites.includes(origin) && durable ? "site" : grant && sameDocument(grant, identity) ? "document" : isKnownPublicDocument(identity.url) ? "public" : "required";
-  const page: PageInfo = { identity, title: (tab.title ?? origin).slice(0, 2000), origin, permission, browserPermission };
+  const page: PageInfo = { identity, title: (tab.title ?? origin).slice(0, 2000), origin, permission, browserPermission,
+    cachedIconUrl: cachedFavicon(chrome.runtime, identity.url), tabActive: tab.active };
   return { ...page, sendConsents: consentsForPage(state.sendConsents, page) };
 }
 /** Ignore browser-internal tabs and unsupported URLs in the active window. */
@@ -190,7 +265,7 @@ async function readable(expected: DocumentIdentity, activeOnly = false): Promise
   return page;
 }
 /** Bind the injection result to one document and permission revision across every await. */
-async function capture(expected: DocumentIdentity, kind: "page" | "selection", expectedText?: string, disclosure?: CaptureDisclosure): Promise<MaterialSnapshot> {
+async function capture(expected: DocumentIdentity, kind: "page" | "selection", expectedText?: string, disclosure?: CaptureDisclosure, activeOnly = kind === "page"): Promise<MaterialSnapshot> {
   const origin = pageUrl(expected.url)!.origin;
   const watched = disclosure ? [origin, disclosure.recipient] : [origin];
   const revisions = watched.map(value => {
@@ -202,14 +277,14 @@ async function capture(expected: DocumentIdentity, kind: "page" | "selection", e
     if (watched.some((value, index) => (permissionRevisions.get(value) ?? 0) !== revisions[index])) fail("page_permission_revoked");
   }
   async function checkAccess(confirming = false) {
-    const page = await readable(expected, kind === "page");
+    const page = await readable(expected, activeOnly);
+    if (disclosure && !await chrome.permissions.contains({ origins: [permissionPattern(disclosure.recipient)] })) fail("api_permission_required");
     assertPermissionRevision();
     if (disclosure && !confirming && !hasSendConsent(state.sendConsents, page, disclosure.recipient, disclosure.mode)) fail("page_permission_revoked");
     return page;
   }
   const page = await checkAccess(disclosure?.confirmed);
   if (disclosure?.confirmed) {
-    if (!await chrome.permissions.contains({ origins: [permissionPattern(disclosure.recipient)] })) fail("api_permission_required");
     assertPermissionRevision();
     // A later site grant cannot broaden an earlier document-only disclosure.
     const scope = page.permission === "site" && !disclosure.rememberSite ? { ...page, permission: "document" as const } : page;
@@ -238,7 +313,11 @@ async function capture(expected: DocumentIdentity, kind: "page" | "selection", e
   if (!("text" in data) || data.url !== expected.url) fail("page_document_changed");
   // Browser menu text is only a whitespace-normalized consistency hint; the
   // injected Range supplies the original excerpt and its exact source anchor.
-  if (kind === "selection" && expectedText !== undefined && data.text.replace(/\s+/gu, " ").trim() !== expectedText.replace(/\s+/gu, " ").trim()) fail("page_selection_changed");
+  if (kind === "selection" && expectedText !== undefined) {
+    const norm = (value: string) => value.replace(/\s+/gu, " ").trim();
+    const expectedHint = norm(expectedText);
+    if (norm(data.text) !== expectedHint && (!data.selectionText || norm(data.selectionText) !== expectedHint)) fail("page_selection_changed");
+  }
   const material = await createMaterialSnapshot({
     kind, source: { ...expected, title: data.title }, capturedAt: Date.now(), text: data.text,
     scope: data.scope, ...(data.anchor ? { anchor: data.anchor } : {}),
@@ -318,22 +397,137 @@ async function locate(raw: MaterialSnapshot): Promise<SourceLocationResult> {
   return fallback(status, messages[status]);
 }
 
+/** Open or reuse an explicitly requested historical URL without disturbing the active tab. */
+const reopening = new Map<string, Promise<PageInfo>>();
+async function reopenPage(identity: DocumentIdentity, windowId: number): Promise<PageInfo> {
+  if (!pageUrl(identity.url) || !Number.isInteger(windowId) || windowId < 0) fail("page_invalid_message");
+  const key = JSON.stringify([windowId, identity.url]);
+  const inFlight = reopening.get(key);
+  if (inFlight) return inFlight;
+  const open = (async () => {
+    const tabs = await chrome.tabs.query({ windowId });
+    const matches = tabs.filter(tab => (tab.pendingUrl ?? tab.url) === identity.url);
+    const tab = matches.find(tab => tab.id === identity.tabId) ?? matches[0] ??
+      await chrome.tabs.create({ windowId, url: identity.url, active: false });
+    if (tab.id === undefined) fail("page_unavailable");
+    const deadline = Date.now() + 12_000;
+    do {
+      const current = await chrome.tabs.get(tab.id).catch(() => undefined);
+      if (!current) fail("page_unavailable");
+      if (current.pendingUrl && current.pendingUrl !== identity.url) fail("page_document_changed");
+      if (current.status !== "loading" && current.url === identity.url) {
+        const live = await identityFor(tab.id);
+        if (live.url !== identity.url) fail("page_document_changed");
+        return info(live);
+      }
+      if (current.status === "complete" && current.url && current.url !== identity.url) fail("page_document_changed");
+      await new Promise(resolve => setTimeout(resolve, 150));
+    } while (Date.now() < deadline);
+    return fail("page_loading");
+  })();
+  reopening.set(key,open);
+  try { return await open; } finally { reopening.delete(key); }
+}
 /** Dispatch requests after initialization, projecting identities at the trust boundary. */
 async function handle(message: Record<string, unknown>): Promise<unknown> {
-  await ready;
+  // Chrome requires sidePanel.open to run in the original settings click, before even a
+  // resolved await. The side panel has already requested its state before enabling settings.
+  if (!initialized) await ready;
   const expected = () => snapshotDocumentIdentity(message.identity as DocumentIdentity);
   switch (message.type) {
+    case "get_panel_state": {
+      const explicitOpen = validTabId(message.tabId) && Object.hasOwn(state.explicitOpenTabs, String(message.tabId));
+      if (explicitOpen) { delete state.explicitOpenTabs[String(message.tabId)]; await save(); }
+      return { sidebarMode, tabBindings: { ...state.tabBindings }, lastMeaningfulSessionId: state.lastMeaningfulSessionId,
+        previousPage: state.previousPage && { ...state.previousPage }, explicitOpen };
+    }
+    case "bind_page_session": {
+      if (!validSessionId(message.sessionId) || !Array.isArray(message.pages) || message.pages.length > 100) fail("page_invalid_message");
+      for (const page of message.pages) {
+        const key = page && pageBindingKey(page.tabId, page.url);
+        if (key) setPageBinding(state, key, message.sessionId, message.temporary === true);
+      }
+      if (message.meaningful === true) state.lastMeaningfulSessionId = message.sessionId;
+      await save(); changed(); return;
+    }
+    case "unbind_page": {
+      if (typeof message.tabId !== "number" || typeof message.url !== "string") fail("page_invalid_message");
+      const key = pageBindingKey(message.tabId, message.url);
+      const owner = message.sharedSessionId;
+      if (owner !== undefined && !validSessionId(owner)) fail("page_invalid_message");
+      if (!key || !removePageBinding(state, key, owner)) return;
+      await save(); changed();
+      return;
+    }
+    case "set_meaningful_session": {
+      if (!validSessionId(message.sessionId)) fail("page_invalid_message");
+      state.lastMeaningfulSessionId = message.sessionId;
+      await save(); return;
+    }
+    case "record_active_page": {
+      if (typeof message.tabId !== "number" || typeof message.url !== "string" || (message.title !== undefined && typeof message.title !== "string")) fail("page_invalid_message");
+      const page = trackedPage(message.tabId, message.url, message.title);
+      if (page) {
+        const current = state.currentTrackedPage;
+        if (current && (page.tabId !== current.tabId || page.url !== current.url)) state.previousPage = current;
+        state.currentTrackedPage = page;
+        await save();
+      }
+      return { previousPage: state.previousPage && { ...state.previousPage } };
+    }
+    case "set_sidebar_mode": {
+      const mode = message.mode;
+      if (mode !== "global" && mode !== "per-page") fail("page_invalid_message");
+      sidebarMode = mode;
+      const updates = [chrome.storage.local.set({ sidebarMode: mode,
+        ...(mode === "global" && validSessionId(message.sessionId) ? { activeSessionId: message.sessionId } : {}) })];
+      if (mode === "global") {
+        // Retiring a tab override can destroy the requesting document. Queue the
+        // window open in this worker before yielding or waiting for its reply.
+        for (const key of Object.keys(state.panelTabs)) {
+          updates.push(chrome.sidePanel.setOptions({ tabId: Number(key), enabled: false }).catch(() => {}));
+        }
+        state.panelTabs = {};
+        state.explicitOpenTabs = {};
+        updates.push(applySidebarModeOptions());
+        if (validTabId(message.windowId)) updates.push(chrome.sidePanel.open({ windowId: message.windowId }));
+      } else {
+        const tabId = message.activeTabId;
+        if (validTabId(tabId)) {
+          state.explicitOpenTabs[tabId] = Date.now();
+          updates.push(enablePanelTab(tabId));
+        }
+        updates.push(applySidebarModeOptions());
+        if (validTabId(tabId)) updates.push(chrome.sidePanel.open({ tabId }));
+      }
+      await Promise.all([...updates, save()]);
+      changed(); return { sidebarMode };
+    }
     case "current": return currentPage();
+    case "list_tabs": {
+      const windowId = Number(message.windowId);
+      if (!Number.isInteger(windowId) || windowId < 0) fail("page_invalid_message");
+      const tabs = await chrome.tabs.query({ windowId });
+      tabs.sort((a,b) => Number(!!b.active)-Number(!!a.active) || (b.lastAccessed ?? 0)-(a.lastAccessed ?? 0));
+      const pages = await Promise.all(tabs.filter(tab => tab.id !== undefined && pageUrl(tab.url)).map(async tab => {
+        try { return await describePage(await identityFor(tab.id!, true)); } catch { return null; }
+      }));
+      return pages.filter(page => page !== null);
+    }
+    case "reopen_page": return reopenPage(expected(), Number(message.windowId));
     case "page": return info(expected());
+    case "capture_selected":
     case "capture": {
       const disclosure = message.disclosure as CaptureDisclosure | undefined;
+      if (message.type === "capture_selected" && !disclosure) fail("page_invalid_message");
       if (disclosure !== undefined && (!disclosure || typeof disclosure.recipient !== "string" || pageUrl(disclosure.recipient)?.origin !== disclosure.recipient ||
           !["fast", "think"].includes(disclosure.mode) || typeof disclosure.confirmed !== "boolean" ||
           typeof disclosure.rememberSite !== "boolean")) fail("page_invalid_message");
-      return capture(expected(), "page", undefined, disclosure);
+      return capture(expected(), "page", undefined, disclosure, message.type === "capture");
     }
     // Roll back newly added host access if navigation or validation defeats the grant.
     case "grant":
+    case "grant_selected":
     case "grant_for_send": {
       const identity = expected();
       const key = String(identity.tabId);
@@ -423,15 +617,21 @@ async function handle(message: Record<string, unknown>): Promise<unknown> {
 
 /** Install the trusted message boundary and browser events that keep grants current. */
 export function installPageWorker(): void {
+  const executionWorker = createExecutionWorker(chrome);
   chrome.runtime.onMessage.addListener((message: unknown, sender, respond) => {
-    if (!message || typeof message !== "object" || (message as { channel?: unknown }).channel !== "page2models.pages") return;
-    if (!isTrustedPageSender(sender, chrome.runtime.id, chrome.runtime.getURL("index.html")) || (message as { version?: unknown }).version !== 1) {
+    if (!message || typeof message !== "object") return;
+    const request = message as Record<string, unknown>;
+    const execution = request.channel === "page2models.execution";
+    if (!execution && request.channel !== "page2models.pages") return;
+    if (!isTrustedPageSender(sender, chrome.runtime.id, chrome.runtime.getURL("index.html")) || request.version !== 1) {
       respond({ ok: false, error: "page_invalid_message" }); return;
     }
-    void handle(message as Record<string, unknown>).then(value => respond({ ok: true, value }), error => respond({ ok: false, error: errorCode(error) }));
+    const result = execution ? executionWorker.handle(request) : handle(request);
+    void result.then(value => respond({ ok: true, value }), error => respond({ ok: false, error: execution ? executionErrorCode(error) : errorCode(error) }));
     // Keep the runtime response channel open while the asynchronous handler completes.
     return true;
   });
+  sidebar.install();
   const navigation = (event: { tabId: number; frameId: number; url: string; documentId?: string }) => {
     if (event.frameId !== 0) return;
     // Catch A→B→A while the entry's first getFrame call is pending, even on a
@@ -439,32 +639,63 @@ export function installPageWorker(): void {
     const entry = gestureNavigations.get(event.tabId);
     if (entry) entry.revision += 1;
     void ready.then(() => {
-      if (state.navigation[String(event.tabId)] || state.grants[String(event.tabId)] || state.gestures[String(event.tabId)] || pendingSelection?.identity.tabId === event.tabId) invalidate(event.tabId, event.url, event.documentId);
+      if (tracked(event.tabId)) invalidate(event.tabId, event.url, event.documentId);
+      else if (state.currentTrackedPage?.tabId === event.tabId) changed();
     });
   };
   chrome.webNavigation.onBeforeNavigate.addListener(navigation);
   chrome.webNavigation.onCommitted.addListener(navigation);
   chrome.webNavigation.onHistoryStateUpdated.addListener(navigation);
   chrome.webNavigation.onReferenceFragmentUpdated.addListener(navigation);
-  chrome.tabs.onRemoved.addListener(tabId => { void ready.then(() => { if (state.navigation[String(tabId)]) { invalidate(tabId); delete state.navigation[String(tabId)]; void save(); } }); });
-  chrome.tabs.onActivated.addListener(() => changed());
-  chrome.windows.onFocusChanged.addListener(() => changed());
+  chrome.tabs.onRemoved.addListener(tabId => { void ready.then(async () => {
+    const bindings = Object.keys(state.tabBindings).filter(key => key.startsWith(`${tabId}:`));
+    if (!state.navigation[tabId] && !bindings.length && !state.panelTabs[tabId] && !Object.hasOwn(state.explicitOpenTabs, String(tabId)) &&
+        state.currentTrackedPage?.tabId !== tabId && state.previousPage?.tabId !== tabId) return;
+    if (state.navigation[tabId]) { invalidate(tabId); delete state.navigation[tabId]; }
+    for (const key of bindings) { delete state.tabBindings[key]; delete state.previousBindings[key]; }
+    delete state.explicitOpenTabs[tabId];
+    delete state.panelTabs[tabId];
+    if (state.currentTrackedPage?.tabId === tabId) delete state.currentTrackedPage;
+    if (state.previousPage?.tabId === tabId) delete state.previousPage;
+    await save(); changed();
+  }).catch(() => {}); });
+  chrome.tabs.onActivated.addListener(event => { sidebar.activation(event?.windowId, event?.tabId); changed(); });
+  chrome.windows.onFocusChanged.addListener(() => { sidebar.activation(); changed(); });
   chrome.tabs.onUpdated.addListener((_id, change) => { if (change.status === "complete" || change.title) changed(); });
+  function openPanel(tabId: number, windowId: number) {
+    state.explicitOpenTabs[tabId] = Date.now();
+    const open = (mode: SidebarMode) => {
+      if (mode === "per-page") void enablePanelTab(tabId);
+      void save().catch(() => {});
+      return chrome.sidePanel.open(mode === "per-page" ? { tabId } : { windowId });
+    };
+    if (initialized) return open(sidebarMode);
+    // A gesture can wake the worker before it knows the mode. Chrome propagates the
+    // gesture into its storage callback, but not through an awaited initialization.
+    return new Promise<void>((resolve, reject) => {
+      chrome.storage.local.get("sidebarMode", settings => {
+        if (chrome.runtime.lastError) { reject(new Error("page_bridge_unavailable")); return; }
+        resolve(open(settings.sidebarMode === "global" ? "global" : "per-page"));
+      });
+    });
+  }
   chrome.action.onClicked.addListener(tab => {
+    if (tab.id === undefined) return;
+    void openPanel(tab.id, tab.windowId).catch(() => {});
     const url = pageUrl(tab.url);
-    if (tab.id !== undefined && url) void recordGesture(tab.id, url.href).then(changed).catch(() => {});
+    if (url) void recordGesture(tab.id, url.href).then(changed).catch(() => {});
   });
   // Open the panel inside the browser gesture, before selection handling reaches an await.
   chrome.contextMenus.onClicked.addListener((event, tab) => {
     if (event.menuItemId !== MENU) return;
     if (tab?.id !== undefined) {
-      void chrome.sidePanel.open({ tabId: tab.id }).then(() => chrome.runtime.sendMessage({ channel: "page2models.pages.focus" })).catch(() => {});
+      void openPanel(tab.id, tab.windowId).then(() => chrome.runtime.sendMessage({ channel: "page2models.pages.focus" })).catch(() => {});
     }
-    void selectionEntry(tab, event.selectionText, event.frameId ?? 0, event.pageUrl);
+    return selectionEntry(tab, event.selectionText, event.frameId ?? 0, event.pageUrl);
   });
   chrome.commands.onCommand.addListener((command, tab) => {
     if ((command !== "add-selection" && command !== "focus-composer") || tab?.id === undefined) return;
-    const opened = chrome.sidePanel.open({ tabId: tab.id });
+    const opened = openPanel(tab.id, tab.windowId);
     if (command === "focus-composer") {
       const url = pageUrl(tab.url);
       if (url) void recordGesture(tab.id, url.href).then(changed).catch(() => {});
@@ -498,9 +729,10 @@ export function installPageWorker(): void {
     void chrome.runtime.lastError;
     chrome.contextMenus.create({ id: MENU, title: "引用到 Page2Models", contexts: ["selection"], documentUrlPatterns: ["https://*/*", "http://*/*"] }, () => { void chrome.runtime.lastError; });
   });
-  chrome.runtime.onInstalled.addListener(createMenu);
+  chrome.runtime.onInstalled.addListener(() => { createMenu(); void ready.then(applySidebarModeOptions).catch(() => {}); });
   // Startup resets document consent while retaining explicitly remembered sites.
   chrome.runtime.onStartup.addListener(() => { void ready.then(async () => {
+    await applySidebarModeOptions();
     const temporary = [...state.temporaryOrigins];
     state = emptyState(); pendingSelection = undefined;
     for (const origin of temporary) if (!sites.some(site => permissionPattern(site) === permissionPattern(origin))) await chrome.permissions.remove({ origins: [permissionPattern(origin)] }).catch(() => false);

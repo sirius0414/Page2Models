@@ -182,7 +182,7 @@ test("a change in omission counts during hashing invalidates the captured proven
   assert.deepEqual(await pageDocumentAction(page), { ok: false, error: "page_changed" });
 });
 
-test("bundled store-edition extractor preserves shadow and omission behavior after standalone VM serialization", async () => {
+test("production-bundled extractor preserves shadow and omission behavior after standalone VM serialization", async () => {
   const fixture = dom("<main><demo-doc></demo-doc></main>");
   const root = fixture.document.querySelector("demo-doc")!.attachShadow({ mode: "open" });
   root.innerHTML = "<pre>  const x = 1;</pre><details><summary>Options</summary>Hidden</details><iframe></iframe>";

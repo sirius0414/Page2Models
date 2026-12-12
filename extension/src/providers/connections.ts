@@ -24,6 +24,11 @@ export interface ConnectionRevision {
 
 const string = (value: unknown, max = 200): value is string => typeof value === "string" && value.trim().length > 0 && value.length <= max;
 
+export function normalizeApiKey(key: string): string {
+  if (!string(key, 16_384) || /[\r\n]/.test(key)) throw new ProtocolError("invalid_api_key");
+  return key.trim();
+}
+
 export function isHttpIpv6Loopback(url: URL): boolean {
   return url.protocol === "http:" && url.hostname === "[::1]";
 }
@@ -45,6 +50,9 @@ function validatedBaseUrl(value: string, stored: boolean): string {
   if (!allowed || url.username || url.password || url.search || url.hash) {
     throw new ProtocolError("invalid_api_base_url");
   }
+  // Empty query/fragment markers survive in href and would swallow an appended API route.
+  url.search = "";
+  url.hash = "";
   return url.href.replace(/\/+$/, "");
 }
 
@@ -157,8 +165,8 @@ export class ExtensionCredentialStore {
   }
   /** Keep keys in private memory after checking size, nonblank text, and CR/LF. */
   set(id: string, key: string): void {
-    if (!string(id) || !string(key, 16_384) || /[\r\n]/.test(key)) throw new ProtocolError("invalid_api_key");
-    this.#values.set(id, key.trim());
+    if (!string(id)) throw new ProtocolError("invalid_api_key");
+    this.#values.set(id, normalizeApiKey(key));
   }
   get(id: string): string | undefined { return this.#values.get(id); }
   has(id: string): boolean { return this.#values.has(id); }

@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { AgentState } from "../execution/agent-state";
 import { ExecutionError, type TurnRecord } from "../execution/types";
-import { buildHandoffBundle, type HandoffFormat } from "../handoff/bundle";
+import { buildHandoffBundle, handoffTextFiles, type HandoffFormat } from "../handoff/bundle";
+import { attachmentText, type AttachmentRef } from "../materials/attachments";
 import { sameDocument, type MaterialSnapshot } from "../materials/types";
 import { capturePage, grantCurrentDocument, type PageInfo } from "../pages/bridge";
 import { CopyButton } from "./markdown";
@@ -11,6 +12,8 @@ interface PanelProps {
   currentPage: PageInfo | null;
   draft: string;
   draftMaterials: MaterialSnapshot[];
+  draftAttachments?: AttachmentRef[];
+  loadAttachmentDataUrl?: (ref: AttachmentRef) => Promise<string>;
   savedMaterials: MaterialSnapshot[];
   turns: TurnRecord[];
   agentStates?: AgentState[];
@@ -18,7 +21,7 @@ interface PanelProps {
   onBack: () => void;
 }
 
-export function HandoffPanel({ sessionId, currentPage, draft, draftMaterials, savedMaterials, turns, agentStates, focusTurnId, onBack }: PanelProps) {
+export function HandoffPanel({ sessionId, currentPage, draft, draftMaterials, draftAttachments, loadAttachmentDataUrl, savedMaterials, turns, agentStates, focusTurnId, onBack }: PanelProps) {
   const title = useRef<HTMLHeadingElement>(null);
   const [editedTask, setEditedTask] = useState<string>();
   const task = editedTask ?? (focusTurnId === undefined ? draft : turns.find(turn =>
@@ -61,11 +64,26 @@ export function HandoffPanel({ sessionId, currentPage, draft, draftMaterials, sa
     }
   }
 
+  const files = useMemo(() => handoffTextFiles({ sessionId, turns, agentStates, draftAttachments, includeHistory, focusTurnId }),
+    [sessionId, turns, agentStates, draftAttachments, includeHistory, focusTurnId]);
+  const [loaded, setLoaded] = useState<{ files: AttachmentRef[]; texts: Map<string, string> }>();
+  useEffect(() => {
+    if (!loadAttachmentDataUrl || !files.length) return;
+    let active = true;
+    const texts = new Map<string, string>();
+    void Promise.all(files.map(async file => {
+      try { texts.set(file.id, attachmentText(await loadAttachmentDataUrl(file))); }
+      catch { /* Keep metadata for an unavailable attachment. */ }
+    })).then(() => { if (active) setLoaded({ files, texts }); });
+    return () => { active = false; };
+  }, [files, loadAttachmentDataUrl]);
+  const attachmentTexts = loaded?.files === files && loadAttachmentDataUrl ? loaded.texts : undefined;
+  const loading = !!loadAttachmentDataUrl && files.length > 0 && !attachmentTexts;
   const bundle = useMemo(() => buildHandoffBundle({
     sessionId, currentPage: currentPage && { url: currentPage.identity.url, title: currentPage.title },
-    capturedPage, draftMaterials, savedMaterials, turns, agentStates, now: exportedAt,
+    capturedPage, draftMaterials, draftAttachments, attachmentTexts, savedMaterials, turns, agentStates, now: exportedAt,
     options: { task, format, includeDraftQuotes, includePageBody, includeHistory, focusTurnId },
-  }), [sessionId, currentPage, capturedPage, draftMaterials, savedMaterials, turns, agentStates, exportedAt,
+  }), [sessionId, currentPage, capturedPage, draftMaterials, draftAttachments, attachmentTexts, savedMaterials, turns, agentStates, exportedAt,
     task, format, includeDraftQuotes, includePageBody, includeHistory, focusTurnId]);
 
   function download() {
@@ -108,12 +126,12 @@ export function HandoffPanel({ sessionId, currentPage, draft, draftMaterials, sa
             <button key={value} type="button" aria-pressed={value === format} onClick={() => setFormat(value)}>{value === "json" ? "JSON" : "Markdown"}</button>)}
         </div>
       </div>
-      <p className="handoff-stats">{bundle.quoteCount} 段选区 · {bundle.pageCount} 页 · {bundle.charCount.toLocaleString("zh-CN")} 字符</p>
+      <p className="handoff-stats">{bundle.quoteCount} 段选区 · {bundle.pageCount} 页 · {bundle.charCount.toLocaleString("zh-CN")} 字符{loading ? " · 正在读取文本附件…" : files.length > 0 && ` · 已包含 ${attachmentTexts?.size ?? 0}/${files.length} 份文本附件正文`}</p>
       <pre tabIndex={0} aria-labelledby="handoff-preview">{bundle.content}</pre>
     </div></div>
     <footer className="handoff-footer">
-      <CopyButton text={bundle.content} label="复制交接包" />
-      <button type="button" className="compact-button" onClick={download}>导出文件</button>
+      {loading ? <button disabled>复制交接包</button> : <CopyButton text={bundle.content} label="复制交接包" />}
+      <button type="button" className="compact-button" disabled={loading} onClick={download}>导出文件</button>
     </footer>
   </section>;
 }

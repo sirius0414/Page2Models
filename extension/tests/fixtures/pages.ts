@@ -2,7 +2,10 @@
 import { ExecutionError } from "../../src/execution/types";
 import { createMaterialSnapshot, sameDocument, snapshotMaterial, type DocumentIdentity, type MaterialSnapshot } from "../../src/materials/types";
 import { clearConsentForDocument, clearConsentForPermissions, consentsForPage, hasSendConsent, recordSendConsent, type CaptureDisclosure, type SendConsentState } from "../../src/pages/send-consent";
+import { pageBindingKey, removePageBinding, setPageBinding, type PageBindings, type SidebarMode, type TrackedPageRef } from "../../src/pages/page-binding";
+import type { PageBindingOptions, PanelState } from "../../src/pages/bridge";
 import type { PageInfo } from "../../src/pages/policy";
+import type { SidebarContext } from "../../src/pages/sidebar-bridge";
 import type { SelectionInbox, SourceLocationResult } from "../../src/pages/bridge";
 export type { PageInfo } from "../../src/pages/policy";
 export type { SelectionInbox, SourceLocationResult } from "../../src/pages/bridge";
@@ -59,8 +62,8 @@ function event(type: string, page?: SyntheticPage, status?: string) {
   fixture.events.push({ type, ...(page ? { url: page.identity.url } : {}), ...(status ? { status } : {}) });
 }
 /** Build real material snapshots from synthetic content, including exact selection anchors. */
-async function capture(identity: DocumentIdentity, kind: "page" | "selection", selection?: string): Promise<MaterialSnapshot> {
-  if (kind === "page") requireActive(identity);
+async function capture(identity: DocumentIdentity, kind: "page" | "selection", selection?: string, activeOnly = true): Promise<MaterialSnapshot> {
+  if (kind === "page" && activeOnly) requireActive(identity);
   const page = readable(identity);
   if (fixture.nextCaptureError) {
     const code = fixture.nextCaptureError; fixture.nextCaptureError = undefined;
@@ -78,7 +81,7 @@ async function capture(identity: DocumentIdentity, kind: "page" | "selection", s
   });
   // Snapshot hashing is asynchronous, so navigation or revoked consent must be checked again.
   readable(identity);
-  if (kind === "page") requireActive(identity);
+  if (kind === "page" && activeOnly) requireActive(identity);
   fixture.captures.push({ kind, url: identity.url, documentId: identity.documentId, text });
   event("capture", page, kind);
   return snapshot;
@@ -97,7 +100,10 @@ async function resolvePending(identity: DocumentIdentity) {
 }
 
 /** Expose scenario controls and observations to the browser harness through a dedicated global. */
+let previewSelection: ((value: MaterialSnapshot | null) => void) | undefined;
 const fixture = {
+  async highlight(text: string) { previewSelection?.(await capture(pages[active].identity, "selection", text)); },
+  markedTabs: [] as number[],
   evidence: "offline_synthetic_pages_not_real_extension_permissions_or_document_capture" as const,
   nextPermission: "allow" as "allow" | "deny" | Promise<"allow" | "deny">,
   nextCaptureError: undefined as string | undefined,
@@ -159,18 +165,26 @@ export async function getCurrentPage(): Promise<PageInfo | null> { return fixtur
 export async function getPage(identity: DocumentIdentity): Promise<PageInfo> { return info(find(identity)); }
 /** Use the same capture path as fixture selections, with whole-page content. */
 export async function capturePage(identity: DocumentIdentity, disclosure?: CaptureDisclosure): Promise<MaterialSnapshot> {
+  return captureForSend(identity, disclosure, true);
+}
+
+async function captureForSend(identity: DocumentIdentity, disclosure: CaptureDisclosure | undefined, activeOnly: boolean) {
   const page = await getPage(identity);
+  if (activeOnly) requireActive(identity);
+  readable(identity);
   if (disclosure && !disclosure.confirmed && !hasSendConsent(sendConsents, page, disclosure.recipient, disclosure.mode)) throw new ExecutionError("page_permission_revoked");
   if (disclosure?.confirmed) {
     const scope = page.permission === "site" && !disclosure.rememberSite ? { ...page, permission: "document" as const } : page;
     sendConsents = recordSendConsent(sendConsents, scope, disclosure.recipient, disclosure.mode);
     emit();
   }
-  return capture(identity, "page");
+  const result = await capture(identity, "page", undefined, activeOnly);
+  if (disclosure && !hasSendConsent(sendConsents, await getPage(identity), disclosure.recipient, disclosure.mode)) throw new ExecutionError("page_permission_revoked");
+  return result;
 }
 /** A Send gesture concerns only the displayed page, independently of pending quotes. */
-export async function authorizePageForSend(page: PageInfo, apiOrigin?: string): Promise<void> {
-  requireActive(page.identity);
+export async function authorizePageForSend(page: PageInfo, apiOrigin?: string, activeOnly = true): Promise<void> {
+  if (activeOnly) requireActive(page.identity);
   if (apiOrigin && !await chrome.permissions.request({ origins: [apiOrigin] })) throw new ExecutionError("api_permission_required");
   if (page.browserPermission && page.permission !== "required") return;
   const current = find(page.identity);
@@ -178,7 +192,8 @@ export async function authorizePageForSend(page: PageInfo, apiOrigin?: string): 
     const decision = fixture.nextPermission; fixture.nextPermission = "allow";
     event("browser_permission_requested", current);
     if (await decision === "deny") { event("consent", current, "denied"); throw new ExecutionError("page_permission_denied"); }
-    requireActive(page.identity);
+    find(page.identity);
+    if (activeOnly) requireActive(page.identity);
     current.browserPermission = true;
   }
   grants.set(page.identity.tabId, structuredClone(page.identity));
@@ -255,3 +270,57 @@ export async function returnToSource(raw: MaterialSnapshot): Promise<SourceLocat
   };
   return { status, message: messages[status] };
 }
+
+export async function listPageTabs(): Promise<PageInfo[]> {
+  return Object.values(pages).filter(page => !page.closed).map(page => ({ ...info(page), tabActive: page === pages[active] }));
+}
+export async function captureSelectedPage(identity: DocumentIdentity, disclosure: CaptureDisclosure) {
+  return captureForSend(identity, disclosure, false);
+}
+export async function authorizeSelectedPages(selected: PageInfo[], apiHost?: string) {
+  if (apiHost && !await chrome.permissions.request({ origins: [apiHost] })) throw new ExecutionError("api_permission_required");
+  for (const page of selected) {
+    await authorizePageForSend(page, undefined, false);
+  }
+}
+export async function reopenSelectedPage(identity: DocumentIdentity) {
+  const page = Object.values(pages).find(item => item.identity.url === identity.url);
+  if (!page) throw new ExecutionError("page_unavailable");
+  if (page.closed) { page.closed = false; page.identity = newIdentity(identity.url, page.identity.tabId); }
+  emit(); return info(page);
+}
+export function watchSidebarContext(_session: string, onSelection: (value: MaterialSnapshot | null) => void): SidebarContext {
+  return {
+    setPages(identities, current) {
+      previewSelection = current ? onSelection : undefined;
+      fixture.markedTabs = identities.map(item => item.tabId);
+    },
+    async captureScreenshot() { throw new ExecutionError("page_bridge_unavailable"); },
+    finishScreenshot() {},
+    dispose() { previewSelection = undefined; fixture.markedTabs = []; },
+  };
+}
+
+const panelState: PanelState = { sidebarMode: "per-page", tabBindings: {}, explicitOpen: false };
+const bindings: PageBindings = { tabBindings: panelState.tabBindings, previousBindings: {} };
+let activeRef: TrackedPageRef | undefined;
+export async function getPanelState() { return structuredClone(panelState); }
+export async function bindPageSession(pages: Pick<TrackedPageRef, "tabId" | "url">[], id: string, options: PageBindingOptions = {}) {
+  for (const page of pages) {
+    const key = pageBindingKey(page.tabId, page.url);
+    if (key) setPageBinding(bindings, key, id, options.temporary === true);
+  }
+  if (options.meaningful) panelState.lastMeaningfulSessionId = id;
+  emit();
+}
+export async function unbindPage(tabId: number, url: string, sharedSessionId?: string) {
+  const key = pageBindingKey(tabId, url);
+  if (key && removePageBinding(bindings, key, sharedSessionId)) emit();
+}
+export async function setMeaningfulSession(id: string) { panelState.lastMeaningfulSessionId = id; }
+export async function recordActivePage(page: TrackedPageRef) {
+  if (activeRef && pageBindingKey(page.tabId, page.url) !== pageBindingKey(activeRef.tabId, activeRef.url)) panelState.previousPage = activeRef;
+  activeRef = page;
+  return { previousPage: panelState.previousPage };
+}
+export async function setSidebarMode(sidebarMode: SidebarMode) { panelState.sidebarMode = sidebarMode; emit(); return { sidebarMode }; }

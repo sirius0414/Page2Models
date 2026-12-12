@@ -112,6 +112,50 @@ test("another model, revision or registration cannot silently replace a session 
   await owner.release(); repository.close();
 });
 
+test("sessions execute concurrently, enforce global request identity, and cancel independently", async t => {
+  const { repository, owner, runner } = await setup();
+  t.after(async () => { await runner.dispose(); await owner.release(); repository.close(); });
+  const a = input(undefined, "A"), b = input(undefined, "B");
+  const enteredA = deferred(), enteredB = deferred(), release = deferred();
+  const first = runner.run(a, async ({ onDelta }) => { onDelta("partial"); enteredA.resolve(); await release.promise; });
+  const second = runner.run(b, async ({ onDelta }) => { enteredB.resolve(); await release.promise; onDelta("answer"); });
+  await Promise.all([enteredA.promise, enteredB.promise]);
+  assert.equal(runner.busy, true);
+  assert.deepEqual(runner.runningSessionIds(), ["A", "B"]);
+  assert.equal(runner.isRunning("A"), true);
+  assert.equal(runner.isRunning("missing"), false);
+  assert.equal(runner.run(b, async () => assert.fail()), second);
+  await assert.rejects(runner.run(input(undefined, "B"), async () => assert.fail()), /execution_busy/);
+  await assert.rejects(runner.run({ ...b, sessionId: "C" }, async () => assert.fail()), /request_id_conflict/);
+  await assert.rejects(runner.recover(), /execution_busy/);
+  runner.cancel("missing");
+  runner.cancel("A");
+  const cancelled = await first;
+  assert.equal(cancelled.status, "cancelled");
+  assert.equal(cancelled.output, "partial");
+  assert.deepEqual(runner.runningSessionIds(), ["B"]);
+  release.resolve();
+  const completed = await second;
+  assert.equal(completed.status, "completed");
+  assert.equal(completed.output, "answer");
+  assert.equal(runner.busy, false);
+});
+
+test("disposing a runner interrupts every active session and waits for their terminal writes", async () => {
+  const { repository, owner, runner } = await setup();
+  const entered = [deferred(), deferred()];
+  const runs = entered.map((gate, i) => runner.run(input(undefined, String(i)), async () => {
+    gate.resolve(); await new Promise(() => {});
+  }));
+  await Promise.all(entered.map(gate => gate.promise));
+  await runner.dispose();
+  assert.deepEqual(runner.runningSessionIds(), []);
+  assert.deepEqual((await Promise.all(runs)).map(turn => turn.status), ["interrupted", "interrupted"]);
+  assert.deepEqual((await repository.listTurns()).map(turn => turn.status), ["interrupted", "interrupted"]);
+  await assert.rejects(runner.run(input(), async () => assert.fail()), /execution_owner_lost/);
+  await owner.release(); repository.close();
+});
+
 test("quota failure aborts session and turn transaction and prevents a network call", async () => {
   const { repository, owner, runner } = await setup(); let calls = 0;
   // Inject quota failure inside the transaction so session and turn writes must roll back.

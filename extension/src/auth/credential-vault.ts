@@ -1,6 +1,5 @@
 /** Private credential storage, separate from conversation records and diagnostics. */
 import { ProtocolError } from "./protocol";
-import { storeEdition } from "../edition";
 import { deviceKey } from "../storage/device-key";
 import { encryptLocal, decryptLocal, type EncryptedValue } from "../storage/local-value";
 
@@ -30,7 +29,6 @@ export class CredentialVault {
   constructor(
     private readonly areas: () => { local: CredentialStorageArea; session: CredentialStorageArea },
     private readonly key: () => Promise<CryptoKey> = deviceKey,
-    private readonly sessionOnly = storeEdition,
   ) {}
 
   get rememberDevice(): boolean { return this.#header?.rememberDevice ?? false; }
@@ -78,23 +76,18 @@ export class CredentialVault {
       const obsolete = Object.hasOwn(values, "api:brave-search") || Object.hasOwn(values, "subscription");
       delete values["api:brave-search"];
       delete values.subscription;
-      if (header.rememberDevice && this.sessionOnly) {
-        const next: Header = { ...header, rememberDevice: false, epoch: crypto.randomUUID() };
-        await session.set({ [CREDENTIAL_STORAGE_KEY]: { ...next, values } });
-        await local.set({ [CREDENTIAL_STORAGE_KEY]: next });
-        this.#header = next;
+      if (header.rememberDevice) {
+        if (raw.version === 1 || !object(raw.sealed) || obsolete) await local.set({ [CREDENTIAL_STORAGE_KEY]: await this.#diskRecord(header, values) });
+        await session.remove(CREDENTIAL_STORAGE_KEY);
       } else {
-        if (header.rememberDevice) {
-          if (raw.version === 1 || !object(raw.sealed) || obsolete) await local.set({ [CREDENTIAL_STORAGE_KEY]: await this.#diskRecord(header, values) });
-          await session.remove(CREDENTIAL_STORAGE_KEY);
-        } else if (data !== undefined && (!object(data) || data.epoch !== header.epoch)) {
+        if (data !== undefined && (!object(data) || data.epoch !== header.epoch)) {
           await session.remove(CREDENTIAL_STORAGE_KEY);
         } else if (data !== undefined && (raw.version === 1 || obsolete)) {
           await session.set({ [CREDENTIAL_STORAGE_KEY]: { ...header, values } });
         }
-        if (!header.rememberDevice && raw.version === 1) await local.set({ [CREDENTIAL_STORAGE_KEY]: header });
-        this.#header = header;
+        if (raw.version === 1) await local.set({ [CREDENTIAL_STORAGE_KEY]: header });
       }
+      this.#header = header;
       this.#values = values;
     } catch { this.dispose(); throw new ProtocolError("credential_storage_failed"); }
   }
@@ -131,7 +124,6 @@ export class CredentialVault {
   /** Commit the destination before changing the local pointer; disabling removes all disk secrets. */
   setRememberDevice(rememberDevice: boolean): Promise<void> {
     return this.#queue(async () => {
-      if (rememberDevice && this.sessionOnly) throw new ProtocolError("credential_storage_failed");
       if (rememberDevice === this.rememberDevice) return;
       const { local, session } = this.areas();
       const header: Header = { version: 2, epoch: crypto.randomUUID(), rememberDevice };

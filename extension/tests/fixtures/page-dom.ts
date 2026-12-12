@@ -29,7 +29,17 @@ export function dom(body: string) {
   const globals = {
     document,
     location: new URL(url),
-    getComputedStyle: (element: HTMLElement) => ({ display: element.style.display || "block", visibility: element.style.visibility || "visible", contentVisibility: element.style.contentVisibility || "visible" }),
+    getComputedStyle: (element: HTMLElement) => ({
+      display: element.style.display || "block",
+      visibility: element.style.visibility || "visible",
+      contentVisibility: element.style.contentVisibility || "visible",
+      clip: element.style.clip || "auto",
+      clipPath: element.style.clipPath || "none",
+      overflow: element.style.overflow || "visible",
+      width: element.style.width || "auto",
+      height: element.style.height || "auto",
+      position: element.style.position || "static",
+    }),
     getSelection: () => null as unknown,
     Highlight: class { constructor(public range: Range) {} },
     CSS: { highlights },
@@ -57,5 +67,45 @@ export function selectSingleNode(fixture: ReturnType<typeof dom>, target: string
     intersectsNode: (candidate: Node) => candidate === node,
     toString: () => node.data.slice(start, finish),
   }) });
+  Object.assign(globalThis, { getSelection: fixture.globals.getSelection });
+}
+/** Model a multi-node browser Range spanning document-order Text nodes (including hidden/skipped ones). */
+export function selectRange(fixture: ReturnType<typeof dom>, startNode: Text, startOffset: number, endNode: Text, endOffset: number, renderedText?: string) {
+  const collectTextNodes = (root: Node): Text[] => {
+    const out: Text[] = [];
+    const walk = (node: Node) => {
+      if (node.nodeType === 3) { out.push(node as Text); return; }
+      for (let child = node.firstChild; child; child = child.nextSibling) walk(child);
+    };
+    walk(root);
+    return out;
+  };
+  const rangeText = () => {
+    const nodes = collectTextNodes(fixture.document.body);
+    const from = nodes.indexOf(startNode);
+    const to = nodes.indexOf(endNode);
+    if (from < 0 || to < from) return "";
+    return nodes.slice(from, to + 1).map(node => {
+      const a = node === startNode ? startOffset : 0;
+      const b = node === endNode ? endOffset : node.data.length;
+      return node.data.slice(a, b);
+    }).join("");
+  };
+  const intersectsNode = (candidate: Node) => {
+    const nodes = collectTextNodes(fixture.document.body);
+    const from = nodes.indexOf(startNode);
+    const to = nodes.indexOf(endNode);
+    const idx = nodes.indexOf(candidate as Text);
+    return from >= 0 && idx >= from && idx <= to;
+  };
+  fixture.globals.getSelection = () => ({
+    rangeCount: 1, isCollapsed: false,
+    toString: () => renderedText ?? rangeText(),
+    getRangeAt: () => ({
+      startContainer: startNode, endContainer: endNode, startOffset, endOffset,
+      intersectsNode,
+      toString: rangeText,
+    }),
+  });
   Object.assign(globalThis, { getSelection: fixture.globals.getSelection });
 }

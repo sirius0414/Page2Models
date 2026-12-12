@@ -1,8 +1,7 @@
-import test, { type TestContext } from "node:test";
+import test from "node:test";
 import assert from "node:assert/strict";
 import "fake-indexeddb/auto";
-import { build } from "esbuild";
-import { parseHTML } from "linkedom";
+import { sidebarFixture, until } from "./fixtures/mounted-sidebar";
 import { TurnRepository } from "../src/execution/repository";
 import type { TurnEvent, TurnRecord, TurnStatus } from "../src/execution/types";
 import { createMaterialSnapshot } from "../src/materials/types";
@@ -146,71 +145,9 @@ test("deleting a retryable turn removes its own rows atomically and preserves sh
   assert.deepEqual(await repo.getMaterials("s", [quote.id]), [quote]);
 });
 
-async function until(check: () => boolean, description: string) {
-  const deadline = Date.now() + 5000;
-  while (!check() && Date.now() < deadline) await tick();
-  assert.ok(check(), description);
-}
-
-async function sidebarFixture(t: TestContext, h: Awaited<ReturnType<typeof harness>>, storeEdition: boolean) {
-  // Node versions without Web Locks still exercise the panel owner and its release on close.
-  if (!globalThis.navigator?.locks) {
-    const previous = Object.getOwnPropertyDescriptor(globalThis, "navigator");
-    let ownerHeld = false;
-    Object.defineProperty(globalThis, "navigator", { configurable: true, value: { locks: {
-      async request(name: string, options: { ifAvailable?: boolean } | (() => unknown), callback: (lock: object | null) => unknown) {
-        if (typeof options === "function") return options();
-        if (!options.ifAvailable) return callback({ name });
-        if (ownerHeld) return callback(null);
-        ownerHeld = true;
-        try { return await callback({ name }); } finally { ownerHeld = false; }
-      },
-    } } });
-    t.after(() => { if (previous) Object.defineProperty(globalThis, "navigator", previous); else Reflect.deleteProperty(globalThis, "navigator"); });
-  }
-  // Run the shipped React entry point with the real worker and IDB. Only the DOM, Chrome and model I/O are synthetic.
-  const bundle = await build({ entryPoints: ["extension/src/app.tsx"], bundle: true, write: false, format: "iife",
-    loader: { ".css": "empty" }, define: { __STORE_EDITION__: String(storeEdition), "process.env.NODE_ENV": '"production"' } });
-  const launch = new Function(bundle.outputFiles[0].text);
-  let dialogs = 0, opened = 0;
-  h.api.sidePanel.open = async () => { opened++; };
-  async function openPanel(readOnly = false) {
-    const { window, document } = parseHTML("<html><body><div id='root'></div></body></html>");
-    Object.assign(globalThis, { window, document, HTMLElement: window.HTMLElement, Node: window.Node });
-    document.oninput = null;
-    let focused: Element | undefined;
-    window.HTMLElement.prototype.focus = function() { focused = this; };
-    Object.getPrototypeOf(document.createElement("dialog")).showModal = function(this: Element) { dialogs++; this.setAttribute("open", ""); };
-    launch();
-    let closed = false;
-    function close() {
-      if (closed) return;
-      closed = true;
-      window.dispatchEvent(new window.Event("pagehide"));
-      // Simulate Chrome destroying the side-panel context and its runtime listeners.
-      h.api.runtime.onMessage.listeners.splice(1);
-    }
-    t.after(close);
-    const button = (text: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find(el => el.textContent === text && !el.closest("[hidden]"))!;
-    const prompt = () => document.querySelector<HTMLTextAreaElement>("#prompt")!;
-    const submitted = () => document.querySelector("form.composer")!.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
-    async function fill(text: string) {
-      const field = prompt();
-      Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!.set!.call(field, text);
-      field.dispatchEvent(new window.Event("input", { bubbles: true }));
-      await until(() => document.querySelector<HTMLButtonElement>('button[type="submit"].send-button')?.disabled === false, "typed question is sendable");
-    }
-    if (readOnly) await until(() => !!document.querySelector(".turn") && !!prompt()?.disabled, "historical turn restored");
-    else await until(() => !!prompt() && !prompt().disabled && !!document.querySelector(".page-context") &&
-      (!prompt().value || document.querySelector<HTMLButtonElement>("button.send-button")?.disabled === false), "panel restored");
-    return { button, prompt, submitted, fill, document, close, get focused() { return focused; } };
-  }
-  return { openPanel, get dialogs() { return dialogs; }, get opened() { return opened; } };
-}
-
 test("the mounted sidebar confirms first send, directly submits follow-ups on reopen, and escalates Think", async t => {
   const h = await harness();
-  const fixture = await sidebarFixture(t, h, true);
+  const fixture = await sidebarFixture(t, h);
   const { openPanel } = fixture;
   const connection = createConnectionRevision({ label: "Offline API", protocol: "responses", modelId: "model",
     baseUrl: recipient, toolsEnabled: true });
@@ -241,7 +178,7 @@ test("the mounted sidebar confirms first send, directly submits follow-ups on re
   panel.button("同意并发送").click();
   assert.deepEqual(h.permissionRequests, [[origin + "/*", recipient + "/*"]], "both missing origins requested in the confirming click");
   await until(() => !!panel.document.querySelector(".turn-status.completed") && !panel.prompt().disabled, "first answer completed");
-  assert.match(panel.document.querySelector(".page-context")!.textContent!, /已授权 · 后续追问免弹窗/);
+  assert.match(panel.document.querySelector(".context-page")!.textContent!, /已授权 · 发送时读取/);
   panel.close();
   await until(() => !h.api.runtime.onMessage.listeners[1], "panel detached");
   panel = await openPanel();
@@ -251,7 +188,7 @@ test("the mounted sidebar confirms first send, directly submits follow-ups on re
   assert.equal(fixture.dialogs, 1);
   assert.equal(requests, 2);
 
-  panel.document.querySelector<HTMLButtonElement>('[aria-label="打开设置"]')!.click();
+  await panel.menuAction("设置");
   await until(() => !!panel.document.querySelector(".chat-view[hidden]"), "settings opened");
   h.api.commands.onCommand.emit("focus-composer", h.tabs.get(1));
   assert.equal(fixture.opened, 1, "sidePanel.open must run during the command");
@@ -259,7 +196,7 @@ test("the mounted sidebar confirms first send, directly submits follow-ups on re
   panel.button("Think").click();
   panel.button("Think").focus();
   h.api.commands.onCommand.emit("add-selection", h.tabs.get(1));
-  await until(() => !!panel.document.querySelector(".draft-materials"), "selection delivered");
+  await until(() => !!panel.document.querySelector(".context-selection"), "selection delivered");
   assert.equal(panel.focused, panel.prompt());
   await panel.fill("Think question");
   panel.submitted();
@@ -271,7 +208,7 @@ test("the mounted sidebar confirms first send, directly submits follow-ups on re
   panel.button("将问题放回输入框").click();
   await until(() => !panel.document.querySelector(".turn-status.failed") && panel.prompt().value === "Think question" && !panel.prompt().disabled, "retry turn moved to draft");
   assert.equal(panel.button("Think").getAttribute("aria-pressed"), "true");
-  assert.ok(panel.document.querySelector(".draft-materials"));
+  assert.ok(panel.document.querySelector(".context-selection"));
   assert.equal((await repo.getDraftState("ui-session")).reasoningEffort, "high");
   panel.submitted();
   await until(() => panel.document.querySelectorAll(".turn-status.completed").length === 3 && !panel.prompt().disabled, "retry completed");
@@ -287,13 +224,12 @@ test("the mounted sidebar confirms first send, directly submits follow-ups on re
   assert.equal(requests, 4);
 });
 
-for (const storeEdition of [false, true]) test(`legacy account history is read-only in the ${storeEdition ? "store" : "dev"} sidebar`, async t => {
+for (const connectionRevisionId of ["siwc", "siwc:old-account"]) test(`the sidebar opens legacy ${connectionRevisionId} history as read-only`, async t => {
   const h = await harness();
-  const fixture = await sidebarFixture(t, h, storeEdition);
+  const fixture = await sidebarFixture(t, h);
   const repo = await TurnRepository.open();
   t.after(() => repo.close());
   const sessionId = crypto.randomUUID();
-  const connectionRevisionId = storeEdition ? "siwc" : "siwc:old-account";
   const { turn } = await repo.startTurn({ sessionId, requestId: crypto.randomUUID(), prompt: "Historical question",
     binding: { ...binding, connectionRevisionId } });
   await advance(repo, await advance(repo, turn, "started"), "interrupted");
@@ -315,7 +251,7 @@ for (const storeEdition of [false, true]) test(`legacy account history is read-o
     assert.ok(button.disabled);
   }
   panel.submitted();
-  panel.document.querySelector<HTMLButtonElement>('[aria-label="新建对话"]')!.click();
+  await panel.menuAction("新建对话");
   await until(() => !panel.prompt().disabled && !panel.document.querySelector(".turn"), "new conversation accepts a draft");
   assert.match(panel.document.querySelector(".connection-notice")!.textContent!, /请在设置中添加 Responses API 连接。/);
   assert.equal(panel.prompt().value, "");
@@ -324,12 +260,249 @@ for (const storeEdition of [false, true]) test(`legacy account history is read-o
   assert.equal(requests, 0);
   assert.equal(h.permissionRequests.length, 0);
 
-  panel.document.querySelector<HTMLButtonElement>('[aria-label="打开设置"]')!.click();
+  await panel.menuAction("设置");
   await until(() => !!panel.document.querySelector(".chat-view[hidden]"), "settings opened");
   assert.match(panel.document.querySelector(".settings-overview")!.textContent!, /尚未设置/);
   assert.match(panel.document.querySelector(".settings-categories")!.textContent!, /API Key、服务地址与默认模型/);
   panel.document.querySelector<HTMLButtonElement>(".settings-category")!.click();
   await until(() => !panel.document.querySelector(".connections-manager")!.closest("[hidden]"), "API connections available");
-  assert.equal(!!panel.document.querySelector(".credential-settings"), !storeEdition);
+  const rememberDevice = panel.document.querySelector<HTMLInputElement>('.credential-settings input[type="checkbox"]');
+  assert.ok(rememberDevice && !rememberDevice.disabled);
   assert.doesNotMatch(panel.document.querySelector(".settings-view")!.textContent!, /使用 ChatGPT 登录|账号授权|退出并撤销会话|令牌与续期/);
+});
+
+test("selected pages reuse consent independently and budget fallback records only the pages, quote and file actually sent", async t => {
+  const h = await harness();
+  const otherOrigin = "https://other.example";
+  h.tabs.set(2, { id: 2, active: false, windowId: 1, url: otherOrigin + "/b", title: "B", status: "complete" });
+  h.frames.set(2, { url: otherOrigin + "/b", documentId: "doc-b", documentLifecycle: "active" });
+  const port = h.api.runtime.connect();
+  t.mock.method(h.api.runtime, "connect", () => port);
+  const fixture = await sidebarFixture(t, h);
+  const connection = createConnectionRevision({ label: "Multi-page API", protocol: "responses", modelId: "model", baseUrl: recipient, toolsEnabled: true });
+  await new ConnectionStore().save(connection);
+  await credentialVault.open();
+  await credentials.save(connection.id, "synthetic-key");
+  h.local.defaultConnectionId = connection.id;
+  const sessionId = "multi-page-with-file";
+  h.local.activeSessionId = sessionId;
+  const repo = await TurnRepository.open();
+  t.after(() => repo.close());
+  let overBudget = false;
+  const inject = h.api.scripting.executeScript;
+  t.mock.method(h.api.scripting, "executeScript", async (options: Parameters<typeof inject>[0]) => {
+    const result = await inject(options);
+    if (options.args[0].mode !== "page") return result;
+    const identity = h.frames.get(options.target.tabId)!;
+    return [{ frameId: 0, documentId: identity.documentId, result: overBudget && options.target.tabId === 2
+      ? { ok: false, error: "page_budget_exceeded" } : {
+        ok: true, title: h.tabs.get(options.target.tabId).title, url: identity.url, text: "Visible body " + identity.documentId,
+        scope: { kind: "main", complete: false, description: "visible paragraphs", omitted: { collapsed: 2 } },
+      } }];
+  });
+  const requests: { input: { role: string; content: string }[] }[] = [];
+  t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
+    requests.push(JSON.parse(String(init.body)));
+    return new Response('data: {"type":"response.output_text.delta","delta":"Answer"}\n\ndata: {"type":"response.completed"}\n\n',
+      { headers: { "content-type": "text/event-stream" } });
+  });
+  const panel = await fixture.openPanel();
+  async function confirm() {
+    await until(() => !!panel.button("同意并发送"), "disclosure shown");
+    return panel.document.querySelector("dialog")!;
+  }
+  const completed = (count: number) => until(() => panel.document.querySelectorAll(".turn-status.completed").length === count && !panel.prompt().disabled, "answer completed");
+  await panel.fill("A only"); panel.submitted(); await confirm(); panel.button("同意并发送").click();
+  await completed(1);
+
+  panel.document.querySelector<HTMLButtonElement>('[aria-label="添加上下文"]')!.click();
+  await until(() => !!panel.document.querySelector('[role="menuitemcheckbox"][title="https://other.example/b"]'), "background tab listed");
+  panel.document.querySelector<HTMLButtonElement>('[role="menuitemcheckbox"][title="https://other.example/b"]')!.click();
+  panel.document.querySelector<HTMLButtonElement>('[aria-label="添加上下文"]')!.click();
+  const sharingSummary = () => panel.document.querySelector<HTMLButtonElement>("button.sharing-summary");
+  await until(() => !!sharingSummary() && !panel.prompt().disabled, "second page saved");
+  assert.equal(sharingSummary()!.getAttribute("aria-expanded"), "false");
+  assert.match(sharingSummary()!.textContent!, /2/);
+  sharingSummary()!.click();
+  await until(() => sharingSummary()?.getAttribute("aria-expanded") === "true", "shared page list expanded");
+  const sharedRows = [...panel.document.querySelectorAll(".context-page")];
+  assert.equal(sharedRows.length, 2);
+  assert.match(sharedRows[0].textContent!, /A/);
+  assert.match(sharedRows[1].textContent!, /B/);
+  sharingSummary()!.click();
+  await until(() => sharingSummary()?.getAttribute("aria-expanded") === "false", "shared page list collapsed");
+  await panel.fill("Compare pages"); panel.submitted();
+  const disclosure = await confirm();
+  assert.match(disclosure.textContent!, /沿用发送授权/);
+  assert.ok(disclosure.textContent!.includes(otherOrigin + "/b"));
+  assert.equal(requests.length, 1);
+  panel.button("同意并发送").click();
+  await completed(2);
+  assert.deepEqual(h.permissionRequests.at(-1), [otherOrigin + "/*"]);
+  await panel.fill("Compare again"); panel.submitted(); await completed(3);
+  assert.equal(fixture.dialogs, 2);
+  assert.deepEqual((await repo.listTurns(sessionId)).at(-1)!.pageIdentities?.map(item => item.tabId), [1, 2]);
+
+  h.api.commands.onCommand.emit("add-selection", h.tabs.get(1));
+  await until(() => !!panel.document.querySelector(".context-selection"), "quote delivered");
+  const picker = panel.document.querySelector<HTMLInputElement>('input[type="file"]')!;
+  Object.defineProperty(picker, "files", { configurable: true, value: [new File(["private fixture notes"], "notes.txt")] });
+  picker.dispatchEvent(new window.Event("change", { bubbles: true }));
+  await until(() => !!panel.document.querySelector(".context-text"), "file attached");
+  panel.document.querySelector<HTMLButtonElement>(".chat-menu-trigger")!.click();
+  await until(() => !!panel.document.querySelector(".chat-menu"), "conversation menu opened");
+  const handoff = [...panel.document.querySelectorAll<HTMLButtonElement>(".chat-menu button")].find(button => button.textContent === "交接给 Agent")!;
+  handoff.click();
+  await until(() => !!panel.document.querySelector(".handoff-panel pre")?.textContent?.includes("private fixture notes"), "draft file body in handoff preview");
+  panel.document.querySelector<HTMLButtonElement>(".handoff-panel .back-button")!.click();
+  await until(() => !panel.document.querySelector(".handoff-panel"), "conversation reopened");
+  overBudget = true;
+  await panel.fill("Use the quote and file"); panel.submitted();
+  const withFile = await confirm();
+  assert.equal(withFile.querySelectorAll(".disclosure-page").length, 4);
+  assert.match(withFile.textContent!, /notes\.txt/);
+  assert.equal(requests.length, 3);
+  panel.button("同意并发送").click();
+  await completed(4);
+  const turn = (await repo.listTurns(sessionId)).at(-1)!;
+  assert.deepEqual(turn.pageIdentities?.map(item => item.tabId), [1]);
+  const message = requests.at(-1)!.input.at(-1)!;
+  const actual = JSON.parse(message.content.split("\n").at(-1)!);
+  assert.deepEqual(actual.sharedPages.map((item: { url: string }) => item.url), [url]);
+  assert.deepEqual(actual.sources.map((item: { kind: string }) => item.kind), ["selection", "page"]);
+  assert.deepEqual(actual.sources[1].scope.omitted, { collapsed: 2 });
+  assert.equal(actual.attachments[0].content, "private fixture notes");
+  assert.deepEqual((await repo.getAgentState(turn.id))!.requests[0].sources.filter(item => item.turnId === turn.id)
+    .map(item => item.label).sort(), ["A1", "S1", "S2"]);
+  overBudget = false;
+  const liveQuote = await createMaterialSnapshot({ kind: "selection", text: "discard this selection", capturedAt: 1,
+    source: { ...page.identity, title: "A" }, scope: { kind: "selection", complete: true, description: "Selected text" } });
+  port.onMessage.emit({ type: "selection", material: liveQuote });
+  await until(() => !!panel.document.querySelector(".context-selection"), "live selection visible");
+  panel.document.querySelector<HTMLButtonElement>('.context-selection button[title="移除"]')!.click();
+  port.onMessage.emit({ type: "selection", material: liveQuote });
+  await tick();
+  assert.equal(panel.document.querySelector(".context-selection"), null);
+  port.onMessage.emit({ type: "selection", material: null });
+  port.onMessage.emit({ type: "selection", material: liveQuote });
+  await until(() => !!panel.document.querySelector(".context-selection"), "reselected passage visible");
+  port.onMessage.emit({ type: "selection", material: null });
+  await until(() => !panel.document.querySelector(".context-selection"), "collapsed selection removed");
+  const before = fixture.dialogs;
+  await panel.fill("Follow up with the saved file"); panel.submitted(); await completed(5);
+  assert.equal(fixture.dialogs, before);
+  assert.equal(requests.length, 5);
+  assert.ok(!JSON.stringify(requests.at(-1)).includes(liveQuote.text));
+  panel.button("Think").click();
+  await panel.fill("Try Think"); panel.submitted();
+  const replay = await confirm();
+  assert.match(replay.querySelector("details")!.textContent!, /1 个已发送的附件notes\.txt/);
+  panel.button("取消").click();
+  panel.button("Fast").click();
+  const secondPicker = panel.document.querySelector<HTMLInputElement>('input[type="file"]')!;
+  Object.defineProperty(secondPicker, "files", { configurable: true, value: [new File(["new"], "another.txt")] });
+  secondPicker.dispatchEvent(new window.Event("change", { bubbles: true }));
+  await until(() => !!panel.document.querySelector(".context-text"), "new file saved");
+  panel.submitted();
+  const secondFile = await confirm();
+  assert.match(secondFile.textContent!, /another\.txt/);
+  assert.match(secondFile.querySelector("details")!.textContent!, /notes\.txt/);
+  panel.button("取消").click();
+  panel.document.querySelector<HTMLButtonElement>('.context-text button[title="移除"]')!.click();
+  await until(() => !panel.document.querySelector(".context-text"), "new file removed");
+  await h.api.permissions.remove({ origins: [otherOrigin + "/*"] });
+  panel.submitted();
+  const revoked = await confirm();
+  assert.match(revoked.textContent!, /other\.example/);
+  assert.match(revoked.querySelector("details")!.textContent!, /notes\.txt/);
+  panel.button("取消").click();
+  assert.equal(requests.length, 5);
+});
+
+test("the composer groups quoted documents with shared pages and keeps quotes when full-page sharing is removed", async t => {
+  const h = await harness();
+  const port = h.api.runtime.connect();
+  t.mock.method(h.api.runtime, "connect", () => port);
+  const fixture = await sidebarFixture(t, h);
+  const sessionId = "composer-source-preview";
+  h.local.activeSessionId = sessionId;
+  const repo = await TurnRepository.open();
+  t.after(() => repo.close());
+  const current: PageInfo = await h.request("current");
+  const quoted = await createMaterialSnapshot({
+    kind: "selection", text: "An excerpt from another open copy.", capturedAt: 1,
+    source: { ...current.identity, documentId: "another-copy", tabId: 2, title: "Another copy" },
+    scope: { kind: "selection", complete: true, description: "Selected text" },
+  });
+  await repo.saveDraftState(sessionId, { text: "", sharedPages: [current], materials: [quoted] });
+  const panel = await fixture.openPanel();
+  const form = panel.document.querySelector("form.composer")!;
+  const summary = () => form.querySelector<HTMLButtonElement>("button.sharing-summary");
+  const quotes = () => [...form.querySelectorAll(".context-selection")];
+  const preview = () => form.querySelector<HTMLDialogElement>("dialog.context-preview[open]");
+  await until(() => !!summary(), "different documents sharing a URL are listed separately");
+  assert.match(summary()!.textContent!, /2/);
+  assert.equal(summary()!.getAttribute("aria-expanded"), "false");
+  assert.equal(form.querySelector(".sharing-sources"), null);
+  assert.ok(quotes()[0].querySelector("blockquote")!.textContent!.includes(quoted.text));
+  summary()!.click();
+  await until(() => summary()?.getAttribute("aria-expanded") === "true", "all source titles available");
+  const sourceRows = [...form.querySelectorAll(".sharing-source")];
+  assert.equal(sourceRows.length, 2);
+  assert.ok(sourceRows[1].textContent!.includes(quoted.source.title));
+  assert.ok(sourceRows[1].textContent!.includes("仅引用选区"));
+
+  const liveQuote = await createMaterialSnapshot({
+    kind: "selection", text: "  function example() {\n    return true;\n  }", capturedAt: 2,
+    source: { ...current.identity, title: current.title },
+    scope: { kind: "selection", complete: true, description: "Selected code" },
+  });
+  port.onMessage.emit({ type: "selection", material: liveQuote });
+  await until(() => quotes().length === 2, "live selection shown alongside a fixed selection");
+  assert.match(summary()!.textContent!, /2/);
+  const live = quotes().find(row => row.querySelector("blockquote")?.textContent?.includes("function example()"))!;
+  live.querySelector<HTMLButtonElement>('button[title="固定选区"]')!.click();
+  await until(() => !form.querySelector('button[title="固定选区"]') && quotes().length === 2, "live selection pinned");
+  const other = quotes().find(row => row.querySelector("blockquote")?.textContent?.includes(quoted.text))!;
+  other.querySelector<HTMLButtonElement>('button[title="移除"]')!.click();
+  await until(() => !summary() && quotes().length === 1, "one shared page and its own quote have just one source");
+  const pageRow = form.querySelector(".context-page")!;
+  pageRow.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!.click();
+  await until(() => !!preview(), "single page title opens its source preview");
+  assert.equal(preview()!.querySelector("a")?.getAttribute("href"), current.identity.url);
+  preview()!.querySelector<HTMLButtonElement>('button[aria-label="关闭预览"]')!.click();
+  await until(() => !preview(), "source preview closed");
+  pageRow.querySelector<HTMLButtonElement>('button[title="移除"]')!.click();
+  await until(() => form.textContent!.includes("引用自"), "source switches to quote-only after ending full-page sharing");
+  assert.ok(form.querySelector(".sharing-source")!.textContent!.includes(`引用自「${current.title}」`));
+  assert.equal(quotes().length, 1);
+  quotes()[0].querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!.click();
+  await until(() => !!preview(), "quote opens its exact text");
+  assert.equal(preview()!.querySelector("pre")?.textContent, liveQuote.text);
+  preview()!.querySelector<HTMLButtonElement>('button[aria-label="关闭预览"]')!.click();
+  await until(() => !preview(), "quote preview closed");
+  quotes()[0].querySelector<HTMLButtonElement>('button[title="移除"]')!.click();
+  await until(() => !quotes().length && !form.querySelector(".sharing-source"), "last quote clears its source");
+});
+
+test("the sidebar rejects the 101st page before changing the checkbox or draft", async t => {
+  const h = await harness();
+  const fixture = await sidebarFixture(t, h);
+  const sessionId = "full-page-picker";
+  h.local.activeSessionId = sessionId;
+  const repo = await TurnRepository.open();
+  t.after(() => repo.close());
+  const pages = Array.from({ length: 100 }, (_, index) => {
+    const url = origin + "/saved-" + index;
+    return { title: "Saved " + index, identity: { ...page.identity, tabId: index + 2, url, documentKey: url, documentId: "saved-" + index } };
+  });
+  await repo.saveDraftState(sessionId, { text: "", materials: [], sharedPages: pages });
+  const panel = await fixture.openPanel();
+  panel.document.querySelector<HTMLButtonElement>('[aria-label="添加上下文"]')!.click();
+  const row = () => panel.document.querySelector<HTMLButtonElement>(`[role="menuitemcheckbox"][title="${url}"]`);
+  await until(() => !!row(), "current tab listed");
+  row()!.click();
+  await until(() => panel.document.body.textContent!.includes("最多同时选择 100 个标签页"), "limit explained");
+  assert.equal(row()!.getAttribute("aria-checked"), "false");
+  assert.deepEqual(await repo.getSharedPages(sessionId), pages);
 });
