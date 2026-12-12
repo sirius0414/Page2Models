@@ -1,5 +1,5 @@
 import { feedbackUrl, privacyPolicyUrl } from "./project-links";
-/** Execution-page entry point: coordinates authentication, persisted conversations, page reads, and UI state. */
+/** Side-panel entry point for persisted conversations, explicit page reads and worker execution. */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ProtocolError } from "./auth/protocol";
@@ -7,11 +7,9 @@ import { readSettings } from "./storage/local-value";
 import { credentialVault } from "./auth/credential-vault";
 import { sameSendTarget, SendConfirmation, type SendDisclosure, type SendTarget } from "./ui/send-disclosure";
 import { CredentialSettings } from "./ui/credential-settings";
-import { ExecutionOwner } from "./execution/owner";
+import { getExecutionStatus, subscribeExecutionChanges, startWorkerTurn, cancelWorkerTurn } from "./execution/bridge";
 import { TurnRepository } from "./execution/repository";
-import { TaskRunner } from "./execution/runner";
-import { prepareContext } from "./execution/context";
-import { ExecutionError, type SessionRecord, type TurnRecord, type TurnStatus } from "./execution/types";
+import { ExecutionError, sameBinding, type SessionRecord, type TurnRecord, type TurnStatus } from "./execution/types";
 import { Diagnostics } from "./diagnostics";
 import { CopyButton } from "./ui/markdown";
 import { AnswerWithSources } from "./ui/answer-with-sources";
@@ -19,21 +17,19 @@ import { HandoffPanel } from "./ui/handoff-panel";
 import { MaterialCard, TurnMaterials } from "./ui/materials";
 import { ConnectionsSettings, connectionStore } from "./ui/connections";
 import { credentials, isLegacyAccountConnection, isReadOnlyConnection, type ConnectionRevision } from "./providers/connections";
-import { createProviderAdapter } from "./providers/adapter";
 import { ReasoningPicker, effortLabels } from "./ui/reasoning-picker";
-import { executeMode } from "./execution/agent";
-import { authorizeSend, hasApiPermission, requireApiPermission, selectionFallback } from "./execution/preflight";
-import { ToolRunner } from "./tools/runner";
+import { authorizeSend, hasApiPermission, selectionFallback } from "./execution/preflight";
 import { ToolError } from "./tools/types";
 import { ToolEvidence, sourceReferences } from "./ui/tool-evidence";
 import type { AgentState } from "./execution/agent-state";
 import { MaterialError, sameDocument, snapshotMaterials, type MaterialSnapshot, type DraftState } from "./materials/types";
-import { getPage, grantCurrentDocument, rememberSite, listSites, revokeSite, revokeDocument,
+import { pageBindingKey, resolvePageSessionTransition, type SidebarMode, type TrackedPageRef } from "./pages/page-binding";
+import { getPanelState, recordActivePage, bindPageSession, unbindPage, setMeaningfulSession, setSidebarMode, type PanelState, getPage, grantCurrentDocument, rememberSite, listSites, revokeSite, revokeDocument,
   peekSelections, acknowledgeSelections, discardPendingSelection, subscribePageChanges, subscribeComposerFocus, type PageInfo } from "./pages/bridge";
 import { captureSelectedPage, listPageTabs, reopenSelectedPage, watchSidebarContext,
   type SidebarContext, type SidebarScreenshot } from "./pages/sidebar-bridge";
 import { snapshotAttachments, type AttachmentRef, type SharedPage } from "./materials/attachments";
-import { ChatMenu, ComposerAddMenu, ContextTray, type ContextItem } from "./ui/sidebar-controls";
+import { ChatMenu, ContinuationBar, RunningIndicator, ComposerAddMenu, ComposerContext, ContextTray, type ComposerItem } from "./ui/sidebar-controls";
 import { TurnAttachments } from "./ui/turn-attachments";
 import { resolvePages, screenshotFile, sharedPage } from "./ui/composer-context";
 import { hasSendConsent } from "./pages/send-consent";
@@ -43,13 +39,11 @@ import "./ui/connections.css";
 import "./ui/handoff-panel.css";
 import { settingsPages, settingsForError, type SettingsPage } from "./ui/settings-navigation";
 
-// Services live for this document; changing the visible panel does not recreate credentials or execution state.
+// One repository connection and draft write queue belong to this panel document.
 const EMPTY_ATTACHMENTS: AttachmentRef[] = [];
 const diagnostics = new Diagnostics();
-let owner: ExecutionOwner | null = null;
 let repository: TurnRepository;
-let runner: TaskRunner | undefined;
-let notify = () => {};
+const draftWrites = { current: Promise.resolve() };
 let closing = false;
 let actionInFlight = false;
 const inExtension = typeof chrome !== "undefined" && !!chrome.runtime?.id;
@@ -60,6 +54,7 @@ const turnText: Record<TurnStatus, string> = {
 };
 /** Expose codes from typed application errors while redacting untyped exceptions. */
 function safeError(error: unknown): string {
+  if (error instanceof DOMException && error.name === "QuotaExceededError") return "storage_quota_exceeded";
   return error instanceof ProtocolError || error instanceof ExecutionError || error instanceof MaterialError || error instanceof ToolError ? error.code : "unexpected_error_redacted";
 }
 /** Map recoverable failures to guidance while keeping diagnostic codes available for unknown cases. */
@@ -68,11 +63,13 @@ function message(code: string): string {
     attachment_type_unsupported: "文件格式或内容不匹配。请选择图片、UTF-8 文本、代码、CSV 或 PDF。",
     attachment_size_invalid: "请选择非空且不超过 8 MiB 的文件。",
     attachment_text_encoding: "文本文件须使用 UTF-8 编码。",
-    invalid_attachment: "附件格式无效，请重新选择文件。",
+    invalid_attachment: "附件无效或数量超过 100 个，请检查后重新选择。",
+    storage_quota_exceeded: "扩展存储空间不足，未能保存更改。请释放空间后重试。",
     attachment_budget_exceeded: "本轮附件与相关历史文件超过 16 MiB，请移除部分附件或新建对话。",
     attachment_not_found: "找不到已保存的附件，请重新添加。",
     attachment_input_unsupported: "此模型服务拒绝了图片或文件输入。请将问题和附件放回输入框后调整。",
     invalid_shared_pages: "选择的页面过多或已失效，请检查标签页列表。",
+    invalid_draft: "草稿无效或合并后超过 10 万字符，请精简内容后重试。",
     credential_storage_failed: "凭据保存或恢复失败，请检查浏览器存储后重试。尚未确认保存成功。",
     think_tools_unavailable: "此连接未启用工具能力。请配置支持工具的连接，或手动选择 Fast；草稿已保留。",
     hosted_web_search_unavailable: "服务提示当前模型或工作区不支持托管网页搜索。可选择 Fast 继续提问，或在新对话中使用支持该工具的模型。",
@@ -127,7 +124,7 @@ function message(code: string): string {
     material_incomplete: "材料读取范围不完整，本轮未发送。请明确选择较小范围后重试。",
     material_storage_budget_exceeded: "引用材料超过本机单次保存预算，请移除部分引用；问题已保留。",
     session_binding_mismatch: "连接或模型与此对话的绑定不同，请检查原连接或新建对话。",
-    execution_owner_lost: "此页面没有执行权，请回到正在执行的页面。",
+    execution_owner_lost: "后台执行服务暂不可用，请在设置中重新检查连接。",
     stream_ended_without_response_completed: "响应流已结束，但未收到服务端的完成确认；本轮未完成。",
     auth_required: "模型服务未接受此连接的凭据。",
     usage_limited: "请求受到额度或频率限制，请在模型服务中查看用量后手动重试。",
@@ -148,7 +145,7 @@ function message(code: string): string {
     input_budget_exceeded: "问题、材料与历史合计超过 100,000 字符输入预算，本轮未发送且未截断。请精简问题、减少引用、切换到较短文档或新建会话；历史仍保留。",
     model_unavailable: "会话绑定的模型不可用，请检查原连接或新建对话。",
     request_timeout: "回答超时，已保留收到的内容。可以将问题放回输入框后重新发送。",
-    execution_context_lost: "上次回答因执行页面关闭而中断，已保留收到的内容。",
+    execution_context_lost: "上次回答因后台执行中断而停止，已保留收到的内容。",
     turn_not_retryable: "这轮对话已更新，请重新查看历史。",
     draft_in_use: "请先处理当前草稿，以免覆盖。",
     history_unavailable: "无法打开本机历史存储，请检查浏览器的存储权限。",
@@ -156,32 +153,25 @@ function message(code: string): string {
   };
   return messages[code] ?? `操作未完成（${code}）。`;
 }
-// Share one pending ownership attempt between initialization and manual recovery clicks.
-let claimPromise: Promise<boolean> | undefined;
-/** Acquire the exclusive execution lease and mark unfinished persisted turns as interrupted before accepting work. */
-function claim(): Promise<boolean> {
-  if (owner?.held) return Promise.resolve(true);
-  if (claimPromise) return claimPromise;
-  claimPromise = (async () => {
-    const candidate = await ExecutionOwner.acquire();
-    if (!candidate) { diagnostics.record("owner", "info", "another_execution_page_active"); return false; }
-    if (closing) { await candidate.release(); return false; }
-    const candidateRunner = new TaskRunner({ repository, owner: candidate, onChange: () => notify() });
-    try {
-      await candidateRunner.recover();
-      if (inExtension) {
-        await credentialVault.open();
-        credentials.restore();
-      }
-      if (closing) { await candidate.release(); return false; }
-    }
-    catch (error) { credentials.clear(); credentialVault.dispose(); await candidate.release(); throw error; }
-    owner = candidate; runner = candidateRunner;
-    diagnostics.record("owner", "pass", "exclusive_owner_acquired");
-    diagnostics.record("recovery", "pass", "unfinished_turns_interrupted_no_replay");
-    return true;
-  })().finally(() => { claimPromise = undefined; });
-  return claimPromise;
+function liveSelectionHint(code: string): string {
+  const hints: Record<string, string> = {
+    selection_unsupported: "当前选区无法自动读取（可能跨受限区域），可重新划选正文或直接粘贴到输入框。",
+    selection_changed: "当前选区内容仍在变动，未能自动引用，请重新选择。",
+    page_budget_exceeded: "当前选区超过读取预算，未自动附带；请缩小选择范围。",
+    page_node_budget_exceeded: "页面结构超过安全读取预算，未能自动读取选区。",
+  };
+  return hints[code] ?? "当前选区未能自动读取，可重新划选或直接粘贴到输入框。";
+}
+function bindingKey(page: SharedPage | PageInfo) {
+  return pageBindingKey(page.identity.tabId, page.identity.url);
+}
+
+function trackedPage(page: PageInfo): TrackedPageRef {
+  return { tabId: page.identity.tabId, url: page.identity.url, title: page.title };
+}
+
+function hasDraftContent(value: DraftState) {
+  return !!value.text.trim() || !!value.materials.length || !!value.attachments?.length;
 }
 
 /** Keep chat, settings, and history in one mounted execution document. */
@@ -204,13 +194,15 @@ function App() {
   const followLatest = useRef(true);
   // Runtime readiness is separate from credentials and from the connection pinned to an existing session.
   const [ready, setReady] = useState(false);
+  const [panelVisible, setPanelVisible] = useState(true);
+  const resumingPanel = useRef(false);
   const [active, setActive] = useState(false);
   const [pending, setPending] = useState(false);
   const [connections, setConnections] = useState<ConnectionRevision[]>([]);
   const [connectionId, setConnectionId] = useState("");
   const [rememberDevice, setRememberDevice] = useState(false);
   const [sessions, setSessions] = useState<SessionRecord[]>([]);
-  const [sessionId, setSessionId] = useState<string>(crypto.randomUUID());
+  const [sessionId, setSessionId] = useState<string>(() => crypto.randomUUID());
   const activeSession = useRef(sessionId);
   activeSession.current = sessionId;
   const [turns, setTurns] = useState<TurnRecord[]>([]);
@@ -221,7 +213,17 @@ function App() {
   const [savedMaterials, setSavedMaterials] = useState<MaterialSnapshot[]>([]);
   const [agentStates, setAgentStates] = useState<AgentState[]>([]);
   const draftValue = useRef(draftState);
-  const draftWrites = useRef<Promise<void>>(Promise.resolve());
+  const defaultDraftPage = useRef<PageInfo | null>(null);
+  const panelWindowId = useRef<number | undefined>(undefined);
+  const [sidebarMode, showSidebarMode] = useState<SidebarMode>("per-page");
+  const [tabBindings, setTabBindings] = useState<Record<string, string>>({});
+  const [lastMeaningfulSessionId, setLastMeaningfulSessionId] = useState<string>();
+  const [previousPage, setPreviousPage] = useState<TrackedPageRef>();
+  const [showContinuationBar, setShowContinuationBar] = useState(false);
+  const [continuationFrom, setContinuationFrom] = useState<string>();
+  const [unsentDrafts, setUnsentDrafts] = useState<{ id: string; title: string }[]>([]);
+  const editedSession = useRef<string | undefined>(undefined);
+  const lastSyncedKeyRef = useRef<string | null>(null);
   // Page revisions discard late bridge responses after navigation or a newer refresh request.
   const [sendRequest, setSendRequest] = useState<SendDisclosure>();
   const checkingSend = useRef(false);
@@ -229,6 +231,8 @@ function App() {
   const [currentPage, setCurrentPage] = useState<PageInfo | null>(null);
   const [tabs, setTabs] = useState<PageInfo[]>([]);
   const [selection, setSelection] = useState<MaterialSnapshot | null>(null);
+  const lastSelectionEvent = useRef<{ id?: string } | null>(null);
+  const [liveSelectionError, setLiveSelectionError] = useState<string | undefined>(undefined);
   const dismissedSelection = useRef<string | undefined>(undefined);
   const [screenPreview, setScreenPreview] = useState<SidebarScreenshot | null>(null);
   const sidebar = useRef<SidebarContext | null>(null);
@@ -247,8 +251,11 @@ function App() {
   function setNotice(text: string) { setNoticeText(text); setNoticeTarget(null); }
   function reportError(code: string) { setNoticeText(message(code)); setNoticeTarget(settingsForError(code)); }
   const [records, setRecords] = useState(diagnostics.records());
-  const [running, setRunning] = useState(false);
+  const [runningSessions, setRunningSessions] = useState<Set<string>>(() => new Set());
+  const running = runningSessions.has(sessionId);
+  const anyRunning = runningSessions.size > 0;
   const [revision, setRevision] = useState(0);
+  const notify = () => setRevision(value => value + 1);
   const session = sessions.find(value => value.id === sessionId);
   // Defaults apply only to new conversations. History keeps its original destination.
   const selectedConnectionId = session?.binding.connectionRevisionId ?? connectionId;
@@ -258,7 +265,7 @@ function App() {
   const accountMatches = !session || session.binding.accountRegistrationId === apiConnection?.accountRegistrationId;
   const connectionReady = apiConnection && !readOnlyConnection && credentials.has(apiConnection.id);
   // History and draft must belong to this session before edits or sends can consume either snapshot.
-  const canEditDraft = active && ready && historySession === sessionId && draftSession === sessionId && !readOnlyConnection;
+  const canEditDraft = active && ready && panelVisible && historySession === sessionId && draftSession === sessionId && !readOnlyConnection;
   const canSend = canEditDraft && !pending && !running && !pageBusy && connectionReady && modelAvailable && accountMatches;
   const selectedPages = draftState.sharedPages ?? [];
   const resolved = useMemo(() => resolvePages(draftState.sharedPages ?? [], tabs, savedMaterials),
@@ -267,11 +274,15 @@ function App() {
   const loadAttachmentDataUrl = useCallback((ref: AttachmentRef) => repository.getAttachmentDataUrl(sessionId, ref), [sessionId]);
   const editing = canEditDraft && !running && !pending && !pageBusy;
   const hasDraft = !!draft.trim() || draftMaterials.length > 0 || attachments.length > 0 || !!selection;
+  const conversations: (Pick<SessionRecord, "id" | "title"> & Partial<Pick<SessionRecord, "binding" | "updatedAt">>)[] = [...sessions, ...unsentDrafts.filter(item => !sessions.some(saved => saved.id === item.id))];
+  const candidates = conversations.filter(item => item.id !== sessionId);
+  const primarySession = candidates.find(item => item.id === (continuationFrom ?? lastMeaningfulSessionId)) ?? candidates[0];
+  const otherSessions = candidates.filter(item => item !== primarySession).slice(0, 8);
   const liveSelection = selection && !draftMaterials.some(item => item.id === selection.id) ? selection : null;
-  const contextKey = JSON.stringify([mode, liveSelection?.id, draftMaterials.map(item => item.id), attachments.map(item => item.id), resolved.map(({ page, live, snapshot }) =>
+  const contextKey = JSON.stringify([mode, currentPage?.identity, draftMaterials.map(item => item.id), attachments.map(item => item.id), resolved.map(({ page, live, snapshot }) =>
     [page.identity, live ? "live" : snapshot?.id ?? "missing"])]);
   const sendTarget: SendTarget | undefined = canSend ? {
-    contextKey, connectionId: selectedConnectionId, modelId: apiConnection.modelId, sessionId,
+    contextKey, liveSelectionId: liveSelection?.id, connectionId: selectedConnectionId, modelId: apiConnection.modelId, sessionId,
     accountId: apiConnection.accountRegistrationId,
   } : undefined;
   const liveTarget = useRef(sendTarget);
@@ -280,7 +291,7 @@ function App() {
   const connectionHint = !inExtension ? "当前为界面预览，请在扩展中使用。"
     : !ready ? (notice ? "初始化未完成，请查看设置。" : "正在恢复会话…")
     : readOnlyConnection ? message("legacy_connection_read_only")
-    : !active ? "另一页面正在使用连接，此页可查看历史。"
+    : !active ? "后台执行服务暂不可用，可在设置中重新检查连接。"
     : !apiConnection ? (session ? message("connection_unavailable") : "请在设置中添加 Responses API 连接。")
     : !connectionReady ? "请在设置中恢复原 API Key。"
     : !accountMatches ? message("session_binding_mismatch")
@@ -324,31 +335,83 @@ function App() {
     }
   }, [draft, view]);
 
-  // Only the exclusive owner restores credentials; history remains readable in other pages.
+  async function connectWorker() {
+    setNotice("");
+    try {
+      const status = await getExecutionStatus();
+      if (closing) return;
+      setRunningSessions(new Set(status.runningSessionIds));
+      await credentialVault.open();
+      if (closing) { credentialVault.dispose(); return; }
+      credentials.restore();
+      setRememberDevice(credentialVault.rememberDevice);
+      setActive(status.ready);
+    } catch (error) { setActive(false); reportError(safeError(error)); }
+  }
+
+  function applyPanelState(state: PanelState) {
+    showSidebarMode(state.sidebarMode);
+    if (state.sidebarMode === "global") setShowContinuationBar(false);
+    setTabBindings(state.tabBindings);
+    setLastMeaningfulSessionId(state.lastMeaningfulSessionId);
+    setPreviousPage(state.previousPage);
+  }
+
   useEffect(() => {
-    let mounted = true;
-    notify = () => { if (mounted) setRevision(value => value + 1); };
+    const unsubscribe = hasPageBridge ? subscribeExecutionChanges(event => {
+      setRunningSessions(new Set(event.runningSessionIds));
+      if (event.type === "draft_cleared" && event.sessionId === activeSession.current) {
+        showDraft(event.nextDraft, event.sessionId);
+      }
+      if (event.type === "turn_finished") {
+        diagnostics.record("inference", event.status === "completed" ? "pass" : "fail", event.status);
+        if (event.errorCode && event.sessionId === activeSession.current) reportError(event.errorCode);
+      }
+      notify();
+    }) : undefined;
     void (async () => {
       try {
         repository = await TurnRepository.open();
-        if (!mounted) { repository.close(); return; }
-        const acquired = await claim();
-        setActive(acquired);
-        setRememberDevice(credentialVault.rememberDevice);
+        if (closing) { repository.close(); return; }
         if (inExtension) {
-          const saved = await readSettings(chrome.storage.local, ["activeSessionId", "defaultConnectionId"]);
-          if (typeof saved.activeSessionId === "string") setSessionId(saved.activeSessionId);
-          const storedConnections = await connectionStore.list();
-          setConnections(storedConnections);
-          // A retired or missing default must not silently redirect a new question to a different provider.
+          await connectWorker();
+          if (closing) return;
+          const available = hasPageBridge ? await listPageTabs().catch(() => []) : [];
+          if (closing) return;
+          const page = available.find(tab => tab.tabActive) ?? null;
+          const key = page && bindingKey(page);
+          const [state, saved, storedConnections, history, panelWindow] = await Promise.all([
+            hasPageBridge ? getPanelState(page?.identity.tabId, page?.identity.url).catch(error => { reportError(safeError(error)); return undefined; }) : undefined,
+            readSettings(chrome.storage.local, ["activeSessionId", "defaultConnectionId"]),
+            connectionStore.list(), repository.listSessions(), hasPageBridge ? chrome.windows.getCurrent() : undefined,
+          ]);
+          if (closing) return;
+          panelWindowId.current = panelWindow?.id;
+          setSessions(history); setConnections(storedConnections);
+          setCurrentPage(page); setTabs(available);
+          defaultDraftPage.current = page;
+          lastSyncedKeyRef.current = key;
+          if (state) applyPanelState(state);
+          const previous = page && state ? (await recordActivePage(trackedPage(page)).catch(error => {
+            reportError(safeError(error)); return state;
+          })).previousPage : state?.previousPage;
+          if (closing) return;
+          setPreviousPage(previous);
+          const bound = state?.sidebarMode === "per-page" && key && state.tabBindings[key];
+          if (bound) setSessionId(bound);
+          else if (state?.sidebarMode === "per-page" && state.explicitOpen) {
+            setContinuationFrom(state.lastMeaningfulSessionId);
+            setShowContinuationBar(!!state.lastMeaningfulSessionId || !!history.length ||
+              !!previous && available.some(tab => bindingKey(tab) === pageBindingKey(previous.tabId, previous.url) && bindingKey(tab) !== key));
+          } else if (typeof saved.activeSessionId === "string" && saved.activeSessionId.trim()) setSessionId(saved.activeSessionId);
           if (typeof saved.defaultConnectionId === "string") {
             setConnectionId(isLegacyAccountConnection(saved.defaultConnectionId) ? "" : saved.defaultConnectionId);
           }
         }
-        setReady(true); notify();
+        setReady(true);
       } catch (error) { reportError(safeError(error)); }
     })();
-    return () => { mounted = false; notify = () => {}; };
+    return unsubscribe;
   }, []);
 
   // Discard reads that finish after session navigation or a newer repository refresh.
@@ -358,31 +421,46 @@ function App() {
     void Promise.all([repository.listSessions(), repository.listTurns(sessionId), repository.listMaterials(sessionId), repository.listAgentStates(sessionId)]).then(([history, messages, materials, agents]) => {
       if (!cancelled) { setSessions(history); setTurns(messages); setSavedMaterials(materials); setAgentStates(agents); setHistorySession(sessionId); }
     }).catch(() => setNotice("无法读取历史，请检查扩展存储空间。"));
-    setRunning(runner?.busy ?? false); setRecords(diagnostics.records());
+    setRecords(diagnostics.records());
     return () => { cancelled = true; };
   }, [ready, revision, sessionId]);
 
   useEffect(() => {
-    if (!ready) return;
+    if (!ready || !panelVisible) return;
     let cancelled = false;
     setDraftSession(null);
     // Restore after queued writes so switching sessions cannot resurrect an older draft.
     const writesBeforeRestore = draftWrites.current;
-    void repository.getDraftState(sessionId, writesBeforeRestore).then(async value => {
-      if (cancelled) return;
+    const previousDraft = draftValue.current;
+    void repository.getDraftState(sessionId, writesBeforeRestore).then(value => {
+      if (cancelled || activeSession.current !== sessionId) return;
+      if (draftValue.current !== previousDraft) { setDraftSession(sessionId); return; }
       if (value.sharedPages === undefined) {
-        const previous = (await repository.listSessions()).some(item => item.id === sessionId);
-        const available = !previous && hasPageBridge ? await listPageTabs().catch(() => [] as PageInfo[]) : [];
-        const page = available.find(tab => tab.tabActive);
-        if (cancelled) return;
+        const page = !session && defaultDraftPage.current;
         value = { ...value, sharedPages: page ? [sharedPage(page)] : [] };
-        if (active && !previous) await persistDraft(value, sessionId);
       }
-      if (!cancelled) { showDraft(value, sessionId); setDraftSession(sessionId); }
+      showDraft(value, sessionId); setDraftSession(sessionId);
     }).catch(() => setNotice("无法恢复草稿，请检查扩展存储。"));
-    if (active && inExtension) void chrome.storage.local.set({ activeSessionId: sessionId }).catch(() => setNotice("最近会话尚未保存，扩展存储写入失败。"));
     return () => { cancelled = true; };
-  }, [ready, sessionId, active]);
+  }, [ready, sessionId, panelVisible]);
+
+  function rememberOpenSession(id: string) {
+    if (inExtension) return chrome.storage.local.set({ activeSessionId: id })
+      .catch(() => setNotice("最近会话尚未保存，扩展存储写入失败。"));
+  }
+
+  useEffect(() => {
+    if (active && session) void rememberOpenSession(session.id);
+  }, [active, session?.id]);
+
+  useEffect(() => {
+    if (!ready) return;
+    let cancelled = false;
+    void draftWrites.current.then(() => repository.listUnsentDrafts()).then(items => {
+      if (!cancelled) setUnsentDrafts(items);
+    }).catch(error => reportError(safeError(error)));
+    return () => { cancelled = true; };
+  }, [ready, sessionId, view]);
 
   function showDraft(value: DraftState, id: string) {
     const current = { ...value, sessionId: id };
@@ -393,12 +471,15 @@ function App() {
   /** Snapshot and serialize draft writes so slow storage cannot overwrite newer typing or citations. */
   function persistDraft(value: DraftState, id = sessionId): Promise<void> {
     const frozen = structuredClone(value);
-    const write = draftWrites.current.catch(() => {}).then(() => repository.saveDraftState(id, frozen));
+    const write = draftWrites.current.catch(() => {}).then(async () => {
+      await repository.saveDraftState(id, frozen);
+      await rememberEditedDraft(id, frozen);
+    });
     draftWrites.current = write;
     return write;
   }
 
-  /** Accept edits only after this session has restored its draft and acquired execution ownership. */
+  /** Edit only after both history and draft are loaded for the current conversation. */
   function updateDraft(changes: Partial<DraftState>) {
     if (!canEditDraft) return;
     const updated = { ...draftValue.current, ...changes };
@@ -408,14 +489,16 @@ function App() {
 
   /** Refresh page identity and permissions without capturing page contents. */
   async function refreshPage() {
-    if (!hasPageBridge) return;
+    if (!hasPageBridge || document.visibilityState === "hidden") return;
     const request = ++pageRevision.current;
     try {
-      const available = await listPageTabs();
+      const [available, state] = await Promise.all([listPageTabs(), getPanelState()]);
       const page = available.find(tab => tab.tabActive) ?? null;
-      if (request === pageRevision.current) { setCurrentPage(page); setTabs(available); setPageError(""); }
+      if (request === pageRevision.current) { setCurrentPage(page); setTabs(available); applyPanelState(state); setPageError(""); }
     } catch (error) {
       if (request === pageRevision.current) { setCurrentPage(null); setTabs([]); setPageError(message(safeError(error))); }
+    } finally {
+      if (request === pageRevision.current) setPanelVisible(true);
     }
   }
 
@@ -424,12 +507,12 @@ function App() {
 
   /** Merge queued selections into the draft and acknowledge delivery only after durable storage. */
   async function receiveSelections() {
-    if (!hasPageBridge || !canEditDraft || pending || running || actionInFlight || inboxBusy.current) return;
+    if (!hasPageBridge || !canEditDraft || pending || running || actionInFlight || inboxBusy.current || document.hidden) return;
     inboxBusy.current = true;
     const receivingSession = sessionId;
     try {
       const inbox = await peekSelections();
-      if (activeSession.current !== receivingSession || actionInFlight) return;
+      if (activeSession.current !== receivingSession || actionInFlight || document.hidden) return;
       setPendingSelection(inbox.pending ?? null);
       if (inbox.error) setNotice(message(inbox.error));
       if (!inbox.items.length) return;
@@ -452,19 +535,35 @@ function App() {
   // Refresh on worker events and foreground transitions; remove listeners tied to stale session state.
   useEffect(() => {
     if (!hasPageBridge || !ready) return;
-    const update = () => { void refreshPage(); void receiveSelections(); };
+    const update = () => { void refreshPage(); };
     update();
     const unsubscribe = subscribePageChanges(update);
-    const visible = () => { if (document.visibilityState === "visible") update(); };
+    // Chrome keeps a separate document for each tab panel. A sibling may edit the same
+    // draft or change this tab's binding while this document is hidden.
+    const visible = () => {
+      if (document.visibilityState === "hidden") {
+        ++pageRevision.current;
+        setPanelVisible(false);
+        setDraftSession(null);
+      } else {
+        resumingPanel.current = true;
+        update();
+      }
+    };
     window.addEventListener("focus", update);
     document.addEventListener("visibilitychange", visible);
     return () => { ++pageRevision.current; window.removeEventListener("focus", update); document.removeEventListener("visibilitychange", visible); unsubscribe(); };
-  }, [ready, canEditDraft, sessionId, pending, running]);
+  }, [ready]);
+
+  const currentKey = currentPage && bindingKey(currentPage);
+  useEffect(() => {
+    if (sidebarMode === "global" || (!resumingPanel.current && currentKey === lastSyncedKeyRef.current)) void receiveSelections();
+  }, [tabs, sidebarMode, canEditDraft, sessionId, pending, running]);
 
   useEffect(() => {
     if (!hasPageBridge) return;
     return subscribeComposerFocus(() => {
-      if (!active || !ready || pending || running || pageBusy || actionInFlight || sendRequest || promptInput.current?.disabled) return;
+      if (!active || !ready || document.hidden || pending || running || pageBusy || actionInFlight || sendRequest || promptInput.current?.disabled) return;
       if (currentView.current === "chat") focusComposer();
       else setView("chat");
     });
@@ -474,24 +573,31 @@ function App() {
   useEffect(() => {
     if (!hasPageBridge || !canEditDraft) return;
     let disposed = false;
-    const watcher = watchSidebarContext(sessionId, value => {
-      if (!disposed && value && !actionInFlight && value.id !== dismissedSelection.current) {
-        dismissedSelection.current = undefined; setSelection(value);
+    const watcher = watchSidebarContext(sessionId, (value, error) => {
+      if (disposed || actionInFlight) return;
+      lastSelectionEvent.current = { id: value?.id };
+      if (value && value.id === dismissedSelection.current) {
+        setLiveSelectionError(undefined);
+        return;
       }
+      dismissedSelection.current = undefined;
+      setSelection(value);
+      setLiveSelectionError(value ? undefined : error);
     });
     sidebar.current = watcher;
     return () => {
       disposed = true; watcher.dispose(); sidebar.current = null; dismissedSelection.current = undefined;
-      setSelection(null); setScreenPreview(null);
+      setSelection(null); setLiveSelectionError(undefined); setScreenPreview(null);
     };
   }, [canEditDraft, sessionId]);
   useEffect(() => {
+    // A confirmation still needs live updates. Pausing observation clears the worker's selection.
     sidebar.current?.setPages((draftState.sharedPages ?? []).flatMap(page =>
       tabs.some(tab => sameDocument(tab.identity, page.identity)) ? [page.identity] : []),
-      view === "chat" && editing && !sendRequest ? currentPage?.identity ?? null : null);
-  }, [draftState.sharedPages, tabs, currentPage, view, editing, sendRequest, draftSession, sessionId]);
+      view === "chat" && editing ? currentPage?.identity ?? null : null);
+  }, [draftState.sharedPages, tabs, currentPage, view, editing, draftSession, sessionId]);
   useEffect(() => {
-    setSelection(null); dismissedSelection.current = undefined;
+    setSelection(null); setLiveSelectionError(undefined); dismissedSelection.current = undefined;
   }, [currentPage?.identity.documentId, currentPage?.identity.navigationEpoch, currentPage?.permission, currentPage?.browserPermission]);
 
   // Reload remembered sites when entering a settings page.
@@ -514,22 +620,143 @@ function App() {
     }).catch(error => reportError(safeError(error))).finally(() => setPageBusy(false));
   }
 
-  /** Switch context only when no action or unsaved new-session draft would be displaced. */
-  function openSession(id: string) {
-    if (!ready || pending || running || pageBusy || actionInFlight || runner?.busy || (id !== sessionId && !session && hasDraft)) return;
-    if (!active && !sessions.some(item => item.id === id)) return;
-    if (id !== sessionId) {
-      queuedScreenSend.current = false; setSendAfterCapture(false);
-      setSelection(null); setScreenPreview(null); setDraftSession(null); setHistorySession(null); setTurns([]); setSavedMaterials([]); setAgentStates([]);
-      showDraft({ text: "", materials: [] }, id); setSessionId(id);
-      followLatest.current = true; setShowLatest(false);
+  async function bindPages(pages: Pick<TrackedPageRef, "tabId" | "url">[], id: string, meaningful = false) {
+    await bindPageSession(pages, id, { meaningful });
+    setTabBindings(current => {
+      const next = { ...current };
+      for (const page of pages) {
+        const key = pageBindingKey(page.tabId, page.url);
+        if (key) next[key] = id;
+      }
+      return next;
+    });
+    if (meaningful) setLastMeaningfulSessionId(id);
+  }
+
+  async function rememberEditedDraft(id: string, value: DraftState) {
+    await rememberOpenSession(id);
+    if (id !== activeSession.current || editedSession.current === id || !hasDraftContent(value)) return;
+    const home = defaultDraftPage.current;
+    const key = home && bindingKey(home);
+    if (sidebarMode === "per-page" && home && key && !tabBindings[key]) {
+      await bindPages([home.identity], id, true);
+    } else {
+      await setMeaningfulSession(id);
+      setLastMeaningfulSessionId(id);
     }
-    setNotice(""); setView("chat");
+    editedSession.current = id;
+  }
+
+  async function rememberLeaving() {
+    await draftWrites.current;
+    if (session || running || hasDraftContent(draftValue.current)) {
+      await setMeaningfulSession(sessionId);
+      setLastMeaningfulSessionId(sessionId);
+      return true;
+    }
+    return false;
+  }
+
+  function selectSession(id: string) {
+    if (id === activeSession.current) return;
+    defaultDraftPage.current = currentPage;
+    editedSession.current = undefined;
+    activeSession.current = id;
+    queuedScreenSend.current = false; setSendAfterCapture(false);
+    setSelection(null); setLiveSelectionError(undefined); setScreenPreview(null); setDraftSession(null); setHistorySession(null); setTurns([]); setSavedMaterials([]); setAgentStates([]);
+    showDraft({ text: "", materials: [] }, id); setSessionId(id);
+    followLatest.current = true; setShowLatest(false);
+  }
+
+  function openSession(id?: string) {
+    if (!ready || pending || pageBusy || actionInFlight || sendRequest) return;
+    if (!active) {
+      if (id && sessions.some(item => item.id === id)) { selectSession(id); setView("chat"); }
+      return;
+    }
+    void action("navigation", async () => {
+      await rememberLeaving();
+      if (!id && currentPage && currentKey) {
+        await unbindPage(currentPage.identity.tabId, currentPage.identity.url);
+        setTabBindings(current => { const next = { ...current }; delete next[currentKey]; return next; });
+      }
+      if (id) await rememberOpenSession(id);
+      selectSession(id ?? crypto.randomUUID());
+      lastSyncedKeyRef.current = currentKey;
+      setShowContinuationBar(false); setView("chat");
+    });
+  }
+
+  const previousKey = previousPage && pageBindingKey(previousPage.tabId, previousPage.url);
+  const otherTabs = tabs.filter(tab => bindingKey(tab) !== currentKey && !selectedPages.some(page => bindingKey(page) === bindingKey(tab)));
+  const previousPageCandidate = otherTabs.find(tab => bindingKey(tab) === previousKey) ??
+    (primarySession && otherTabs.find(tab => tabBindings[bindingKey(tab)!] === primarySession.id));
+
+  useEffect(() => {
+    if (!hasPageBridge || !ready || !active || !panelVisible || document.hidden || draftSession !== sessionId || historySession !== sessionId ||
+        !currentPage || !currentKey || pending || pageBusy || actionInFlight) return;
+    const resuming = resumingPanel.current;
+    if (!sendRequest) resumingPanel.current = false;
+    const transition = resolvePageSessionTransition({ sidebarMode, sendRequestOpen: !!sendRequest, currentPage,
+      lastSyncedKey: resuming ? null : lastSyncedKeyRef.current,
+      currentSharedPages: resuming ? [] : (draftValue.current.sharedPages ?? []).filter(page => !page.referenceOnly),
+      currentSessionId: sessionId, tabBindings, hasMeaningfulHistoryOrPrevPage: !!primarySession || !!previousPageCandidate });
+    if (transition.action === "stay" && transition.reason !== "already_bound" && transition.reason !== "already_shared") return;
+    lastSyncedKeyRef.current = currentKey;
+    void action("navigation", async () => {
+      const leavingMeaningful = !resuming && transition.action !== "stay" && await rememberLeaving();
+      const { previousPage: previous } = await recordActivePage(trackedPage(currentPage));
+      setPreviousPage(previous);
+      if (transition.action === "stay") {
+        defaultDraftPage.current = currentPage;
+        if (transition.reason === "already_shared") await bindPages([currentPage.identity], sessionId);
+        setShowContinuationBar(false);
+      } else {
+        const isNew = transition.action === "new_chat";
+        selectSession(isNew ? crypto.randomUUID() : transition.sessionId);
+        if (!isNew) await rememberOpenSession(transition.sessionId);
+        setContinuationFrom(leavingMeaningful ? sessionId : lastMeaningfulSessionId);
+        setShowContinuationBar(isNew && (!!leavingMeaningful || !!primarySession || !!lastMeaningfulSessionId || !!previous &&
+          tabs.some(tab => bindingKey(tab) === pageBindingKey(previous.tabId, previous.url) && bindingKey(tab) !== currentKey)));
+      }
+    });
+  }, [active, ready, panelVisible, draftSession, historySession, currentPage, sessionId, tabBindings, sidebarMode, sendRequest, pending, pageBusy]);
+
+  function continueSession(id: string) {
+    if (!editing) return;
+    const source = draftValue.current;
+    const addLiveQuote = liveSelection && !source.materials.some(item => item.id === liveSelection.id);
+    void action("navigation", async () => {
+      await draftWrites.current;
+      await repository.continueDraft(source.sessionId, id, {
+        ...source, materials: addLiveQuote ? [...source.materials, liveSelection] : source.materials,
+      }, currentPage ? sharedPage(currentPage) : undefined);
+      await rememberOpenSession(id);
+      await bindPages(currentPage ? [currentPage.identity] : [], id, true);
+      selectSession(id); setShowContinuationBar(false);
+    });
+  }
+
+  function includePreviousPage(tab: PageInfo) {
+    if (!editing) return;
+    if (selectedPages.length >= 100) { setNotice("最多同时选择 100 个标签页。"); return; }
+    void action("navigation", async () => {
+      updateDraft({ sharedPages: [...selectedPages, { ...sharedPage(tab), referenceOnly: true }] });
+      await draftWrites.current;
+      if (currentPage) await bindPages([currentPage.identity], sessionId);
+      setShowContinuationBar(false);
+      focusRestoredDraft.current = true;
+    });
+  }
+
+  function stopTurn() {
+    void cancelWorkerTurn(sessionId).then(result => setRunningSessions(new Set(result.runningSessionIds)))
+      .catch(error => reportError(safeError(error)));
   }
 
   /** Serialize user actions and convert failures into redacted diagnostics and actionable notices. */
   async function action(stage: string, fn: () => Promise<void>) {
-    if (!owner?.held || closing || actionInFlight) return;
+    if (!active || closing || actionInFlight) return;
     actionInFlight = true;
     setPending(true); setNotice("");
     try { await fn(); }
@@ -550,12 +777,25 @@ function App() {
     });
   }
 
+  function removeSharedPage(page: SharedPage) {
+    if (!editing) return;
+    const remaining = (draftValue.current.sharedPages ?? []).filter(item => !sameDocument(item.identity, page.identity));
+    updateDraft({ sharedPages: remaining });
+    if (page.referenceOnly || remaining.some(item => bindingKey(item) === bindingKey(page))) return;
+    draftWrites.current = draftWrites.current.then(() => unbindPage(page.identity.tabId, page.identity.url, sessionId));
+    void draftWrites.current.catch(error => reportError(safeError(error)));
+  }
+
   function toggleTab(tabId: number) {
     const tab = tabs.find(item => item.identity.tabId === tabId);
     if (!tab || !editing) return;
     const pages = draftValue.current.sharedPages ?? [];
-    const included = pages.some(item => sameDocument(item.identity, tab.identity));
-    updateDraft({ sharedPages: included ? pages.filter(item => !sameDocument(item.identity, tab.identity)) : [...pages, sharedPage(tab)] });
+    const included = pages.find(item => sameDocument(item.identity, tab.identity));
+    if (included) return removeSharedPage(included);
+    if (pages.length >= 100) { setNotice("最多同时选择 100 个标签页。"); return; }
+    updateDraft({ sharedPages: [...pages, sharedPage(tab)] });
+    draftWrites.current = draftWrites.current.then(() => bindPageSession([tab.identity], sessionId, { temporary: true }));
+    void draftWrites.current.catch(error => reportError(safeError(error)));
   }
 
   async function refreshSource(page: SharedPage) {
@@ -567,7 +807,7 @@ function App() {
       const pages = draftValue.current.sharedPages ?? [];
       const alreadySelected = pages.some(item => !sameDocument(item.identity, page.identity) && sameDocument(item.identity, live.identity));
       updateDraft({ sharedPages: pages.flatMap(item => sameDocument(item.identity, page.identity)
-        ? alreadySelected ? [] : [{ ...sharedPage(live), snapshotId: page.snapshotId }] : [item]) });
+        ? alreadySelected ? [] : [{ ...page, ...sharedPage(live) }] : [item]) });
       await refreshPage();
     } catch (error) { reportError(safeError(error)); }
     finally { setPageBusy(false); }
@@ -575,25 +815,16 @@ function App() {
 
   async function addFiles(files: File[], source?: SharedPage) {
     if (!editing || !files.length || activeSession.current !== sessionId) return false;
-    const added: AttachmentRef[] = [];
-    const errors: string[] = [];
-    setPageBusy(true);
-    try {
-      for (const file of files) {
-        try { added.push(await repository.addAttachment(sessionId, file, source)); }
-        catch (error) { errors.push(file.name + " · " + message(safeError(error))); }
-      }
-      if (activeSession.current !== sessionId || draftValue.current.sessionId !== sessionId) return false;
-      const next = { ...draftValue.current, attachments: snapshotAttachments([...(draftValue.current.attachments ?? []), ...added]) };
-      await persistDraftAfterDisplay(next);
-      if (errors.length) setNotice(errors.join(" / "));
-      return added.length > 0;
-    } catch (error) { reportError(safeError(error)); return false; }
-    finally {
-      await Promise.all(added.filter(ref => !(draftValue.current.sessionId === sessionId &&
-        draftValue.current.attachments?.some(item => item.id === ref.id))).map(ref => repository.releaseAttachment(sessionId, ref.id).catch(() => {})));
-      setPageBusy(false);
-    }
+    let imported = false;
+    await action("draft", () => {
+      draftWrites.current = draftWrites.current.catch(() => {}).then(async () => {
+        const { draft, errors } = await repository.addAttachmentsToDraft(sessionId, draftValue.current, files, source);
+        if (draft) { showDraft(draft, sessionId); await rememberEditedDraft(sessionId, draft); imported = true; }
+        if (errors.length) setNotice(errors.map(({ name, error }) => name + " · " + message(safeError(error))).join(" / "));
+      });
+      return draftWrites.current;
+    });
+    return imported;
   }
 
   async function persistDraftAfterDisplay(next: DraftState) {
@@ -626,24 +857,26 @@ function App() {
     finally { captureInFlight.current = false; queuedScreenSend.current = false; setScreenPreview(null); }
   }
 
-  function attachmentItem(ref: AttachmentRef, index?: number): ContextItem {
+  function attachmentItem(ref: AttachmentRef, index?: number) {
     return { id: ref.id, kind: ref.kind, title: index === undefined ? ref.name : `A${index + 1} · ${ref.name}`,
       detail: ref.source?.title ?? `${Math.max(1, Math.ceil(ref.size / 1024))} KB`,
       url: ref.source?.url, loadDataUrl: () => repository.getAttachmentDataUrl(sessionId, ref) };
   }
 
-  const draftItems: ContextItem[] = [
-    ...resolved.map(({ page, live, snapshot }): ContextItem => ({
-      id: "page:" + JSON.stringify(page.identity), kind: "page", title: page.title, url: page.identity.url, text: !live ? snapshot?.text : undefined,
+  const draftItems: ComposerItem[] = [
+    ...resolved.map(({ page, live, snapshot }): ComposerItem => ({
+      id: "page:" + JSON.stringify(page.identity), kind: "page", title: live?.title || page.title || page.identity.url,
+      identity: page.identity, iconUrl: live?.cachedIconUrl, url: page.identity.url, text: !live ? snapshot?.text : undefined,
       detail: live ? hasSendConsent(live.sendConsents ?? [], live, recipient, mode) ? "已授权 · 发送时读取" : "发送时确认" :
         snapshot ? "已存快照 · " + new Date(snapshot.capturedAt).toLocaleString("zh-CN") : "尚无快照",
-      onRemove: editing ? () => updateDraft({ sharedPages: selectedPages.filter(item => !sameDocument(item.identity, page.identity)) }) : undefined,
+      onRemove: editing ? () => removeSharedPage(page) : undefined,
       refreshLabel: live ? "允许读取网页" : undefined,
       onRefresh: !editing ? undefined : !live ? () => void refreshSource(page) :
         !live.browserPermission || live.permission === "required" ? () => void authorizePage(live) : undefined,
     })),
-    ...draftMaterials.map((material): ContextItem => ({
-      id: material.id, kind: material.kind, title: material.source.title, url: material.source.url, text: material.text,
+    ...draftMaterials.map((material): ComposerItem => ({
+      id: material.id, kind: material.kind, title: material.source.title || material.source.url, url: material.source.url, text: material.text,
+      identity: material.source, iconUrl: tabs.find(tab => sameDocument(tab.identity, material.source))?.cachedIconUrl,
       detail: material.kind === "page" ? "本机网页快照" : "已固定",
       onRemove: editing ? () => {
         dismissedSelection.current = material.id;
@@ -651,7 +884,8 @@ function App() {
         updateDraft({ materials: draftValue.current.materials.filter(item => item.id !== material.id) });
       } : undefined,
     })),
-    ...(liveSelection ? [{ id: "live-selection", kind: "selection" as const, title: liveSelection.source.title,
+    ...(liveSelection ? [{ id: liveSelection.id, kind: "selection" as const, title: liveSelection.source.title || liveSelection.source.url,
+      identity: liveSelection.source, iconUrl: tabs.find(tab => sameDocument(tab.identity, liveSelection.source))?.cachedIconUrl,
       url: liveSelection.source.url, text: liveSelection.text, detail: "当前选区",
       onPin: editing ? () => { updateDraft({ materials: [...draftValue.current.materials, liveSelection] }); setSelection(null); } : undefined,
       onRemove: editing ? () => { dismissedSelection.current = liveSelection.id; setSelection(null); } : undefined }] : []),
@@ -666,43 +900,68 @@ function App() {
 
   /** Freeze the send intent, validate access, persist a turn, and execute the chosen answer mode. */
   async function send() {
-    if (!runner || !apiConnection || !draft.trim() || !canSend || runner.busy || actionInFlight || checkingSend.current || sendRequest) return;
+    if (!apiConnection || !draft.trim() || !canSend || actionInFlight || checkingSend.current || sendRequest) return;
     // Snapshot mutable selections before awaiting; later UI changes must not redirect this request.
     const frozenSessionId = sessionId;
     if (captureInFlight.current) {
       queuedScreenSend.current = true; sidebar.current?.finishScreenshot(); return;
     }
     if (!hasPageBridge || !sendTarget) { reportError("page_bridge_unavailable"); return; }
-    const target = sendTarget;
     const draftAtSend = draftValue.current;
     const prompt = draft.trim();
     const frozenMode = draftAtSend.mode ?? "fast";
     const frozenEffort = draftAtSend.reasoningEffort;
     const frozenConnection = structuredClone(apiConnection);
-    let draftSources: MaterialSnapshot[];
     let files: AttachmentRef[];
     try {
-      draftSources = snapshotMaterials([...draftAtSend.materials, ...(liveSelection ? [liveSelection] : [])]);
       files = snapshotAttachments(draftAtSend.attachments);
     } catch (error) { reportError(safeError(error)); return; }
-    const historyAttachments = turns.filter(turn => turn.status === "completed")
+    const attachmentTurns = turns.filter(turn => turn.status === "completed" && turn.attachments?.length);
+    const frozenBinding = { connectionRevisionId: frozenConnection.id, accountRegistrationId: frozenConnection.accountRegistrationId, modelId: frozenConnection.modelId };
+    const historyAttachments = attachmentTurns
       .flatMap(turn => (turn.attachments ?? []).map(file => file.name));
     const missing = resolved.find(item => !item.live && !item.snapshot);
     if (missing) { setNotice(`「${missing.page.title}」尚无快照。请重新打开并更新，或从本轮移除。`); return; }
-    const intentIsCurrent = () => sameSendTarget(liveTarget.current, target) &&
+    const intentIsCurrent = (target: SendTarget) => sameSendTarget(liveTarget.current, target) &&
       draftValue.current === draftAtSend && !closing && !actionInFlight;
     checkingSend.current = true;
+    let draftSources: MaterialSnapshot[] = [];
+    let effectiveLiveSelection = liveSelection;
+    const eventAtSend = lastSelectionEvent.current;
     try {
-      const [pages, apiGranted] = await Promise.all([
+      const [pages, apiGranted, flushed] = await Promise.all([
         Promise.all(resolved.map(async item => ({ ...item, live: item.live ? await getPage(item.live.identity) : undefined }))),
         hasApiPermission(frozenConnection),
+        sidebar.current?.flushSelection?.().catch(() => null) ?? Promise.resolve(null),
       ]);
-      if (!intentIsCurrent()) return;
+      // The probe may beat the debounced preview. Its matching selection event can render
+      // before or after the reply, but only the probed quote may appear in the disclosure.
+      const sampled = flushed && !flushed.unchanged ? flushed : null;
+      // A selection can appear and be cleared again while the other tabs are checked.
+      // Comparing only the initial and final rendered previews misses that change.
+      if (lastSelectionEvent.current !== eventAtSend &&
+          lastSelectionEvent.current?.id !== (sampled ? sampled.material?.id : selection?.id)) {
+        setNotice("选区已变化，请核对后重新发送。");
+        return;
+      }
+      if (sampled) {
+        const quote = sampled.material;
+        effectiveLiveSelection = quote && quote.id !== dismissedSelection.current &&
+          !draftAtSend.materials.some(item => item.id === quote.id) ? quote : null;
+      }
+      const target = { ...sendTarget, liveSelectionId: effectiveLiveSelection?.id };
+      if (!intentIsCurrent(sendTarget) && !intentIsCurrent(target)) return;
+      if (sampled) {
+        if (sampled.material?.id !== dismissedSelection.current) dismissedSelection.current = undefined;
+        setSelection(effectiveLiveSelection);
+        setLiveSelectionError(sampled.error);
+      }
+      draftSources = snapshotMaterials([...draftAtSend.materials, ...(effectiveLiveSelection ? [effectiveLiveSelection] : [])]);
       const needsConsent = (page: PageInfo) => !hasSendConsent(page.sendConsents ?? [], page, recipient, frozenMode);
       const newPages = pages.flatMap(({ live }) => live && needsConsent(live) ? [live] : []);
       const coveredQuote = (quote: MaterialSnapshot) => quote.kind === "selection" && pages.some(({ live }) => live && sameDocument(live.identity, quote.source));
       if (apiGranted && pages.length && pages.every(item => item.live) && !newPages.length &&
-          draftSources.every(coveredQuote) && !files.length && !historyAttachments.length) {
+          draftSources.every(coveredQuote) && !files.length && attachmentTurns.every(turn => turn.sessionId === sessionId && sameBinding(turn.binding, frozenBinding))) {
         void submit(pages, newPages, false);
       } else {
         setSendRequest({
@@ -722,7 +981,7 @@ function App() {
           ],
           confirm() {
             setSendRequest(undefined);
-            if (!intentIsCurrent()) { setNotice("对话或草稿已更新，请核对后再次发送。"); return; }
+            if (!intentIsCurrent(target)) { setNotice("对话或草稿已更新，请核对后再次发送。"); return; }
             void submit(pages, newPages, !apiGranted);
           },
         });
@@ -753,52 +1012,25 @@ function App() {
         const materials = [...new Map([...includedDraftSources, ...captures].map(item => [item.id, item])).values()];
         const pageIdentities = materials.filter(item => item.kind === "page").map(item => item.source);
         await draftWrites.current;
-        const { binding, messages: input, materials: preparedMaterials, manifest } = await prepareContext(repository, {
-          sessionId: frozenSessionId, prompt, materials, pageIdentities, attachments: files, mode: frozenMode,
-          binding: { connectionRevisionId: frozenConnection.id, accountRegistrationId: frozenConnection.accountRegistrationId, modelId: frozenConnection.modelId },
-        });
         // A page read early in the batch can be revoked or navigated while later pages are captured.
         for (const { live } of pages) {
           if (!live) continue;
           const current = await getPage(live.identity);
           if (!hasSendConsent(current.sendConsents ?? [], current, recipient, frozenMode)) throw new ExecutionError("page_permission_revoked");
         }
-        const result = await runner!.run({ requestId: crypto.randomUUID(), sessionId: frozenSessionId, binding, mode: frozenMode, reasoningEffort: frozenEffort,
-          prompt, materials: preparedMaterials, pageIdentities, attachments: files }, async context => {
-          const { signal } = context;
-          signal.throwIfAborted();
-          const nextDraft = { text: "", materials: [], attachments: [], mode: frozenMode, reasoningEffort: frozenEffort,
-            sharedPages: pages.map(({ page, live, snapshot }) => ({ ...page, snapshotId: live
-              ? preparedMaterials.find(item => item.kind === "page" && sameDocument(item.source, live.identity))?.id ?? snapshot?.id
-              : snapshot!.id })) };
-          dismissedSelection.current = liveSelection?.id ?? draftAtSend.materials.at(-1)?.id; setSelection(null);
-          await persistDraft(nextDraft, frozenSessionId);
-          signal.throwIfAborted();
-          if (activeSession.current === frozenSessionId) showDraft(nextDraft, frozenSessionId);
-          const adapter = createProviderAdapter({
-            protocol: frozenConnection.protocol, baseUrl: frozenConnection.baseUrl,
-            // Resolve credentials and recheck API host access for each provider round.
-            getCredential: async () => {
-              const key = credentials.get(frozenConnection.id);
-              if (!key) throw new ExecutionError("api_key_required");
-              await requireApiPermission(frozenConnection);
-              return key;
-            },
-          });
-          // Think receives current materials and completed history; unfinished turns do not expand its scope.
-          let toolRunner: ToolRunner | undefined;
-          if (frozenMode === "think") {
-            const completed = (await repository.listTurns(frozenSessionId)).filter(turn => turn.status === "completed");
-            const ids = [...new Set([...completed.flatMap(turn => turn.materialIds), ...preparedMaterials.map(material => material.id)])];
-            toolRunner = new ToolRunner({
-              turnId: context.turn.id, materials: await repository.getMaterials(frozenSessionId, ids),
-            });
-          }
-          signal.throwIfAborted();
-          await executeMode({ repository, context, adapter, messages: input, toolRunner, manifest });
+        const started = await startWorkerTurn({ requestId: crypto.randomUUID(), sessionId: frozenSessionId,
+          connection: frozenConnection, mode: frozenMode, reasoningEffort: frozenEffort,
+          prompt, materials, pageIdentities, attachments: files,
+          sharedPages: pages.map(({ page, snapshot }) => ({ ...page, ...(snapshot ? { snapshotId: snapshot.id } : {}) })),
         });
-        diagnostics.record("inference", result.status === "completed" ? "pass" : "fail", result.status);
-        if (result.errorCode) reportError(result.errorCode);
+        dismissedSelection.current = effectiveLiveSelection?.id ?? draftAtSend.materials.at(-1)?.id;
+        setSelection(null); setLiveSelectionError(undefined); setRunningSessions(new Set(started.runningSessionIds));
+        if (activeSession.current === frozenSessionId) showDraft(started.nextDraft, frozenSessionId);
+        const sentPages = pages.filter(({ page, live }) => !page.referenceOnly &&
+          (!live || captures.some(material => sameDocument(material.source, live.identity))));
+        await bindPages(sentPages.map(({ page }) => page.identity), frozenSessionId, true);
+        await rememberOpenSession(frozenSessionId);
+        setShowContinuationBar(false);
       });
     }
   }
@@ -810,13 +1042,16 @@ function App() {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  const canOpenConversation = ready && active && !pending && !running && !pageBusy && !(!session && hasDraft);
+  const canOpenConversation = ready && active && !pending && !pageBusy;
   const defaultConnection = connections.find(item => item.id === connectionId && !item.deleted);
   const defaultConnectionName = defaultConnection?.label ?? "尚未设置";
   const thinkSearchHint = "由所选模型服务托管网页搜索";
   const composerHint = running ? "本轮设置已锁定" : pending ? "正在处理…" : mode === "think" ? thinkSearchHint : "";
   const pageHint = pageError;
   const promptDescription = [pageHint && "composer-page", composerHint && "composer-hint"].filter(Boolean).join(" ");
+  const hasQuote = draftItems.some(item => item.kind === "selection");
+  const hasPage = draftItems.some(item => item.kind === "page");
+  const promptPlaceholder = hasQuote ? "就所选文字提问…" : hasPage ? "就网页内容提问…" : "想问些什么？";
 
   function openHandoff(turnId?: string) {
     setHandoffTurnId(turnId);
@@ -850,10 +1085,16 @@ function App() {
     {sendRequest && <SendConfirmation request={sendRequest} current={sendTarget} onCancel={() => setSendRequest(undefined)} />}
     <section className="chat-view" hidden={view !== "chat"} aria-label="对话">
       <header className="app-header">
-        <div className="wordmark"><img className="sidebar-brand-icon" src="icons/page-48.png" alt="" /><h1>Page2Models</h1></div>
-        <ChatMenu sessions={sessions} currentId={sessionId} canSwitch={ready && !pending && !running && !pageBusy && (!!session || !hasDraft)}
+        <div className="wordmark">
+          <img className="sidebar-brand-icon" src="icons/page-48.png" alt="" />
+          <div>
+            <h1>Page2Models</h1>
+            {buildVersion && <small className="build-version" title="插件版本 · 构建哈希前 8 位">v{buildVersion}</small>}
+          </div>
+        </div>
+        <ChatMenu sessions={conversations} runningSessions={runningSessions} currentId={sessionId} canSwitch={ready && !pending && !pageBusy}
           triggerRef={settingsButton} onSession={openSession} onHistory={() => setView("history")} onMaterials={() => setView("materials")}
-          onSettings={() => openSettings()} onHandoff={ready ? () => openHandoff() : undefined} onNewChat={canOpenConversation ? () => openSession(crypto.randomUUID()) : undefined} />
+          onSettings={() => openSettings()} onHandoff={ready ? () => openHandoff() : undefined} onNewChat={canOpenConversation ? () => openSession() : undefined} />
       </header>
       {(connectionHint || notice) && <div className="connection-notice" role="status">
         <span className="status-dot" aria-hidden="true" /><span>{notice || connectionHint}</span>
@@ -869,24 +1110,19 @@ function App() {
             {!turns.length && <div className="empty-state">
               <img className="empty-symbol" src="icons/page-48.png" width="42" height="42" alt="" />
               <h2>{ready ? "有什么想了解的？" : "正在准备对话"}</h2>
-              {(liveSelection || draftMaterials.length > 0 || selectedPages.length > 0) && <button type="button" className="empty-suggestion"
-                disabled={!editing || !!draft.trim()} onClick={() => {
-                  updateDraft({ text: liveSelection || draftMaterials.length ? "请结合上下文解释所选内容。" : "请总结所选网页的要点。" });
-                  promptInput.current?.focus();
-                }}>{liveSelection || draftMaterials.length ? "解释所选内容" : "总结所选网页"}</button>}
             </div>}
             {turns.map(turn => {
               const state = agentStates.find(state => state.turnId === turn.id);
               return <article className="turn" key={turn.id} aria-label="问答">
               <div className="user-message"><span className="sr-only">你：</span><div className="prompt">{turn.prompt}</div></div>
-              <div className="assistant-message">
+              <div className="assistant-message" data-status={turn.status}>
                 <div className="assistant-label"><span className="assistant-symbol" aria-hidden="true">✳</span>Page2Models <span className="mode-badge">{turn.mode === "think" ? "Think" : "Fast"}{turn.reasoningEffort && ` · 思考强度 ${effortLabels[turn.reasoningEffort]}`}</span></div>
                 <ToolEvidence state={state} states={agentStates} />
                 {turn.output ? <AnswerWithSources text={turn.output} transcript={state?.transcript}
                   materials={turn.materialIds.map(id => savedMaterials.find(material => material.id === id))}
                   attachments={(turn.attachments ?? []).map((ref, index) => attachmentItem(ref, index))} sourceReferences={sourceReferences(state, agentStates, savedMaterials, turn.materialIds)} /> : <p className="answer-placeholder">{
                   turn.status === "running" ? "正在等待回复…" : turn.status === "queued" ? "问题已保存，等待回答…" : "本轮没有回答内容。"
-                }</p>}
+                }{(turn.status === "running" || turn.status === "queued") && <span className="answer-skeleton" aria-hidden="true"><i /><i /><i /></span>}</p>}
                 <TurnMaterials ids={turn.materialIds} materials={savedMaterials} />
                 <TurnAttachments refs={turn.attachments} describe={attachmentItem} />
                 <div className="answer-actions">
@@ -907,30 +1143,45 @@ function App() {
         {showLatest && <button className="jump-latest" onClick={scrollToLatest}>↓ 回到最新消息</button>}
       </div>
       <footer className="composer-dock">
-        <form className="composer" onSubmit={event => { event.preventDefault(); if (canSend) void send(); }}>
+        {!turns.length && !draft.trim() && (hasQuote || hasPage) && <div className="composer-suggestions">
+          <button type="button" className="empty-suggestion" disabled={!editing} onClick={() => {
+            updateDraft({ text: hasQuote ? "请结合上下文解释所选内容。" : "请总结所选网页的要点。" });
+            promptInput.current?.focus();
+          }}>{hasQuote ? "解释所选内容" : "总结所选网页"}</button>
+        </div>}
+        {!turns.length && showContinuationBar && (primarySession || previousPageCandidate) &&
+          <ContinuationBar primary={primarySession} others={otherSessions} previous={previousPageCandidate}
+            runningSessions={runningSessions} disabled={!editing} onContinue={continueSession}
+            onInclude={() => previousPageCandidate && includePreviousPage(previousPageCandidate)} onDismiss={() => setShowContinuationBar(false)} />}
+        <form className="composer" data-running={running} onSubmit={event => { event.preventDefault(); if (canSend) void send(); }}>
           {pageHint && <p className="page-hint" id="composer-page">{pageHint}</p>}
           {canEditDraft && pendingSelection && <div className="selection-consent" role="status">
             <span>引用来自 {pendingSelection.title || pendingSelection.origin}，需允许读取该文档。</span>
             <div className="row"><button type="button" className="text-button" disabled={pageBusy || pending || running || !active} onClick={() => authorizePage(pendingSelection)}>允许加入选区</button>
               <button type="button" className="text-button" disabled={pageBusy} onClick={() => void discardPendingSelection().then(() => setPendingSelection(null)).catch(error => reportError(safeError(error)))}>拒绝</button></div>
           </div>}
-          <ContextTray items={draftItems} />
-          <label className="sr-only" htmlFor="prompt">输入问题</label>
-          <textarea ref={promptInput} id="prompt" rows={2} value={draft} maxLength={50_000} onFocus={() => sidebar.current?.finishScreenshot()}
-            disabled={!canEditDraft || pending} onChange={event => updateDraft({ text: event.target.value })}
-            placeholder="想问些什么？" aria-describedby={promptDescription || undefined} onKeyDown={event => {
-              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
-                event.preventDefault(); if (canSend && draft.trim()) void send();
-              }
-            }} />
+          {canEditDraft && !pendingSelection && !liveSelection && liveSelectionError && <div className="selection-consent" role="status">
+            <span>{liveSelectionHint(liveSelectionError)}</span>
+          </div>}
+          <ComposerContext key={sessionId} items={draftItems} />
           <div className="composer-toolbar">
-            <div className="composer-options">
+            <div className="composer-input">
               <ComposerAddMenu tabs={tabs.map(tab => ({ id: tab.identity.tabId, title: tab.title, url: tab.identity.url, iconUrl: tab.cachedIconUrl,
                 current: !!currentPage && sameDocument(tab.identity, currentPage.identity),
                 selected: selectedPages.some(page => sameDocument(page.identity, tab.identity)) }))}
-                canCapture={!!currentPage} canNewChat={canOpenConversation} disabled={!editing}
+                canCapture={!!currentPage} canNewChat={canOpenConversation} disabled={!canOpenConversation} canEditContext={editing}
                 onOpen={() => void refreshPage()} onToggleTab={toggleTab} onCapture={() => void selectScreen()}
-                onFiles={files => void addFiles(files)} onNewChat={() => openSession(crypto.randomUUID())} />
+                onFiles={files => void addFiles(files)} onNewChat={() => openSession()} />
+              <label className="sr-only" htmlFor="prompt">输入问题</label>
+              <textarea ref={promptInput} id="prompt" rows={1} value={draft} maxLength={50_000} onFocus={() => sidebar.current?.finishScreenshot()}
+                disabled={!canEditDraft || pending} onChange={event => updateDraft({ text: event.target.value })}
+                placeholder={promptPlaceholder} aria-describedby={promptDescription || undefined} onKeyDown={event => {
+                  if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+                    event.preventDefault(); if (canSend && draft.trim()) void send();
+                  }
+                }} />
+            </div>
+            <div className="composer-options">
               <div className="mode-selector" role="group" aria-label="本轮回答模式">
                 {(["fast", "think"] as const).map(value => <button key={value} type="button" aria-pressed={mode === value}
                   disabled={!canEditDraft || pending || running}
@@ -940,14 +1191,14 @@ function App() {
               <ReasoningPicker key={sessionId} value={reasoningEffort}
                 disabled={view !== "chat" || !canEditDraft || pending || running}
                 onChange={value => updateDraft({ reasoningEffort: value })} />
-              {composerHint && <span id="composer-hint">{composerHint}</span>}
             </div>
-            {running ? <button ref={stopButton} className="send-button stop-button" type="button" aria-label="停止生成" title="停止生成" onClick={() => { runner?.cancel(); notify(); }}>
-              <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="5" y="5" width="10" height="10" rx="2" fill="currentColor" /></svg>
+            {running ? <button ref={stopButton} className="send-button stop-button" type="button" aria-label="停止生成" title="停止生成" onClick={stopTurn}>
+              <svg key="stop" viewBox="0 0 20 20" aria-hidden="true"><rect x="5" y="5" width="10" height="10" rx="2" fill="currentColor" /></svg>
             </button> : <button className="send-button" type="submit" aria-label="发送消息" title="发送消息" disabled={!canSend || !draft.trim()}>
-              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M10 15V5m-5 5 5-5 5 5" /></svg>
+              <svg key="send" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M10 15V5m-5 5 5-5 5 5" /></svg>
             </button>}
           </div>
+          {composerHint && <p className="composer-hint" id="composer-hint">{composerHint}</p>}
         </form>
       </footer>
     </section>
@@ -966,13 +1217,10 @@ function App() {
         <div className="settings-content">
           <h1 ref={settingsTitle} tabIndex={-1}>{settingsPages[settingsPage].title}</h1>
           <p className="settings-intro">{settingsPages[settingsPage].description}</p>
-          {running && <div className="notice running-notice" role="status"><span>回答仍在继续，随时可以返回查看。</span><button className="text-button" onClick={() => { runner?.cancel(); notify(); }}>停止生成</button></div>}
+          {anyRunning && <div className="notice running-notice" role="status"><span>{running ? "回答仍在继续，随时可以返回查看。" : "后台仍有对话正在生成回答。"}</span>{running && <button className="text-button" onClick={stopTurn}>停止生成</button>}</div>}
           {notice && <div className="notice" role="status"><span>{notice}</span><button className="text-button" aria-label="关闭操作提示" onClick={() => setNotice("")}>关闭</button></div>}
           {!inExtension && <p className="notice">此页面仅作界面预览，请加载扩展后使用。</p>}
-          {ready && !active && <div className="notice"><p>另一页面正在使用连接。此页可查看历史；关闭原执行页后可以重新检查。</p><button onClick={() => void claim().then(value => {
-            setActive(value); setRememberDevice(credentialVault.rememberDevice);
-            notify();
-          }).catch(error => reportError(safeError(error)))}>重新检查连接</button></div>}
+          {inExtension && !active && ready && <div className="notice"><p>后台执行服务暂不可用。</p><button onClick={() => void connectWorker()}>重新检查连接</button></div>}
           <div hidden={settingsPage !== "home"}>
             <div className="settings-overview"><span className="overview-icon" aria-hidden="true">✳</span><div><small>新对话默认连接</small><strong>{defaultConnectionName}</strong><span>{defaultConnection?.modelId || "添加或恢复连接"}</span></div><button className="text-button" onClick={() => openConnection(connectionId)}>管理</button></div>
             <nav className="settings-categories" aria-label="设置分类">
@@ -1028,13 +1276,28 @@ function App() {
               {" · "}<a href={feedbackUrl} target="_blank" rel="noopener noreferrer">问题反馈</a>
               {" · "}<a href="./privacy.html" target="_blank" rel="noopener noreferrer">离线隐私说明</a>
             </section>
+            <section className="settings-card sidebar-mode-card" aria-labelledby="sidebar-mode-title">
+              <h2 id="sidebar-mode-title">侧栏切页行为</h2>
+              {([
+                ["per-page", "按页面独立（默认）", "未打开过侧栏的标签页默认收起；唤出后自动恢复该页绑定的对话或新建空白对话，并提供续接提示。"],
+                ["global", "全局常驻（切页保持当前对话）", "侧栏跨标签页保持展开，切换标签页时不自动切换当前对话。"],
+              ] as const).map(([value, title, hint]) => <label key={value}>
+                <input type="radio" name="sidebarMode" value={value} checked={sidebarMode === value}
+                  disabled={!hasPageBridge || !active || !ready || pending} onChange={() => void action("settings", async () => {
+                    const result = await setSidebarMode(value, currentPage?.identity.tabId, panelWindowId.current, sessionId);
+                    showSidebarMode(result.sidebarMode);
+                    if (value === "global") setShowContinuationBar(false);
+                  })} />
+                <span><strong>{title}</strong><small>{hint}</small></span>
+              </label>)}
+            </section>
           <details className="settings-card advanced-settings">
             <summary>高级诊断</summary>
             <div className="advanced-content">
               <h2 className="diagnostics-title">阶段日志</h2>
               <pre className="log" tabIndex={0}>{records.map(record => `${record.at} ${record.stage} ${record.result} ${record.code ?? ""}`).join("\n") || "尚无记录"}</pre>
               <button onClick={exportDiagnostics}>导出脱敏阶段记录</button>
-              <p className="hint">日志仅记录阶段、时间和错误分类。关闭中的任务会在重新打开后标为中断，不会自动重发。</p>
+              <p className="hint">日志仅记录阶段、时间和错误分类。关闭侧栏后仍可在后台回答。后台执行中断后会保留已保存的内容。</p>
               {buildVersion && <p className="build-info">Page2Models v{buildVersion}</p>}
             </div>
           </details>
@@ -1049,17 +1312,16 @@ function App() {
         <p className="settings-intro">{view === "materials" ? "查看本轮及历史回答引用的页面与选区快照。" : "从之前的阅读和问题继续。"}</p>
         <div hidden={view !== "history"}>
           <section className="conversation-library" aria-labelledby="history-title">
-            <div className="section-heading"><h2 id="history-title">保存在此浏览器</h2><button className="compact-button" disabled={!ready || !active || pending || running || pageBusy || hasDraft && !session} title={!session && (draft.trim() || draftMaterials.length) ? "请先发送或清空当前新会话的草稿" : "开始一个新的上下文"} onClick={() => openSession(crypto.randomUUID())}>＋ 新建对话</button></div>
-            {!sessions.length && <p className="hint">发送第一个问题后，对话会保存在这里。</p>}
+            <div className="section-heading"><h2 id="history-title">保存在此浏览器</h2><button className="compact-button" disabled={!canOpenConversation} title="开始一个新的上下文" onClick={() => openSession()}>＋ 新建对话</button></div>
+            {!conversations.length && <p className="hint">发送第一个问题后，对话会保存在这里。</p>}
             <div className="history-list" aria-label="历史会话">
-              {sessions.map(item => <button className={`history-item ${item.id === sessionId ? "selected" : ""}`} key={item.id}
-                disabled={!ready || pending || running || pageBusy || !session && hasDraft && item.id !== sessionId}
+              {conversations.map(item => <button className={`history-item ${item.id === sessionId ? "selected" : ""}`} key={item.id}
+                disabled={!ready || pending || pageBusy}
                 aria-current={item.id === sessionId ? "true" : undefined} onClick={() => openSession(item.id)}>
-                <span className="history-title">{item.title}</span><span className="history-meta">{item.binding.modelId}<span>{new Date(item.updatedAt).toLocaleDateString("zh-CN", { month: "short", day: "numeric" })}</span></span>
+                <span className="history-heading"><span className="history-title">{item.title}</span>{runningSessions.has(item.id) && <RunningIndicator />}</span>
+                <span className="history-meta">{item.binding?.modelId ?? "未发送草稿"}{item.updatedAt !== undefined && <span>{new Date(item.updatedAt).toLocaleDateString("zh-CN", { month: "short", day: "numeric" })}</span>}</span>
               </button>)}
             </div>
-            {!session && hasDraft && <p className="hint">当前新对话还有草稿或引用，请先发送或清空，再切换会话。</p>}
-            {(pending || running) && <p className="hint">当前操作结束后可以新建或切换对话。</p>}
           </section>
 
         </div>
@@ -1075,12 +1337,9 @@ function App() {
 // Teardown drops page copies only. The vault retains API keys according to the selected retention policy.
 window.addEventListener("pagehide", () => {
   closing = true; root.unmount(); credentials.clear();
-  // Best effort: the next owner recovers any transaction that could not commit.
-  void Promise.allSettled([runner?.dispose(), credentialVault.flush()]).finally(() => { credentialVault.dispose(); void owner?.release(); });
-});
-// Warn before closing the execution page during an active answer.
-window.addEventListener("beforeunload", event => {
-  if (runner?.busy) { event.preventDefault(); event.returnValue = ""; }
+  void Promise.allSettled([credentialVault.flush(), draftWrites.current]).finally(() => {
+    credentialVault.dispose(); repository?.close();
+  });
 });
 // The static extension document supplies one React mount point.
 const root = createRoot(document.getElementById("root")!);

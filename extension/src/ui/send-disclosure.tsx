@@ -3,6 +3,7 @@ import React, { useLayoutEffect, useRef } from "react";
 
 export interface SendTarget {
   contextKey: string;
+  liveSelectionId?: string;
   connectionId: string;
   accountId: string;
   modelId: string;
@@ -20,7 +21,8 @@ export interface SendDisclosure {
 
 export function sameSendTarget(current: SendTarget | undefined, target: SendTarget): boolean {
   return !!current && current.connectionId === target.connectionId && current.accountId === target.accountId &&
-    current.modelId === target.modelId && current.sessionId === target.sessionId && current.contextKey === target.contextKey;
+    current.modelId === target.modelId && current.sessionId === target.sessionId && current.contextKey === target.contextKey &&
+    current.liveSelectionId === target.liveSelectionId;
 }
 
 /** Chrome's modal dialog keeps the page and recipient visible before either permission or network work. */
