@@ -62,7 +62,7 @@ function boundedArray(raw: unknown, max: number): unknown[] {
 }
 
 /** Only actual navigable citations become links. Other annotation types may accompany them. */
-function snapshotCitation(raw: unknown): UrlCitation | undefined {
+export function snapshotCitation(raw: unknown): UrlCitation | undefined {
   const item = object(raw);
   if (item.type !== "url_citation" || !isString(item.title, 16_384) ||
       !Number.isSafeInteger(item.start_index) || !Number.isSafeInteger(item.end_index) ||

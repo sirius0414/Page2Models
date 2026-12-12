@@ -66,3 +66,15 @@ test("clicking an attachment citation loads its bytes on demand and returns focu
     assert.equal(focused, file);
   } finally { await act(async () => root.unmount()); }
 });
+
+test("unverified attachment labels cannot open external links", () => {
+  const screenshot = { ...attachment, kind: "image" as const, sourceUrl: url };
+  const labels = ["A9", "[A9]", "prior:A9", "[prior:A9]", "A1", "A2"];
+  const text = labels.map(label => `[${label}](https://evil.example)`).join(" ");
+  const { document } = parseHTML(renderToStaticMarkup(React.createElement(AnswerWithSources, {
+    text, materials: [], attachments: [screenshot, { ...attachment, kind: "image", url }],
+  })));
+  assert.equal(document.querySelectorAll("a,button").length, 0);
+  assert.deepEqual([...document.querySelectorAll('span[title]')].map(node => node.textContent),
+    labels.map(label => label + "（来源未核对）"));
+});

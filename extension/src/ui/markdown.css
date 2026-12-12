@@ -48,3 +48,7 @@
 @media (prefers-color-scheme: dark) {
   .markdown-body { --code-bg: #202227; --surface-muted: #282b31; --border: #383c44; --muted: #b2b7c2; --accent: #9bbcf3; --hover: #353943; --text: #edf0f6; --danger: #f0a0a0; }
 }
+
+.markdown-body { animation: fade-in var(--dur-fast) var(--ease-emphasized); }
+.answer-reference, .web-citation { transition: background-color var(--dur-fast), color var(--dur-fast), box-shadow var(--dur-fast); }
+:is(.answer-reference, .web-citation):hover { box-shadow: 0 0 0 1px var(--focus); }

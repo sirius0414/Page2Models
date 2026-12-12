@@ -50,8 +50,9 @@ export function ToolEvidence({ state, states }: { state?: AgentState; states: Ag
   const used = usedExternalSources(state, states);
   // Present confirmed evidence first while retaining unconsumed reads from partial or failed work.
   const sources = [...used, ...state.sources.filter(source => !used.some(item => item.id === source.id && item.turnId === source.turnId))];
+  const toolsRunning = state.tools.some(tool => tool.status === "started");
   return <>
-    {!!activityCount && <details className="tool-activity" open={state.tools.some(tool => tool.status === "started")}>
+    {!!activityCount && <details className="tool-activity" data-running={toolsRunning} open={toolsRunning}>
       <summary>工具活动 · {activityCount} 次{state.tools.some(tool => tool.status === "started") ? " · 执行中" : ""}</summary>
       <ul>{hosted.map(({ id, action, status }, index) => <li key={id ?? `hosted-${index}`} role="status">
         {state.transcript?.protocol === "siwc" ? "OpenAI" : "模型服务"} · {action ? { search: "网页搜索", open_page: "打开搜索结果", find_in_page: "在网页中查找" }[action.type] : "网页工具"}

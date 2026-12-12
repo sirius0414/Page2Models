@@ -1,6 +1,6 @@
 import { feedbackUrl, privacyPolicyUrl } from "./project-links";
 /** Execution-page entry point: coordinates authentication, persisted conversations, page reads, and UI state. */
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ProtocolError } from "./auth/protocol";
 import { readSettings } from "./storage/local-value";
@@ -44,6 +44,7 @@ import "./ui/handoff-panel.css";
 import { settingsPages, settingsForError, type SettingsPage } from "./ui/settings-navigation";
 
 // Services live for this document; changing the visible panel does not recreate credentials or execution state.
+const EMPTY_ATTACHMENTS: AttachmentRef[] = [];
 const diagnostics = new Diagnostics();
 let owner: ExecutionOwner | null = null;
 let repository: TurnRepository;
@@ -262,7 +263,8 @@ function App() {
   const selectedPages = draftState.sharedPages ?? [];
   const resolved = useMemo(() => resolvePages(draftState.sharedPages ?? [], tabs, savedMaterials),
     [draftState.sharedPages, tabs, savedMaterials]);
-  const attachments = draftState.attachments ?? [];
+  const attachments = draftState.attachments ?? EMPTY_ATTACHMENTS;
+  const loadAttachmentDataUrl = useCallback((ref: AttachmentRef) => repository.getAttachmentDataUrl(sessionId, ref), [sessionId]);
   const editing = canEditDraft && !running && !pending && !pageBusy;
   const hasDraft = !!draft.trim() || draftMaterials.length > 0 || attachments.length > 0 || !!selection;
   const liveSelection = selection && !draftMaterials.some(item => item.id === selection.id) ? selection : null;
@@ -952,6 +954,7 @@ function App() {
 
     {view === "handoff" && <HandoffPanel key={sessionId} sessionId={sessionId} currentPage={currentPage}
       draft={draftState.sessionId === sessionId ? draft : ""} draftMaterials={draftState.sessionId === sessionId ? draftMaterials : []}
+      draftAttachments={draftState.sessionId === sessionId ? attachments : EMPTY_ATTACHMENTS} loadAttachmentDataUrl={loadAttachmentDataUrl}
       savedMaterials={historySession === sessionId ? savedMaterials : []} turns={historySession === sessionId ? turns : []}
       agentStates={historySession === sessionId ? agentStates : []} focusTurnId={handoffTurnId} onBack={() => setView("chat")} />}
     <section className="settings-view" hidden={view !== "settings"} aria-label="设置">

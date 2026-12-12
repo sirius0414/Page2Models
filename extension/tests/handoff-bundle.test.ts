@@ -208,6 +208,42 @@ test("only completed turns from this session can contribute answers, attachments
   assert.deepEqual(JSON.parse(buildHandoffBundle({ ...payload, options: { ...payload.options, includeHistory: false } }).content).citations, []);
 });
 
+test("handoff retains only the selected answer's verified hosted links in JSON and Markdown", () => {
+  const text = "规则 🌐 本机文档 D";
+  const result = { ...completed, mode: "think" as const, output: text };
+  const link = { type: "url_citation" as const, title: "本机文档 D", url: "https://docs.example.test/d?x=1#source",
+    start_index: 5, end_index: Array.from(text).length };
+  const state: AgentState = {
+    sessionId: result.sessionId, turnId: result.id, tools: [], sources: [],
+    requests: [{ index: 0, at: 1, inputChars: 12, status: "completed", sources: [] }],
+    transcript: { protocol: "responses", pendingCalls: [], items: [
+      { type: "web_search_call", status: "completed", action: { type: "search", query: "private-query",
+        sources: [{ type: "url", url: "https://unlisted.example.test/" }] } },
+      { type: "function_call_output", call_id: "private-tool", output: "private-output" },
+      { type: "message", role: "assistant", content: [{ type: "output_text", text, annotations: [
+        link, link, { ...link, url: "javascript:alert(1)" }, { ...link, url: "https://private:password@example.test/" },
+        { ...link, url: "https://wrong-range.test/", end_index: 999 },
+      ] }] },
+    ] },
+  };
+  const settings = { ...options, format: "json" as const, includePageBody: false, focusTurnId: result.id };
+  const payload = { ...input, turns: [result, turn("two")], agentStates: [state], options: settings };
+  const exported = buildHandoffBundle(payload).content;
+  assert.deepEqual(JSON.parse(exported).citations, [
+    { turnId: result.id, label: "W1", kind: "url_citation", url: link.url, title: link.title },
+  ]);
+  assert.doesNotMatch(exported, /private-|unlisted|password|javascript:|wrong-range|transcript|web_search_call/);
+  const markdown = buildHandoffBundle({ ...payload, options: { ...settings, format: "markdown" } }).content;
+  assert.ok(markdown.includes(`W1 · 本机文档 D · <${link.url}> · Web citation`));
+  assert.equal(markdown.split(link.url).length, 2);
+  for (const excluded of [
+    { options: { ...settings, includeHistory: false } }, { options: { ...settings, focusTurnId: "two" } },
+    { agentStates: [{ ...state, sessionId: "other" }] }, { agentStates: [{ ...state, turnId: "other" }] },
+    { agentStates: [{ ...state, requests: [{ ...state.requests[0], status: "prepared" as const }] }] },
+    { turns: [{ ...result, status: "interrupted" as const }] }, { turns: [{ ...result, output: "Other text" }] },
+  ]) assert.deepEqual(JSON.parse(buildHandoffBundle({ ...payload, ...excluded }).content).citations, []);
+});
+
 // Linkedom supplies the same DOM event route as the settings navigation tests.
 const { window, document } = parseHTML("<html><body></body></html>");
 Object.assign(globalThis, { window, document, HTMLElement: window.HTMLElement, Node: window.Node, IS_REACT_ACT_ENVIRONMENT: true });
@@ -222,7 +258,7 @@ const props = { sessionId: "s", draft: "未发送的任务", draftMaterials: [qu
 async function panel(t: TestContext, overrides: Partial<React.ComponentProps<typeof HandoffPanel>> = {}) {
   const host = document.createElement("div"); document.body.append(host);
   const root = createRoot(host);
-  async function render(changes: Partial<typeof props> = {}) {
+  async function render(changes: Partial<React.ComponentProps<typeof HandoffPanel>> = {}) {
     await act(async () => root.render(React.createElement(HandoffPanel, { ...props, ...overrides, ...changes })));
   }
   t.after(async () => { await act(async () => root.unmount()); host.remove(); });
@@ -365,4 +401,54 @@ test("handoff resolves current and historical A labels to verified metadata with
   assert.deepEqual(refs.map((ref: { label: string; name: string }) => [ref.label, ref.name]), [["one:A1", "notes.txt"], ["A1", "second.txt"]]);
   assert.deepEqual(Object.keys(refs[0]).sort(), ["contentHash", "label", "mimeType", "name", "size"]);
   assert.match(buildHandoffBundle({ ...payload, options: { ...payload.options, format: "markdown" } }).content, /one:A1 · notes\.txt/);
+});
+
+test("handoff exports verified text verbatim, fences code and retains metadata for other files", async t => {
+  const code = "const 示例 = 1;\n````\n# Literal";
+  const attachments = (["text", "image", "pdf", "text"] as const).map((kind, i) => ({
+    id: "id-" + i, kind, name: ["source.ts", "photo.png", "paper.pdf", "missing.txt"][i],
+    mimeType: ["text/plain", "image/png", "application/pdf", "text/plain"][i], size: 48, capturedAt: 9, contentHash: "b".repeat(64),
+  }));
+  const owner = { ...completed, attachments };
+  const state: AgentState = { sessionId: owner.sessionId, turnId: owner.id, sources: [], tools: [], requests: [
+    { index: 0, at: 10, inputChars: 100, status: "completed", sources: attachments.map((file, i) => ({
+      turnId: owner.id, label: "A" + (i + 1), sourceId: file.id, kind: file.kind, contentHash: file.contentHash,
+      capturedAt: file.capturedAt, range: { start: 0, end: file.size, total: file.size },
+    })) },
+  ] };
+  const payload = { ...input, turns: [owner], agentStates: [state], attachmentTexts: new Map([
+    [attachments[0].id, code], [attachments[1].id, "excluded binary"], [attachments[2].id, "excluded binary"],
+  ]) };
+  const md = buildHandoffBundle(payload);
+  assert.ok(md.content.includes("\n`````\n" + code + "\n`````\n"));
+  assert.equal(md.byteCount, Buffer.byteLength(md.content));
+  assert.equal(md.charCount, md.content.length);
+  assert.doesNotMatch(md.content, /excluded binary/);
+  const json = JSON.parse(buildHandoffBundle({ ...payload, options: { ...options, format: "json" } }).content);
+  assert.equal(json.turns[0].attachments[0].kind, "text");
+  assert.equal(json.turns[0].attachments[0].text, code);
+  for (const file of json.turns[0].attachments.slice(1)) {
+    assert.deepEqual(Object.keys(file).sort(), ["contentHash", "label", "mimeType", "name", "size"]);
+  }
+  const reads: string[] = [];
+  const ui = await panel(t, { turns: [owner], agentStates: [state], focusTurnId: owner.id,
+    async loadAttachmentDataUrl(file) {
+      reads.push(file.name);
+      if (file.name === "missing.txt") throw new Error("unavailable");
+      return "data:text/plain;base64," + Buffer.from(code).toString("base64");
+    } });
+  assert.deepEqual(reads, ["source.ts", "missing.txt"]);
+  await ui.click("JSON");
+  assert.deepEqual(JSON.parse(ui.preview()).turns[0].attachments, json.turns[0].attachments);
+});
+
+test("a late draft attachment read cannot enter another session's export", async t => {
+  const draftAttachments = [{ id: "draft-file", name: "draft.txt", kind: "text" as const, size: 10,
+    contentHash: "a".repeat(64), capturedAt: 5, mimeType: "text/plain" }];
+  let finish!: (dataUrl: string) => void;
+  const ui = await panel(t, { draftAttachments, loadAttachmentDataUrl: () => new Promise(resolve => { finish = resolve; }) });
+  assert.match(ui.host.textContent!, /正在读取文本附件/);
+  await ui.render({ sessionId: "other", draftAttachments: [] });
+  await act(async () => finish("data:text/plain;base64," + btoa("old draft")));
+  assert.doesNotMatch(ui.preview(), /draft\.txt|old draft/);
 });

@@ -19,3 +19,5 @@
 .handoff-footer { flex-shrink: 0; display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px; padding: 10px 12px max(10px, env(safe-area-inset-bottom)); border-top: 1px solid var(--border); background: var(--card); }
 .handoff-footer .copy-button { border: 1px solid var(--accent); background: var(--accent-soft); color: var(--accent); font-size: 12px; padding: 6px 9px; border-radius: 10px; }
 .chat-header-actions .handoff-button { padding: 5px 4px; white-space: nowrap; }
+
+.handoff-panel:not([hidden]) { animation: gentle-rise var(--dur-med) var(--ease-emphasized); }

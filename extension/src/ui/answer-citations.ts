@@ -1,6 +1,6 @@
 import type { Element, Root } from "hast";
 
-export interface LocalCitation { title: string; sourceUrl?: string }
+export interface LocalCitation { title: string; sourceUrl?: string; url?: string }
 
 function citation(label: string): Element {
   return { type: "element", tagName: "button", properties: { dataCitation: label },
@@ -20,9 +20,10 @@ export function placeLocalCitations(sources: ReadonlyMap<string, LocalCitation>)
           const local = sources.get(label);
           const annotated = Array.isArray(node.properties.className) && node.properties.className.includes("web-citation");
           const href = String(node.properties.href ?? "");
-          let matchesPage = !local?.sourceUrl || href === "#" + label;
-          if (local?.sourceUrl && !matchesPage) {
-            try { matchesPage = new URL(href).href === new URL(local.sourceUrl).href; } catch { /* An unverified link stays with the Markdown link policy. */ }
+          const sourceUrl = local?.sourceUrl ?? local?.url;
+          let matchesPage = !sourceUrl || href === "#" + label;
+          if (sourceUrl && !matchesPage) {
+            try { matchesPage = new URL(href).href === new URL(sourceUrl).href; } catch { /* An unverified link stays with the Markdown link policy. */ }
           }
           result.push(local && !annotated && matchesPage ? citation(label) : node);
         } else if (node.type === "text") {

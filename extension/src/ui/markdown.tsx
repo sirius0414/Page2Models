@@ -3,7 +3,8 @@ import React, { createContext, memo, useContext, useEffect, useId, useRef, useSt
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { ProviderTranscript } from "../providers/adapter";
-import { placeWebCitations, webCitations } from "./web-citations";
+import { placeWebCitations } from "./web-citations";
+import { webCitations } from "../execution/verified-sources";
 import { placeLocalCitations, type LocalCitation } from "./answer-citations";
 
 /** No relative URL should navigate the privileged extension document. */
@@ -91,11 +92,12 @@ const components: Components = {
     const sources = useContext(SourceReferences);
     const safe = href ? safeMarkdownUrl(href) : "";
     if (!safe) return <span>{children}</span>;
-    const label = childText(children).trim();
+    const label = childText(children).trim().replace(/^\[(.*)\]$/, "$1");
+    const unverifiedAttachment = !safe.startsWith("#") && /^(?:[^\s:]+:)?A[1-9]\d*$/.test(label);
     // Source-shaped labels require both the recorded label and normalized URL to match.
-    if (sources && props.className !== "web-citation" && /^(?:[^\s:]+:)?[SE][1-9]\d*$/.test(label) && !sources.some(source => {
+    if (props.className !== "web-citation" && (unverifiedAttachment || sources && /^(?:[^\s:]+:)?[SE][1-9]\d*$/.test(label) && !sources.some(source => {
       try { return source.label === label && new URL(source.url).href === new URL(safe).href; } catch { return false; }
-    })) return <span title="此引用未与本轮实际使用的来源匹配">{children}（来源未核对）</span>;
+    }))) return <span title="此引用未与本轮实际使用的来源匹配">{children}（来源未核对）</span>;
     const local = safe.startsWith("#");
     return <a href={safe} title={title} className={props.className} target={local ? undefined : "_blank"} rel={local ? undefined : "noopener noreferrer"}
       id={props.id} aria-label={props["aria-label"]}
