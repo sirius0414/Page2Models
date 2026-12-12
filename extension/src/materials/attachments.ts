@@ -4,6 +4,8 @@ export interface SharedPage {
   identity: DocumentIdentity;
   title: string;
   snapshotId?: string;
+  /** Include this page as context while preserving its own conversation binding. */
+  referenceOnly?: true;
 }
 
 export interface AttachmentRef {
@@ -38,7 +40,7 @@ export function snapshotSharedPages(pages: SharedPage[]): SharedPage[] {
         page.snapshotId !== undefined && (typeof page.snapshotId !== "string" || !page.snapshotId || page.snapshotId.length > 200)) {
       throw new MaterialError("invalid_shared_pages");
     }
-    return { identity: snapshotDocumentIdentity(page.identity), title: page.title, ...(page.snapshotId ? { snapshotId: page.snapshotId } : {}) };
+    return { identity: snapshotDocumentIdentity(page.identity), title: page.title, ...(page.referenceOnly === true ? { referenceOnly: true } : {}), ...(page.snapshotId ? { snapshotId: page.snapshotId } : {}) };
   });
 }
 

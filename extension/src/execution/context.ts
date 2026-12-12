@@ -1,9 +1,9 @@
 /** Reconstructs model-visible conversation and source manifests from committed history. */
 import { isLegacyAccountConnection } from "../providers/connections";
 import type { BinaryInput, InputMessage } from "../auth/protocol";
-import { ExecutionError, sameBinding, turnMode, type SessionBinding, type TurnMode } from "./types";
+import { checkAttachmentBudget, ExecutionError, sameBinding, turnMode, type SessionBinding, type TurnMode } from "./types";
 import type { TurnRepository } from "./repository";
-import { attachmentText, MAX_REQUEST_ATTACHMENT_BYTES, snapshotAttachments, type AttachmentRef } from "../materials/attachments";
+import { attachmentText, snapshotAttachments, type AttachmentRef } from "../materials/attachments";
 import { isAcceptableMaterialScope, matchesPageSelection, snapshotPageIdentities, snapshotDocumentIdentity, snapshotMaterials, type DocumentIdentity, type MaterialSnapshot } from "../materials/types";
 import type { ContextManifestEntry } from "./agent-state";
 import { THINK_TOOLS, type ExternalSource } from "../tools/types";
@@ -69,10 +69,7 @@ export async function prepareContext(repository: TurnRepository, input: {
   const turns = await repository.listTurns(frozen.sessionId);
   const messages: InputMessage[] = [];
   const manifest: ContextManifestEntry[] = [];
-  const activeRefs = [...turns.filter(turn => turn.status === "completed").flatMap(turn => turn.attachments ?? []), ...frozen.attachments];
-  if (activeRefs.reduce((sum, item) => sum + item.size, 0) > MAX_REQUEST_ATTACHMENT_BYTES) {
-    throw new ExecutionError("attachment_budget_exceeded");
-  }
+  checkAttachmentBudget(turns, frozen.attachments);
   async function userMessage(prompt: string, materials: MaterialSnapshot[], refs: AttachmentRef[], legacyPage: DocumentIdentity | undefined,
     options: { turnId?: string; mode?: TurnMode; pageIdentities?: DocumentIdentity[]; externalSources?: ExternalSource[] }): Promise<InputMessage> {
     const files: { label: string; ref: AttachmentRef; text?: string }[] = [];

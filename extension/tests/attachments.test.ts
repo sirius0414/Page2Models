@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { IDBFactory } from "fake-indexeddb";
+import { IDBFactory, IDBObjectStore } from "fake-indexeddb";
 import { requestValue, committed, deviceKey, seal } from "../src/storage/device-key";
 import { TurnRepository } from "../src/execution/repository";
 import { prepareContext } from "../src/execution/context";
@@ -9,7 +9,7 @@ import { ExecutionOwner } from "../src/execution/owner";
 import { TaskRunner } from "../src/execution/runner";
 import { createProviderAdapter } from "../src/providers/adapter";
 import { createMaterialSnapshot, type DocumentIdentity } from "../src/materials/types";
-import { MAX_ATTACHMENT_BYTES, readAttachmentFile } from "../src/materials/attachments";
+import { MAX_ATTACHMENT_BYTES, readAttachmentFile, type AttachmentRef } from "../src/materials/attachments";
 import { ToolRunner } from "../src/tools/runner";
 
 const sessionId = "chat";
@@ -21,6 +21,94 @@ const material = (id: number, body: string) => createMaterialSnapshot({ kind: "p
   capturedAt: id, text: body, scope: { kind: "main", complete: true, description: "main" } });
 const openOptions = () => ({ name: crypto.randomUUID(), indexedDB: new IDBFactory() });
 const pngFile = () => new File([Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6rWQAAAAASUVORK5CYII=", "base64")], "页面.png", { type: "image/png" });
+
+test("continuation merges both drafts once and copies independently sealed files, including screenshot provenance", async t => {
+  const options = openOptions();
+  const repo = await TurnRepository.open(options);
+  const db = await requestValue(options.indexedDB.open(options.name));
+  t.after(() => { db.close(); repo.close(); });
+  const current = { identity: page(2), title: "B" };
+  const source = (await repo.addAttachmentsToDraft("new", {
+    text: "Incoming question", materials: [], mode: "think", reasoningEffort: "high", sharedPages: [current],
+  }, [pngFile(), new File(["const body = 'merged'"], "notes.ts")], current)).draft!;
+  const target = (await repo.addAttachmentsToDraft("old", {
+    text: "Unsent question", materials: [], sharedPages: [{ ...current, referenceOnly: true }],
+  }, [new File(["%PDF-1.4"], "kept.pdf")])).draft!;
+  await repo.continueDraft("new", "old", source, current);
+  const draft = await repo.getDraftState("old");
+  assert.equal(draft.text, "Unsent question\n\nIncoming question");
+  assert.equal(draft.mode, "think");
+  assert.equal(draft.reasoningEffort, "high");
+  assert.deepEqual(draft.sharedPages, [current]);
+  assert.deepEqual(draft.attachments?.map(item => item.name), ["kept.pdf", "页面.png", "notes.ts"]);
+  assert.deepEqual(draft.attachments![0], target.attachments![0]);
+  for (const [i, original] of source.attachments!.entries()) {
+    const copy: AttachmentRef = draft.attachments![i + 1];
+    assert.notEqual(copy.id, original.id);
+    assert.deepEqual({ ...copy, id: original.id }, original);
+    assert.equal(await repo.getAttachmentDataUrl("old", copy), await repo.getAttachmentDataUrl("new", original));
+    await assert.rejects(repo.getAttachmentDataUrl("old", original), /attachment_not_found/);
+    const row = await requestValue(db.transaction("attachments").objectStore("attachments").get(["old", copy.id]));
+    assert.deepEqual(Object.keys(row).sort(), ["id", "sealed", "sessionId"]);
+  }
+  await repo.continueDraft("new", "old", source, current);
+  assert.deepEqual(await repo.getDraftState("old"), draft);
+  assert.deepEqual(await repo.getDraftState("new"), source);
+  await repo.saveDraftState("old", target);
+  await assert.rejects(repo.getAttachmentDataUrl("old", draft.attachments![1]), /attachment_not_found/);
+  assert.match(await repo.getAttachmentDataUrl("new", source.attachments![0]), /^data:image\/png/);
+});
+
+test("continuation refuses missing, mismatched or excess files and never commits a partial draft", async t => {
+  const options = openOptions();
+  const repo = await TurnRepository.open(options);
+  const db = await requestValue(options.indexedDB.open(options.name));
+  t.after(() => { db.close(); repo.close(); });
+  const source = (await repo.addAttachmentsToDraft("new", { text: "Use both", materials: [] },
+    [pngFile(), new File(["two"], "notes.txt")])).draft!;
+  const [first, last] = source.attachments!;
+  const target = { text: "Keep", materials: [], mode: "fast" as const };
+  await repo.saveDraftState("old", target);
+  const keys = () => requestValue(db.transaction("attachments").objectStore("attachments").getAllKeys());
+  const before = await keys();
+  for (const bad of [{ ...last, id: "missing" }, { ...last, name: "not-my-file.txt" }]) {
+    await assert.rejects(repo.continueDraft("new", "old", { ...source, attachments: [first, bad] }), /attachment_not_found/);
+  }
+  const large = { ...first, size: MAX_ATTACHMENT_BYTES };
+  await assert.rejects(repo.continueDraft("new", "old", { ...source, attachments: [large, { ...last, size: MAX_ATTACHMENT_BYTES }, {
+    ...last, id: "extra", name: "extra.txt",
+  }] }), /attachment_budget_exceeded/);
+  const put = IDBObjectStore.prototype.put;
+  IDBObjectStore.prototype.put = function (...args) {
+    if (this.name === "drafts") throw new DOMException("Quota exceeded", "QuotaExceededError");
+    return put.apply(this, args);
+  };
+  try { await assert.rejects(repo.continueDraft("new", "old", source), { name: "QuotaExceededError" }); }
+  finally { IDBObjectStore.prototype.put = put; }
+  assert.deepEqual(await keys(), before);
+  assert.deepEqual(await repo.getDraftState("old"), target);
+  assert.deepEqual(await repo.getDraftState("new"), source);
+});
+
+test("continuation budgets destination draft and completed history before copying bytes", async t => {
+  const repo = await TurnRepository.open(openOptions());
+  t.after(() => repo.close());
+  const source = (await repo.addAttachmentsToDraft("new", { text: "Incoming", materials: [] },
+    [new File(["a"], "a.txt"), new File(["b"], "b.txt")])).draft!;
+  const atLimit = { ...source, attachments: source.attachments!.map(file => ({ ...file, size: MAX_ATTACHMENT_BYTES })) };
+  const target = (await repo.addAttachmentsToDraft("old", { text: "Existing", materials: [] }, [pngFile()])).draft!;
+  await assert.rejects(repo.continueDraft("new", "old", atLimit), /attachment_budget_exceeded/);
+  assert.deepEqual(await repo.getDraftState("old"), target);
+
+  const { turn } = await repo.startTurn({ sessionId: "old", binding, requestId: "previous", prompt: "First", attachments: target.attachments });
+  const identity = { protocolVersion: 1 as const, sessionId: "old", requestId: turn.requestId, turnId: turn.id, at: Date.now() };
+  await repo.appendEvent({ ...identity, type: "started", eventSeq: 1 });
+  await repo.appendEvent({ ...identity, type: "completed", eventSeq: 2 });
+  await repo.saveDraftState("old", { text: "Next", materials: [] });
+  await assert.rejects(repo.continueDraft("new", "old", atLimit), /attachment_budget_exceeded/);
+  assert.equal((await repo.getDraftState("old")).text, "Next");
+  assert.deepEqual(await repo.getDraftState("new"), source);
+});
 
 test("mixed attachments survive reopening with separately sealed bytes and unreferenced drafts release their bytes", async () => {
   const options = openOptions();
@@ -207,4 +295,34 @@ test("retry transfers attachment ownership atomically, protects file-only drafts
     await assert.rejects(repo.getAttachmentDataUrl(sessionId, original), /attachment_not_found/);
     assert.ok(await repo.getAttachmentDataUrl(sessionId, shared));
   } finally { repo.close(); }
+});
+
+test("import commits only bytes owned by a valid draft", async t => {
+  const options = openOptions();
+  const repo = await TurnRepository.open(options);
+  const db = await requestValue(options.indexedDB.open(options.name));
+  t.after(() => { db.close(); repo.close(); });
+  const result = await repo.addAttachmentsToDraft(sessionId, { text: "saved", materials: [] }, [pngFile()]);
+  const draft = result.draft!;
+  const imported = draft.attachments![0];
+  assert.match(await repo.getAttachmentDataUrl(sessionId, imported), /^data:image\/png;base64,/);
+  assert.deepEqual(await repo.getDraftState(sessionId), draft);
+  const next = new File(["test"], "notes.txt");
+  await assert.rejects(repo.addAttachmentsToDraft(sessionId, {
+    ...draft, attachments: [{ ...imported, id: "missing" }],
+  }, [next]), /attachment_not_found/);
+  const large = { ...imported, size: MAX_ATTACHMENT_BYTES };
+  await assert.rejects(repo.addAttachmentsToDraft(sessionId, {
+    ...draft, attachments: [large, { ...large, id: "second" }],
+  }, [next]), /attachment_budget_exceeded/);
+  const put = IDBObjectStore.prototype.put;
+  IDBObjectStore.prototype.put = function (...args) {
+    if (this.name === "drafts") throw new DOMException("Quota exceeded", "QuotaExceededError");
+    return put.apply(this, args);
+  };
+  try {
+    await assert.rejects(repo.addAttachmentsToDraft(sessionId, draft, [next]), { name: "QuotaExceededError" });
+  } finally { IDBObjectStore.prototype.put = put; }
+  assert.deepEqual(await requestValue(db.transaction("attachments").objectStore("attachments").getAllKeys()), [[sessionId, imported.id]]);
+  assert.deepEqual(await repo.getDraftState(sessionId), draft);
 });

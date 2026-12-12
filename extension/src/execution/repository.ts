@@ -1,10 +1,11 @@
 /** IndexedDB history with atomic turn transitions and session-scoped evidence storage. */
-import { ExecutionError, isTerminal, sameBinding, snapshotInput, turnMode, type SessionRecord, type TurnEvent, type TurnInput, type TurnRecord } from "./types";
-import { readAttachmentFile, snapshotAttachment, snapshotAttachments, snapshotSharedPages, type AttachmentRef, type SharedPage } from "../materials/attachments";
+import { checkAttachmentBudget, ExecutionError, isTerminal, sameBinding, snapshotInput, turnMode, type SessionRecord, type TurnEvent, type TurnInput, type TurnRecord } from "./types";
+import { MAX_REQUEST_ATTACHMENT_BYTES, readAttachmentFile, snapshotAttachment, snapshotAttachments, snapshotSharedPages, type AttachmentRef, type SharedPage } from "../materials/attachments";
 import { hashText, isAcceptableMaterialScope, matchesPageSelection, snapshotDocumentIdentity, sameMaterialVersion, snapshotMaterial, snapshotMaterials, type CitationRecord, type DraftState, type MaterialSnapshot, type SourceRecord, type StoredMaterial } from "../materials/types";
 import { closePendingTools, snapshotAgentState, type AgentState } from "./agent-state";
 import { EXECUTION_FAILURE_CODES } from "./failure-codes";
 import { isReasoningEffort } from "../providers/reasoning";
+import { continuationPages } from "../pages/page-binding";
 
 import { openHistory, historyTransaction, type HistoryChange } from "../storage/history-store";
 
@@ -224,6 +225,21 @@ export class TurnRepository {
     return this.transaction(async tx =>
       (await tx.all<SessionRecord>("sessions")).sort((a, b) => b.updatedAt - a.updatedAt));
   }
+  /** Drafts with user content can be reopened before their first turn creates a session. */
+  async listUnsentDrafts(): Promise<{ id: string; title: string }[]> {
+    return this.transaction(async tx => {
+      const [draftIds, sessionIds] = await Promise.all([tx.keys("drafts"), tx.keys("sessions")]);
+      const sent = new Set(sessionIds);
+      const unsent = draftIds.filter((id): id is string => typeof id === "string" && !sent.has(id));
+      const drafts = await Promise.all(unsent.map(id => tx.get<Partial<DraftState>>("drafts", id)));
+      return drafts.flatMap((draft, i) => {
+        const text = draft?.text?.trim();
+        return text || draft?.materials?.length || draft?.attachments?.length
+          ? [{ id: unsent[i], title: text?.slice(0, 100) || "未发送草稿" }] : [];
+      });
+    });
+  }
+
   /** Read turns in conversation order, normalizing records created before modes existed. */
   async listTurns(sessionId?: string): Promise<TurnRecord[]> {
     return this.transaction(async tx => {
@@ -256,14 +272,39 @@ export class TurnRepository {
   }
 
   /** Replace the complete unsent draft after projecting its materials into a safe schema. */
-  async saveDraftState(sessionId: string, state: DraftState): Promise<void> {
+  async saveDraftState(sessionId: string, state: DraftState, signal?: AbortSignal): Promise<void> {
+    await this.saveDraftWithAttachments(sessionId, state, [], signal);
+  }
+
+  async addAttachmentsToDraft(sessionId: string, state: DraftState, files: File[], source?: SharedPage) {
+    const added: Awaited<ReturnType<typeof readAttachmentFile>>[] = [];
+    const errors: { name: string; error: unknown }[] = [];
+    const existing = state.attachments ?? [];
+    let bytes = existing.reduce((total, ref) => total + ref.size, 0);
+    for (const file of files) {
+      let item: Awaited<ReturnType<typeof readAttachmentFile>>;
+      try { item = await readAttachmentFile(file, source); }
+      catch (error) { errors.push({ name: file.name, error }); continue; }
+      bytes += item.ref.size;
+      if (bytes > MAX_REQUEST_ATTACHMENT_BYTES) throw new ExecutionError("attachment_budget_exceeded");
+      if (existing.length + added.length >= 100) throw new ExecutionError("invalid_attachment");
+      added.push(item);
+    }
+    const draft = added.length ? await this.saveDraftWithAttachments(sessionId, state, added) : undefined;
+    return { draft, errors };
+  }
+
+  /** Publish validated file bytes and their owning draft together. */
+  private async saveDraftWithAttachments(sessionId: string, state: DraftState, added: Awaited<ReturnType<typeof readAttachmentFile>>[], signal?: AbortSignal): Promise<DraftState> {
     if (typeof sessionId !== "string" || !sessionId || sessionId.length > 200 || !state || typeof state.text !== "string" || state.text.length > 100_000) throw new ExecutionError("invalid_draft");
-    const draft = snapshotDraft(state);
+    const draft = snapshotDraft(added.length ? { ...state, attachments: [...(state.attachments ?? []), ...added.map(item => item.ref)] } : state);
+    const newIds = new Set(added.map(item => item.ref.id));
     await this.transaction(async tx => {
       const previous = await tx.get<DraftState | undefined>("drafts", sessionId);
       const ids = new Set(draft.attachments?.map(item => item.id));
+      for (const { ref, dataUrl } of added) tx.add("attachments", { sessionId, id: ref.id, ref, dataUrl });
       for (const id of ids) {
-        if (!await tx.has("attachments", [sessionId, id])) throw new ExecutionError("attachment_not_found");
+        if (!newIds.has(id) && !await tx.has("attachments", [sessionId, id])) throw new ExecutionError("attachment_not_found");
       }
       const removed = previous?.attachments?.filter(ref => !ids.has(ref.id)) ?? [];
       if (removed.length) {
@@ -272,7 +313,63 @@ export class TurnRepository {
         for (const ref of removed) if (!used.has(ref.id)) tx.delete("attachments", [sessionId, ref.id]);
       }
       tx.put("drafts", { sessionId, ...draft });
+    }, signal);
+    return draft;
+  }
+
+  /** Merge the latest destination draft and re-seal any new files under its own session.
+   * HistoryChange retries the entire merge on concurrent edits. The original draft stays intact. */
+  async continueDraft(sourceSessionId: string, sessionId: string, source: DraftState, page?: SharedPage): Promise<void> {
+    if (!sourceSessionId || !sessionId || sessionId === sourceSessionId || sessionId.length > 200) throw new ExecutionError("invalid_draft");
+    const incoming = snapshotDraft(source);
+    const current = page && snapshotSharedPages([page])[0];
+    await this.transaction(async tx => {
+      const target = await this.readDraft(tx, sessionId);
+      const materials = [...new Map([...target.materials, ...incoming.materials].map(item => [item.id, item])).values()];
+      const hasQuestion = !!incoming.text.trim() || !!incoming.materials.length || !!incoming.attachments?.length;
+      let text = target.text;
+      if (!text.trim()) text = incoming.text;
+      else if (incoming.text.trim() && text !== incoming.text && !text.endsWith("\n\n" + incoming.text)) text += "\n\n" + incoming.text;
+      if (text.length > 100_000) throw new ExecutionError("invalid_draft");
+
+      const attachments = [...(target.attachments ?? [])];
+      const copies: { original: AttachmentRef; ref: AttachmentRef }[] = [];
+      for (const original of incoming.attachments ?? []) {
+        if (attachments.some(file => file.contentHash === original.contentHash && file.name === original.name &&
+            JSON.stringify(file.source) === JSON.stringify(original.source))) continue;
+        const ref = { ...original, id: crypto.randomUUID() };
+        copies.push({ original, ref });
+        attachments.push(ref);
+      }
+      const merged = snapshotDraft({
+        ...target, text, materials, attachments, sharedPages: continuationPages(target.sharedPages, current),
+        ...(hasQuestion ? { mode: incoming.mode, reasoningEffort: incoming.reasoningEffort } : {}),
+      });
+      if (copies.length) {
+        const turns = await tx.all<TurnRecord>("turns", sessionId, "sessionId");
+        checkAttachmentBudget(turns, attachments);
+        const originalDraft = await tx.get<DraftState | undefined>("drafts", sourceSessionId);
+        for (const { original, ref } of copies) {
+          if (!originalDraft?.attachments?.some(file => file.id === original.id)) throw new ExecutionError("attachment_not_found");
+          const dataUrl = await attachmentBytes(tx, sourceSessionId, original);
+          tx.add("attachments", { sessionId, id: ref.id, ref, dataUrl });
+        }
+      }
+      for (const ref of target.attachments ?? []) {
+        if (!await tx.has("attachments", [sessionId, ref.id])) throw new ExecutionError("attachment_not_found");
+      }
+      tx.put("drafts", { sessionId, ...merged });
     });
+  }
+
+  private async readDraft(tx: HistoryChange, sessionId: string): Promise<DraftState> {
+    const draft = await tx.get<Partial<DraftState> | undefined>("drafts", sessionId);
+    const state = snapshotDraft(draft ?? {});
+    if (state.sharedPages === undefined) {
+      const pages = await this.historicalSharedPages(tx, sessionId);
+      if (pages) state.sharedPages = pages;
+    }
+    return state;
   }
 
   /** Restore a complete draft after an optional application-level write queue settles. */
@@ -280,15 +377,7 @@ export class TurnRepository {
     // A queued application write may not yet have opened its IDB transaction.
     // Await the captured queue before creating this readonly transaction.
     if (afterWrites) await afterWrites;
-    return this.transaction(async tx => {
-      const draft = await tx.get<Partial<DraftState> | undefined>("drafts", sessionId);
-      const state = snapshotDraft(draft ?? {});
-      if (state.sharedPages === undefined) {
-        const pages = await this.historicalSharedPages(tx, sessionId);
-        if (pages) state.sharedPages = pages;
-      }
-      return state;
-    });
+    return this.transaction(tx => this.readDraft(tx, sessionId));
   }
 
   /** Derive previous versions' shared pages from committed turns, choosing the newest snapshot per URL. */

@@ -88,7 +88,7 @@ export class HistoryChange {
   has(store: Store, key: IDBValidKey): Promise<boolean> {
     return requestValue(this.reader(store).count(key)).then(count => count > 0);
   }
-  keys(store: Store, index: string, id: IDBValidKey): Promise<IDBValidKey[]> {
+  keys(store: Store, index?: string, id?: IDBValidKey): Promise<IDBValidKey[]> {
     return requestValue(this.reader(store, index).getAllKeys(id));
   }
   delete(store: Store, id: IDBValidKey) { this.writes.push({ store, operation: "delete", id }); }
