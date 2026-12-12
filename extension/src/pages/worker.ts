@@ -248,7 +248,11 @@ async function capture(expected: DocumentIdentity, kind: "page" | "selection", e
   if (!("text" in data) || data.url !== expected.url) fail("page_document_changed");
   // Browser menu text is only a whitespace-normalized consistency hint; the
   // injected Range supplies the original excerpt and its exact source anchor.
-  if (kind === "selection" && expectedText !== undefined && data.text.replace(/\s+/gu, " ").trim() !== expectedText.replace(/\s+/gu, " ").trim()) fail("page_selection_changed");
+  if (kind === "selection" && expectedText !== undefined) {
+    const norm = (value: string) => value.replace(/\s+/gu, " ").trim();
+    const expectedHint = norm(expectedText);
+    if (norm(data.text) !== expectedHint && (!data.selectionText || norm(data.selectionText) !== expectedHint)) fail("page_selection_changed");
+  }
   const material = await createMaterialSnapshot({
     kind, source: { ...expected, title: data.title }, capturedAt: Date.now(), text: data.text,
     scope: data.scope, ...(data.anchor ? { anchor: data.anchor } : {}),
@@ -518,7 +522,7 @@ export function installPageWorker(): void {
     if (tab?.id !== undefined) {
       void chrome.sidePanel.open({ tabId: tab.id }).then(() => chrome.runtime.sendMessage({ channel: "page2models.pages.focus" })).catch(() => {});
     }
-    void selectionEntry(tab, event.selectionText, event.frameId ?? 0, event.pageUrl);
+    return selectionEntry(tab, event.selectionText, event.frameId ?? 0, event.pageUrl);
   });
   chrome.commands.onCommand.addListener((command, tab) => {
     if ((command !== "add-selection" && command !== "focus-composer") || tab?.id === undefined) return;

@@ -6,7 +6,7 @@ function event() {
 export const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 let harnessSequence = 0;
 /** Create isolated browser/storage doubles and load a fresh worker module per scenario. */
-export async function harness(seed: { session?: Record<string, any>; local?: Record<string, any>; origins?: string[]; selectionText?: string; denyHostRequest?: boolean; noSessionStorage?: boolean } = {}) {
+export async function harness(seed: { session?: Record<string, any>; local?: Record<string, any>; origins?: string[]; selectionText?: string; selectionHint?: string; denyHostRequest?: boolean; noSessionStorage?: boolean } = {}) {
   const session: Record<string, any> = structuredClone(seed.session ?? {});
   const local: Record<string, any> = structuredClone(seed.local ?? {});
   const origins = new Set<string>(seed.origins);
@@ -48,7 +48,7 @@ export async function harness(seed: { session?: Record<string, any>; local?: Rec
       const value = input.action === "locate" ? { ok: true, status: "located" } : {
         ok: true, url: frames.get(target.tabId)?.url, title: "A", text: input.mode === "selection" ? seed.selectionText ?? "  selected code" : "Document A body",
         contentHash: "a".repeat(64), scope: { kind: input.mode === "selection" ? "selection" : "main", complete: true, description: "Read main region" },
-        ...(input.mode === "selection" ? { anchor: { exact: seed.selectionText ?? "  selected code", prefix: "", suffix: "", start: 0, end: (seed.selectionText ?? "  selected code").length } } : {}),
+        ...(input.mode === "selection" ? { anchor: { exact: seed.selectionText ?? "  selected code", prefix: "", suffix: "", start: 0, end: (seed.selectionText ?? "  selected code").length }, ...(seed.selectionHint ? { selectionText: seed.selectionHint } : {}) } : {}),
       };
       if (beforeInjectionReturn) await beforeInjectionReturn();
       return [{ documentId: target.documentIds[0], frameId: 0, result: value }];

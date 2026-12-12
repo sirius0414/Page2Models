@@ -6,7 +6,7 @@ import { build } from "esbuild";
 import vm from "node:vm";
 import { pageDocumentAction, type PageDocumentAction } from "../src/pages/extract";
 
-import { capture, dom, selectSingleNode, url } from "./fixtures/page-dom";
+import { capture, dom, selectRange, selectSingleNode, url } from "./fixtures/page-dom";
 
 const scope = { kind: "selection" as const, complete: true, description: "saved selection" };
 
@@ -197,5 +197,92 @@ test("a same-text Range change during hashing is rejected instead of using the e
       return hash;
     }) as typeof crypto.subtle.digest;
     assert.deepEqual(await pageDocumentAction({ action: "capture", mode: "selection", expectedUrl: url, expectedSelection: "same code" }), { ok: false, error: "selection_changed" });
+  } finally { crypto.subtle.digest = originalDigest; }
+});
+
+test("MathJax 4 CHTML aria-hidden formulas are preserved in selection, relocation and whole-page capture", async () => {
+  const math = (glyph: string, latex: string) =>
+    `<mjx-container class="MathJax" jax="CHTML"><mjx-math data-latex="${latex}" aria-hidden="true">` +
+    `<mjx-mi><mjx-c style="clip-path: polygon(-19.12px -2px, calc(100% + 19.12px) -2px, calc(100% + 19.12px) calc(100% + 2px), -19.12px calc(100% + 2px)) padding-box">${glyph}</mjx-c></mjx-mi>` +
+    `</mjx-math><mjx-speech aria-label="${latex}" role="img"></mjx-speech></mjx-container>`;
+  const fixture = dom(`<main><p>前缀。此时第 0－63 维作为 ${math("𝒒", "\\boldsymbol{q}")} 向量，64－127 维作为 ${math("𝒌", "\\boldsymbol{k}")} 向量，而 128－192 维作为 ${math("𝒗", "\\boldsymbol{v}")} 向量。后缀</p></main>`);
+  const page = capture(await pageDocumentAction({ action: "capture", mode: "page", expectedUrl: url }));
+  assert.equal(page.text, "前缀。此时第 0－63 维作为 𝒒 向量，64－127 维作为 𝒌 向量，而 128－192 维作为 𝒗 向量。后缀");
+
+  const p = fixture.document.querySelector("p")!;
+  const startNode = p.firstChild as Text;
+  const endNode = p.lastChild as Text;
+  const expected = "此时第 0－63 维作为 𝒒 向量，64－127 维作为 𝒌 向量，而 128－192 维作为 𝒗 向量。";
+  selectRange(fixture, startNode, 3, endNode, endNode.data.length - 2);
+  const selected = capture(await pageDocumentAction({ action: "capture", mode: "selection", expectedUrl: url }));
+  assert.equal(selected.text, expected);
+  assert.equal(selected.anchor?.exact, expected);
+  assert.equal(selected.anchor?.prefix, "前缀。");
+  assert.equal(selected.anchor?.suffix, "后缀");
+  const withHint = capture(await pageDocumentAction({ action: "capture", mode: "selection", expectedUrl: url, expectedSelection: expected }));
+  assert.equal(withHint.text, expected);
+  assert.deepEqual(await pageDocumentAction({ action: "locate", expectedUrl: url, text: selected.text, scope: selected.scope, anchor: selected.anchor }), { ok: true, status: "located" });
+});
+
+test("KaTeX/MathJax assistive copies, sr-only clipped text and decorative aria-hidden icons stay excluded", async () => {
+  const fixture = dom(
+    '<main><p>值 ' +
+    '<span class="katex"><span class="katex-mathml"><math><mi>x</mi><annotation encoding="application/x-tex">HIDDEN_TEX</annotation></math></span>' +
+    '<span class="katex-html" aria-hidden="true"><span>x</span></span></span>' +
+    ' 和 <mjx-container class="MathJax"><mjx-math aria-hidden="true"><mjx-c>y</mjx-c></mjx-math><mjx-assistive-mml><math><mi>HIDDEN_MML</mi></math></mjx-assistive-mml></mjx-container>' +
+    '<span aria-hidden="true">DECORATIVE_ICON</span>' +
+    '<span style="position:absolute;clip:rect(0px, 0px, 0px, 0px);width:1px;height:1px;overflow:hidden">SR_ONLY_SECRET</span>' +
+    '<mjx-container style="display:none"><mjx-math aria-hidden="true"><mjx-c>HIDDEN_MATH</mjx-c></mjx-math></mjx-container>' +
+    ' 结束</p></main>',
+  );
+  const page = capture(await pageDocumentAction({ action: "capture", mode: "page", expectedUrl: url }));
+  assert.ok(page.text.includes("值 x 和 y 结束"), page.text);
+  for (const leak of ["HIDDEN_TEX", "HIDDEN_MML", "DECORATIVE_ICON", "SR_ONLY_SECRET", "HIDDEN_MATH"]) {
+    assert.ok(!page.text.includes(leak), leak);
+  }
+  const p = fixture.document.querySelector("p")!;
+  const startNode = p.firstChild as Text;
+  const endNode = p.lastChild as Text;
+  selectRange(fixture, startNode, 0, endNode, endNode.data.length, "值 xHIDDEN_TEX x 和 yHIDDEN_MML DECORATIVE_ICON SR_ONLY_SECRET 结束");
+  const selected = capture(await pageDocumentAction({
+    action: "capture", mode: "selection", expectedUrl: url,
+    expectedSelection: "值 xHIDDEN_TEX x 和 yHIDDEN_MML DECORATIVE_ICON SR_ONLY_SECRET 结束",
+  }));
+  assert.ok(selected.text.includes("值 x 和 y"));
+  assert.ok(selected.text.endsWith("结束"));
+  for (const leak of ["HIDDEN_TEX", "HIDDEN_MML", "SR_ONLY_SECRET", "HIDDEN_MATH"]) {
+    assert.ok(!selected.text.includes(leak), leak);
+  }
+  assert.equal(selected.selectionText, "值 xHIDDEN_TEX x 和 yHIDDEN_MML DECORATIVE_ICON SR_ONLY_SECRET 结束");
+});
+
+test("selection crossing skipped inline controls or hidden spans succeeds without leaking them and still rejects mid-hash visibility edits", async () => {
+  const fixture = dom('<main><p>Before <span id="secret" style="display:none">SECRET</span><script type="math/tex">TEX</script> after.</p><pre><button>Copy</button><code>const a = 1;</code></pre></main>');
+  const p = fixture.document.querySelector("p")!;
+  selectRange(fixture, p.firstChild as Text, 0, p.lastChild as Text, (p.lastChild as Text).data.length, "Before after.");
+  const quote = capture(await pageDocumentAction({ action: "capture", mode: "selection", expectedUrl: url, expectedSelection: "Before after." }));
+  assert.equal(quote.text, "Before  after.");
+  assert.ok(!quote.text.includes("SECRET") && !quote.text.includes("TEX"));
+
+  const buttonText = fixture.document.querySelector("button")!.firstChild as Text;
+  const codeText = fixture.document.querySelector("code")!.firstChild as Text;
+  selectRange(fixture, buttonText, 0, codeText, codeText.data.length, "Copy const a = 1;");
+  const codeQuote = capture(await pageDocumentAction({ action: "capture", mode: "selection", expectedUrl: url, expectedSelection: "Copy const a = 1;" }));
+  assert.equal(codeQuote.text, "const a = 1;");
+  assert.equal(codeQuote.selectionText, "Copy const a = 1;");
+  assert.deepEqual(await pageDocumentAction({ action: "capture", mode: "selection", expectedUrl: url, expectedSelection: "const a = 2;" }), { ok: false, error: "selection_changed" });
+
+  // Hiding a selected visible span during async hashing invalidates the snapshot.
+  const fixture2 = dom('<main><p>Start <span id="mid">middle</span> end</p></main>');
+  const p2 = fixture2.document.querySelector("p")!;
+  selectRange(fixture2, p2.firstChild as Text, 0, p2.lastChild as Text, (p2.lastChild as Text).data.length);
+  const originalDigest = crypto.subtle.digest.bind(crypto.subtle);
+  try {
+    crypto.subtle.digest = (async (...args: Parameters<typeof originalDigest>) => {
+      const hash = await originalDigest(...args);
+      (fixture2.document.querySelector("#mid") as HTMLElement).style.display = "none";
+      return hash;
+    }) as typeof crypto.subtle.digest;
+    assert.deepEqual(await pageDocumentAction({ action: "capture", mode: "selection", expectedUrl: url }), { ok: false, error: "selection_changed" });
   } finally { crypto.subtle.digest = originalDigest; }
 });

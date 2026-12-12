@@ -19,7 +19,7 @@ export type PageDocumentAction =
   | { action: "locate"; expectedUrl: string; text: string; scope: ExtractScope; anchor?: TextAnchor };
 /** Capture output contains text and provenance only, never executable page markup. */
 export interface CapturedDocument {
-  ok: true; url: string; title: string; text: string; contentHash: string; scope: ExtractScope; anchor?: TextAnchor;
+  ok: true; url: string; title: string; text: string; contentHash: string; scope: ExtractScope; anchor?: TextAnchor; selectionText?: string;
 }
 export type LocatedDocument = { ok: true; status: "located" | "changed" | "ambiguous" | "not_found" | "unsupported" };
 export type PageDocumentResult = CapturedDocument | LocatedDocument | { ok: false; error: string };
@@ -53,17 +53,45 @@ export async function pageDocumentAction(input: PageDocumentAction): Promise<Pag
   const blocks = new Set(["ADDRESS", "ARTICLE", "BLOCKQUOTE", "DD", "DETAILS", "DIV", "DL", "DT", "FIGCAPTION", "FIGURE", "H1", "H2", "H3", "H4", "H5", "H6", "HR", "LI", "MAIN", "OL", "P", "PRE", "SECTION", "SUMMARY", "TABLE", "TR", "UL"]);
   let visited = 0;
   const checkNode = (depth: number) => { if (++visited > 50_000 || depth > 1000) throw new Error("page_node_budget_exceeded"); };
-  const hidden = (element: Element): boolean => {
-    if (element.hasAttribute("hidden") || element.getAttribute("aria-hidden") === "true" || element.hasAttribute("inert")) return true;
-    const style = getComputedStyle(element);
-    return style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse" || style.contentVisibility === "hidden";
+  const visuallyClipped = (style: CSSStyleDeclaration): boolean => {
+    const clip = style.clip?.replace(/\s+/g, "") ?? "";
+    const clipPath = style.clipPath?.replace(/\s+/g, "").toLowerCase() ?? "";
+    const clipped = clip === "rect(0px,0px,0px,0px)" || clip === "rect(0,0,0,0)" ||
+      clip === "rect(1px,1px,1px,1px)" || clip === "rect(1,1,1,1)" ||
+      clipPath === "inset(50%)" || clipPath === "inset(100%)";
+    if (!clipped) return false;
+    return style.overflow === "hidden" || style.overflow === "clip" ||
+      style.width === "1px" || style.width === "0px" ||
+      style.height === "1px" || style.height === "0px";
   };
-  const skip = (element: Element, bodyScope: boolean) => hidden(element) ||
+  const mathAssistive = (element: Element): boolean =>
+    element.localName === "mjx-assistive-mml" ||
+    element.classList.contains("MJX_Assistive_MathML") ||
+    element.classList.contains("katex-mathml");
+  const isMathVisualRoot = (element: Element): boolean =>
+    element.localName === "mjx-math" ||
+    element.classList.contains("mjx-math") ||
+    element.classList.contains("katex-html") ||
+    element.classList.contains("MathJax_CHTML") ||
+    element.classList.contains("MathJax");
+  const visuallyHidden = (element: Element): boolean => {
+    if (element.hasAttribute("hidden") || element.hasAttribute("inert")) return true;
+    const style = getComputedStyle(element);
+    return style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse" ||
+      style.contentVisibility === "hidden" || visuallyClipped(style);
+  };
+  // MathJax/KaTeX mark their visibly rendered formula trees aria-hidden="true" for screen readers.
+  // Keep visually rendered math while continuing to hide decorative aria-hidden chrome and sr-only copies.
+  const hidden = (element: Element, inMath = false): boolean =>
+    visuallyHidden(element) || mathAssistive(element) || (!inMath && element.getAttribute("aria-hidden") === "true");
+  const skip = (element: Element, bodyScope: boolean, inMath = false) => hidden(element, inMath) ||
     (bodyScope && ["header", "footer", "aside"].includes(element.localName)) ||
     element.matches('[contenteditable=""],[contenteditable="true"],[role="navigation"],[role="banner"],[role="contentinfo"]');
   // Explicit selection is a narrower user instruction than whole-page reading.
-  // Visible chosen notes/navigation remain quotable; executable/form contents do not.
-  const skipSelection = (element: Element) => (excluded.has(element.localName.toUpperCase()) && element.localName !== "nav") || hidden(element) ||
+  // Visually rendered text (including aria-hidden math glyphs) and notes remain quotable;
+  // visually hidden, sr-only math copies, and executable/form contents do not.
+  const skipSelection = (element: Element) => (excluded.has(element.localName.toUpperCase()) && element.localName !== "nav") ||
+    visuallyHidden(element) || mathAssistive(element) ||
     element.matches('[contenteditable=""],[contenteditable="true"]');
   let root: Element = document.body;
   const shadowRoots = new Set<ShadowRoot>();
@@ -117,12 +145,13 @@ export async function pageDocumentAction(input: PageDocumentAction): Promise<Pag
     const add = (value: string) => { text += value; if (text.length > maxChars) throw new Error("page_budget_exceeded"); };
     const line = () => { if (text && !text.endsWith("\n")) add("\n"); };
     // Return one for a rendered non-presentation child (ARIA's fallback when no rows/items match).
-    const walk = (node: Node, depth: number, inPre: boolean, owner?: Collection): number => {
+    const walk = (node: Node, depth: number, inPre: boolean, owner?: Collection, inMath = false): number => {
       checkNode(depth);
       if (node.nodeType === 3) { add(inPre ? node.textContent ?? "" : (node.textContent ?? "").replace(/\s+/g, " ")); return 0; }
       if (node.nodeType !== 1) return 0;
       const element = node as HTMLElement;
-      if (skip(element, root === document.body)) return 0;
+      const math = inMath || isMathVisualRoot(element);
+      if (skip(element, root === document.body, math)) return 0;
       const tag = element.localName.toUpperCase();
       if (embedded.has(tag)) omitted.embedded++;
       if (closedDetails(element) || element.matches('[aria-expanded="false"][aria-controls]')) omitted.collapsed++;
@@ -155,7 +184,7 @@ export async function pageDocumentAction(input: PageDocumentAction): Promise<Pag
       const collection = semanticCollection || rowCount || (!item && setSize)
         ? { rows: 0, items: 0, setSize: item ? 0 : setSize, tree } : undefined;
       let directChildren = 0;
-      for (const child of renderedChildren(element, depth)) directChildren += walk(child, depth + 1, inPre || tag === "PRE", collection ?? owner);
+      for (const child of renderedChildren(element, depth)) directChildren += walk(child, depth + 1, inPre || tag === "PRE", collection ?? owner, math);
       const fallbackCount = semanticCollection ? 0 : directChildren;
       if (element.hasAttribute("data-virtualized") || element.hasAttribute("data-virtualizer") ||
           (collection && (rowCount > (collection.rows || fallbackCount) ||
@@ -277,12 +306,36 @@ export async function pageDocumentAction(input: PageDocumentAction): Promise<Pag
     element?.scrollIntoView({ block: "center", behavior: "instant" });
     return { ok: true, status: "located" };
   };
+  const sliceSelection = (raw: { text: string; segments: Segment[] }, range: Range) => {
+    const selected = raw.segments.filter(segment =>
+      segment.end > segment.start &&
+      range.intersectsNode(segment.node) &&
+      !(range.startContainer === segment.node && range.startOffset >= segment.node.length) &&
+      !(range.endContainer === segment.node && range.endOffset <= 0),
+    );
+    if (!selected.length) return;
+    const first = selected[0];
+    const last = selected[selected.length - 1];
+    const start = first.start + (range.startContainer === first.node ? range.startOffset : 0);
+    const end = last.start + (range.endContainer === last.node ? range.endOffset : last.node.length);
+    if (end < start) return;
+    const text = raw.text.slice(start, end);
+    const direct = selected.map(segment => {
+      const from = range.startContainer === segment.node ? range.startOffset : 0;
+      const to = range.endContainer === segment.node ? range.endOffset : segment.node.length;
+      return (segment.node.textContent ?? "").slice(from, to);
+    }).join("");
+    // Reject non-contiguous slices (e.g. reordered shadow slots) rather than sweeping in unselected text.
+    if (text !== direct) return;
+    return { text, start, end };
+  };
   try {
     if (input.action === "locate" ? input.scope.kind !== "selection" : input.mode === "page") root = pageRoot();
     if (input.action === "locate") return locate();
     let text: string;
     let anchor: TextAnchor | undefined;
-    let selectedBoundary: { startContainer: Node; startOffset: number; endContainer: Node; endOffset: number } | undefined;
+    let selectionText: string | undefined;
+    let selectedBoundary: { startContainer: Node; startOffset: number; endContainer: Node; endOffset: number; rangeText: string } | undefined;
     let scope: ExtractScope;
     if (input.mode === "selection") {
       const selection = getSelection();
@@ -290,21 +343,24 @@ export async function pageDocumentAction(input: PageDocumentAction): Promise<Pag
       const raw = rawText();
       const range = selectionRange(selection);
       if (!range) return fail("selection_unsupported");
-      const selected = raw.segments.filter(segment => range.intersectsNode(segment.node));
-      if (!selected.length) return fail("selection_unsupported");
-      const first = selected[0]; const last = selected[selected.length - 1];
-      const start = first.start + (range.startContainer === first.node ? range.startOffset : 0);
-      const end = last.start + (range.endContainer === last.node ? range.endOffset : last.node.length);
-      text = raw.text.slice(start, end);
+      const sliced = sliceSelection(raw, range);
+      if (!sliced) return fail("selection_unsupported");
+      text = sliced.text;
       if (!text.trim()) return fail("selection_lost");
-      // The context-menu hint can normalize rendered whitespace. It only checks
-      // consistency; the actual current Range remains the authoritative quote.
-      // Never replace the original code indentation with event.selectionText.
+      const rangeText = range.toString();
+      const renderedSelection = (typeof selection.toString === "function" ? selection.toString() : "") || rangeText;
+      // The context-menu hint can normalize rendered whitespace or include text from
+      // excluded inline controls/assistive nodes. It only checks consistency; the
+      // visibility-filtered Range remains the authoritative quote.
       const hint = (value: string) => value.replace(/\s+/gu, " ").trim();
-      if (text !== range.toString() || (input.expectedSelection !== undefined && hint(text) !== hint(input.expectedSelection))) return fail("selection_changed");
-      selectedBoundary = { startContainer: range.startContainer, startOffset: range.startOffset, endContainer: range.endContainer, endOffset: range.endOffset };
+      if (input.expectedSelection !== undefined) {
+        const expectedHint = hint(input.expectedSelection);
+        if (hint(text) !== expectedHint && hint(renderedSelection) !== expectedHint && hint(rangeText) !== expectedHint) return fail("selection_changed");
+        if (hint(text) !== expectedHint) selectionText = expectedHint;
+      }
+      selectedBoundary = { startContainer: range.startContainer, startOffset: range.startOffset, endContainer: range.endContainer, endOffset: range.endOffset, rangeText };
       if (text.length > maxChars) return fail("page_budget_exceeded");
-      anchor = { exact: text, prefix: raw.text.slice(Math.max(0, start - 64), start), suffix: raw.text.slice(end, end + 64), start, end };
+      anchor = { exact: text, prefix: raw.text.slice(Math.max(0, sliced.start - 64), sliced.start), suffix: raw.text.slice(sliced.end, sliced.end + 64), start: sliced.start, end: sliced.end };
       scope = { kind: "selection", complete: true, description: "用户明确选择的文字或代码；仅此摘录，未读取全文" };
     } else {
       const serialized = serialize();
@@ -330,14 +386,21 @@ export async function pageDocumentAction(input: PageDocumentAction): Promise<Pag
       const currentRange = selectionRange(selection);
       if (!currentRange || !selectedBoundary.startContainer.isConnected || !selectedBoundary.endContainer.isConnected ||
           currentRange.startContainer !== selectedBoundary.startContainer || currentRange.startOffset !== selectedBoundary.startOffset ||
-          currentRange.endContainer !== selectedBoundary.endContainer || currentRange.endOffset !== selectedBoundary.endOffset || currentRange.toString() !== text) return fail("selection_changed");
+          currentRange.endContainer !== selectedBoundary.endContainer || currentRange.endOffset !== selectedBoundary.endOffset ||
+          currentRange.toString() !== selectedBoundary.rangeText) return fail("selection_changed");
+      const currentSlice = sliceSelection(rawText(), currentRange);
+      if (!currentSlice || currentSlice.text !== text) return fail("selection_changed");
     }
     if (input.mode === "page") {
       if (pageRoot() !== root) return fail("page_changed");
       const current = serialize();
       if (current.text !== text || JSON.stringify(current.omitted) !== JSON.stringify(scope.omitted ?? {})) return fail("page_changed");
     }
-    return { ok: true, url: location.href, title: document.title.slice(0, 1000), text, contentHash: [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join(""), scope, ...(anchor ? { anchor } : {}) };
+    return {
+      ok: true, url: location.href, title: document.title.slice(0, 1000), text,
+      contentHash: [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join(""),
+      scope, ...(anchor ? { anchor } : {}), ...(selectionText ? { selectionText } : {}),
+    };
   } catch (error) {
     const code = error instanceof Error && ["page_budget_exceeded", "page_node_budget_exceeded"].includes(error.message) ? error.message : "page_read_failed";
     return fail(code);

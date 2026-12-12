@@ -496,12 +496,30 @@ test("selected background tabs retain exact document identities and do not activ
 
 test("the selected-page grant on a background document does not accept a pending right-click quote", async () => {
   const h=await harness();
-  h.api.contextMenus.onClicked.emit({menuItemId:"page2models-add-selection",selectionText:"  selected code",frameId:0},h.tabs.get(1));
-  await tick(); await tick();
+  await Promise.all(h.api.contextMenus.onClicked.emit({menuItemId:"page2models-add-selection",selectionText:"  selected code",frameId:0},h.tabs.get(1)));
   const pending=await h.request("selections");
   assert.ok(pending.pending);
   await h.request("grant_selected",{identity:pending.pending.identity});
   const inbox=await h.request("selections");
   assert.equal(inbox.items.length,0);
   assert.ok(inbox.pending);
+});
+
+test("context-menu worker accepts filtered selection when selectionText matches the browser hint and still rejects mismatches", async () => {
+  const h = await harness({ origins: ["https://private.example/*"], selectionText: "const a = 1;", selectionHint: "Copy const a = 1;" });
+  const page = await h.request("current");
+  await h.request("remember", { identity: page.identity });
+  await Promise.all(h.api.contextMenus.onClicked.emit({
+    menuItemId: "page2models-add-selection", selectionText: "Copy const a = 1;", frameId: 0, pageUrl: page.identity.url,
+  }, h.tabs.get(1)));
+  const okInbox = await h.request("selections");
+  assert.equal(okInbox.error, undefined);
+  assert.equal(okInbox.items.length, 1);
+  assert.equal(okInbox.items[0].material.text, "const a = 1;");
+
+  await Promise.all(h.api.contextMenus.onClicked.emit({
+    menuItemId: "page2models-add-selection", selectionText: "different selection", frameId: 0, pageUrl: page.identity.url,
+  }, h.tabs.get(1)));
+  const badInbox = await h.request("selections");
+  assert.equal(badInbox.error, "page_selection_changed");
 });
