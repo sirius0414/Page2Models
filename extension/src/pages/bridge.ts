@@ -3,6 +3,7 @@ import { ExecutionError } from "../execution/types";
 import type { DocumentIdentity, MaterialSnapshot } from "../materials/types";
 import type { CaptureDisclosure } from "./send-consent";
 import { permissionPattern, type PageInfo } from "./policy";
+import type { SidebarMode, TrackedPageRef } from "./page-binding";
 export type { PageInfo } from "./policy";
 /** Captured deliveries stay queued until the UI has saved them to its draft. */
 export interface SelectionInbox {
@@ -22,6 +23,34 @@ export async function pageRequest<T>(type: string, data: Record<string, unknown>
 }
 /** Read metadata for the active browser tab without capturing its contents. */
 export function getCurrentPage(): Promise<PageInfo | null> { return pageRequest("current"); }
+
+export interface PanelState {
+  sidebarMode: SidebarMode;
+  tabBindings: Record<string, string>;
+  lastMeaningfulSessionId?: string;
+  previousPage?: TrackedPageRef;
+  explicitOpen: boolean;
+}
+/** Consume the browser gesture for this tab once, even across worker suspension. */
+export function getPanelState(tabId?: number, url?: string): Promise<PanelState> {
+  return pageRequest("get_panel_state", { tabId, url });
+}
+export interface PageBindingOptions { meaningful?: boolean; temporary?: boolean }
+export function bindPageSession(pages: Pick<TrackedPageRef, "tabId" | "url">[], sessionId: string, options: PageBindingOptions = {}): Promise<void> {
+  return pageRequest("bind_page_session", { pages, sessionId, meaningful: options.meaningful, temporary: options.temporary });
+}
+export function unbindPage(tabId: number, url: string, sharedSessionId?: string): Promise<void> {
+  return pageRequest("unbind_page", { tabId, url, sharedSessionId });
+}
+export function setMeaningfulSession(sessionId: string): Promise<void> {
+  return pageRequest("set_meaningful_session", { sessionId });
+}
+export function recordActivePage(page: TrackedPageRef): Promise<{ previousPage?: TrackedPageRef }> {
+  return pageRequest("record_active_page", { ...page });
+}
+export function setSidebarMode(mode: SidebarMode, activeTabId: number | undefined, windowId: number | undefined, sessionId: string): Promise<{ sidebarMode: SidebarMode }> {
+  return pageRequest("set_sidebar_mode", { mode, activeTabId, windowId, sessionId });
+}
 /** Refresh metadata only if the supplied document identity is still current. */
 export function getPage(identity: DocumentIdentity): Promise<PageInfo> { return pageRequest("page", { identity }); }
 /** Capture visible page text and its reading scope after the worker verifies its access grant. */

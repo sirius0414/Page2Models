@@ -251,8 +251,10 @@ test("unrelated browser navigation does not collect its metadata", async () => {
 test("the toolbar click opens the sidebar synchronously and its activeTab grant survives an unrelated revocation", async t => {
   const h = await harness(); await h.request("current");
   const open = t.mock.method(h.api.sidePanel, "open");
+  const options = t.mock.method(h.api.sidePanel, "setOptions");
   h.api.action.onClicked.emit(h.tabs.get(1));
-  assert.deepEqual(open.mock.calls[0]?.arguments, [{ windowId: 1 }]);
+  assert.deepEqual(options.mock.calls[0]?.arguments, [{ tabId: 1, path: "index.html", enabled: true }]);
+  assert.deepEqual(open.mock.calls[0]?.arguments, [{ tabId: 1 }]);
   await tick(); await tick();
   const page = await h.request("current");
   assert.equal(page.browserPermission, true);
@@ -261,6 +263,148 @@ test("the toolbar click opens the sidebar synchronously and its activeTab grant 
   await tick();
   assert.equal((await h.request("current")).permission, "document");
   assert.equal((await h.request("capture", { identity: page.identity })).text, "Document A body");
+});
+
+test("global mode opens the window panel synchronously and per-page mode keeps the active tab enabled", async t => {
+  const h = await harness({ local: { sidebarMode: "global" } });
+  assert.equal((await h.request("get_panel_state")).sidebarMode, "global");
+  const open = t.mock.method(h.api.sidePanel, "open");
+  const options = t.mock.method(h.api.sidePanel, "setOptions");
+  h.api.action.onClicked.emit(h.tabs.get(1));
+  assert.deepEqual(open.mock.calls[0]?.arguments, [{ windowId: 1 }]);
+  assert.equal(options.mock.callCount(), 0);
+  assert.equal((await h.request("get_panel_state", { tabId: 1 })).explicitOpen, true);
+  assert.equal((await h.request("get_panel_state", { tabId: 1 })).explicitOpen, false);
+  await h.request("set_sidebar_mode", { mode: "per-page", activeTabId: 1 });
+  assert.deepEqual(options.mock.calls.map(call => call.arguments), [[{ tabId: 1, path: "index.html", enabled: true }], [{ enabled: false }]]);
+  await h.request("set_sidebar_mode", { mode: "global" });
+  assert.deepEqual(options.mock.calls.at(-1)?.arguments, [{ path: "index.html", enabled: true }]);
+  assert.equal(h.local.sidebarMode, "global");
+});
+
+test("a cold toolbar gesture reads the saved global mode before creating a native panel", async t => {
+  const h = await harness({ local: { sidebarMode: "global" } });
+  const open = t.mock.method(h.api.sidePanel, "open");
+  const options = t.mock.method(h.api.sidePanel, "setOptions");
+  h.api.action.onClicked.emit(h.tabs.get(1));
+  await h.request("get_panel_state");
+  assert.deepEqual(open.mock.calls.map(call => call.arguments[0]), [{ windowId: 1 }]);
+  assert.ok(options.mock.calls.every(call => call.arguments[0].tabId === undefined));
+});
+
+test("switching to global retires every native tab panel after worker suspension and opens the window synchronously", async t => {
+  const h = await harness();
+  await h.request("get_panel_state");
+  for (const id of [1, 2, 3]) {
+    h.api.action.onClicked.emit({ id, windowId: 1 });
+    await h.request("get_panel_state", { tabId: id });
+  }
+  h.api.tabs.onRemoved.emit(3);
+  await tick();
+  const resumed = await harness({ session: h.session });
+  await resumed.request("get_panel_state");
+  const options = t.mock.method(resumed.api.sidePanel, "setOptions");
+  const open = t.mock.method(resumed.api.sidePanel, "open");
+  const switching = resumed.request("set_sidebar_mode", { mode: "global", activeTabId: 2, windowId: 1, sessionId: "active-draft" });
+  assert.deepEqual(open.mock.calls[0]?.arguments, [{ windowId: 1 }], "open in the click handler before awaiting storage");
+  assert.deepEqual(options.mock.calls.map(call => call.arguments[0]), [
+    { tabId: 1, enabled: false }, { tabId: 2, enabled: false }, { path: "index.html", enabled: true },
+  ]);
+  await switching;
+  assert.equal(resumed.local.activeSessionId, "active-draft");
+  assert.deepEqual(resumed.session.pageAccessSessionV1.panelTabs, {});
+  resumed.api.commands.onCommand.emit("focus-composer", resumed.tabs.get(1));
+  assert.deepEqual(open.mock.calls.at(-1)?.arguments, [{ windowId: 1 }]);
+  await resumed.request("set_sidebar_mode", { mode: "per-page", activeTabId: 2, windowId: 1 });
+  assert.deepEqual(open.mock.calls.at(-1)?.arguments, [{ tabId: 2 }]);
+  assert.equal((await resumed.request("get_panel_state", { tabId: 2 })).explicitOpen, true);
+});
+
+test("undoing temporary sharing restores the previous binding only while the borrowing chat still owns it", async () => {
+  const h = await harness();
+  const tab = { tabId: 1, url: "https://private.example/doc-a" };
+  const key = "1:" + tab.url;
+  const binding = { pages: [tab], sessionId: "source" };
+  const loan = { pages: [tab], sessionId: "borrower", temporary: true };
+  const release = { ...tab, sharedSessionId: "borrower" };
+  await h.request("bind_page_session", loan);
+  await h.request("unbind_page", release);
+  assert.deepEqual((await h.request("get_panel_state")).tabBindings, {});
+  await h.request("bind_page_session", binding);
+  await h.request("unbind_page", { ...tab, sharedSessionId: "source" });
+  assert.equal((await h.request("get_panel_state")).tabBindings[key], "source");
+  await h.request("bind_page_session", loan);
+  await h.request("bind_page_session", { ...loan, temporary: false, meaningful: true });
+  const resumed = await harness({ session: h.session });
+  await resumed.request("unbind_page", { ...release, url: tab.url + "#fragment" });
+  assert.equal((await resumed.request("get_panel_state")).tabBindings[key], "source");
+  await resumed.request("bind_page_session", loan);
+  await resumed.request("bind_page_session", { ...binding, sessionId: "newer" });
+  await resumed.request("unbind_page", release);
+  assert.equal((await resumed.request("get_panel_state")).tabBindings[key], "newer");
+  await resumed.request("bind_page_session", loan);
+  resumed.api.tabs.onRemoved.emit(1);
+  await tick();
+  assert.deepEqual(resumed.session.pageAccessSessionV1.previousBindings, {});
+});
+
+test("multiple temporary shares restore the last remaining chat, in either removal order", async () => {
+  const tab = { tabId: 1, url: "https://private.example/doc-a" };
+  const key = "1:" + tab.url;
+  for (const first of ["B", "C"]) {
+    const h = await harness();
+    for (const sessionId of ["A", "B", "C"]) {
+      await h.request("bind_page_session", { pages: [tab], sessionId, temporary: sessionId !== "A" });
+    }
+    const resumed = await harness({ session: h.session });
+    const second = first === "B" ? "C" : "B";
+    await resumed.request("unbind_page", { ...tab, sharedSessionId: first });
+    assert.equal((await resumed.request("get_panel_state")).tabBindings[key], second);
+    await resumed.request("unbind_page", { ...tab, sharedSessionId: second });
+    assert.equal((await resumed.request("get_panel_state")).tabBindings[key], "A");
+    assert.deepEqual(resumed.session.pageAccessSessionV1.previousBindings, {});
+  }
+});
+
+test("explicit page bindings survive worker restarts, exclude callbacks, and expire with their tab", async () => {
+  const h = await harness();
+  const a = { tabId: 1, url: "https://one.example/article", title: "One" };
+  const b = { tabId: 2, url: "https://two.example/article?v=2", title: "Two" };
+  const callback = { tabId: 2, url: "http://127.0.0.1/auth/callback?code=private", title: "Callback" };
+  await h.request("record_active_page", a);
+  await h.request("record_active_page", { ...a, url: a.url + "#part" });
+  assert.equal((await h.request("get_panel_state")).previousPage, undefined);
+  assert.deepEqual((await h.request("record_active_page", b)).previousPage, a);
+  await h.request("record_active_page", callback);
+  await h.request("bind_page_session", { pages: [a, b, callback], sessionId: "chat", meaningful: true });
+  let state = await h.request("get_panel_state");
+  assert.deepEqual(state.tabBindings, { ["1:" + a.url]: "chat", ["2:" + b.url]: "chat" });
+  assert.equal(state.lastMeaningfulSessionId, "chat");
+  assert.equal(JSON.stringify(h.session).includes(callback.url), false);
+  const saved = h.session.pageAccessSessionV1;
+  saved.tabBindings["2:" + callback.url] = "legacy";
+  saved.currentTrackedPage = saved.previousPage = callback;
+  const restored = await harness({ session: h.session });
+  restored.api.action.onClicked.emit(restored.tabs.get(1));
+  state = await restored.request("get_panel_state", { tabId: 1 });
+  assert.equal(state.explicitOpen, true, "a cold-start gesture survives restoration");
+  assert.equal(state.previousPage, undefined);
+  assert.deepEqual(state.tabBindings, { ["1:" + a.url]: "chat", ["2:" + b.url]: "chat" });
+  assert.equal(JSON.stringify(restored.session).includes(callback.url), false);
+  await restored.request("unbind_page", { ...a, url: a.url + "#part" });
+  await restored.request("set_meaningful_session", { sessionId: "next" });
+  await restored.request("record_active_page", a);
+  await restored.request("record_active_page", b);
+  restored.api.tabs.onRemoved.emit(2);
+  await tick();
+  state = await restored.request("get_panel_state");
+  assert.deepEqual(state.tabBindings, {});
+  assert.equal(state.lastMeaningfulSessionId, "next");
+  assert.deepEqual(state.previousPage, a);
+  assert.equal(restored.session.pageAccessSessionV1.currentTrackedPage, undefined);
+  restored.api.tabs.onRemoved.emit(1);
+  await tick();
+  assert.equal((await restored.request("get_panel_state")).previousPage, undefined);
 });
 
 test("browser revoke followed by regrant cannot rescue an already running capture", async () => {
@@ -503,6 +647,28 @@ test("the selected-page grant on a background document does not accept a pending
   const inbox=await h.request("selections");
   assert.equal(inbox.items.length,0);
   assert.ok(inbox.pending);
+});
+
+test("listing tab candidates leaves unselected navigation out of session storage", async () => {
+  const h = await harness({ origins: ["https://second.example/*", "https://model.example/*"] });
+  const url = "https://second.example/reference";
+  h.tabs.set(2, { id: 2, windowId: 1, url, title: "Second", status: "complete" });
+  h.frames.set(2, { url, documentId: "second-v1", documentLifecycle: "active" });
+  await h.request("sites");
+  const store = h.api.storage.session.set;
+  let writes = 0;
+  h.api.storage.session.set = async input => { writes++; await store(input); };
+  const pages = await h.request("list_tabs",{windowId:1}) as PageInfo[];
+  await h.navigate("https://private.example/unselected");
+  assert.equal(writes, 0);
+  assert.deepEqual(Object.keys(h.session.pageAccessSessionV1?.navigation ?? {}), []);
+  const identity = pages.find(page => page.identity.tabId === 2)!.identity;
+  assert.equal(identity.navigationEpoch, 0);
+  assert.deepEqual((await h.request("page", { identity })).identity, identity);
+  await h.request("grant_selected", { identity });
+  const disclosure = { recipient: "https://model.example", mode: "fast", confirmed: true, rememberSite: false };
+  assert.deepEqual((await h.request("capture_selected", { identity, disclosure })).source.documentId, "second-v1");
+  assert.deepEqual(Object.keys(h.session.pageAccessSessionV1.navigation), ["2"]);
 });
 
 test("context-menu worker accepts filtered selection when selectionText matches the browser hint and still rejects mismatches", async () => {

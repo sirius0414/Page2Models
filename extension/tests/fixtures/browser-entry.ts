@@ -1,5 +1,5 @@
 // Offline-only browser harness. The production build never imports this file.
-export {};
+import { createExecutionWorker, executionErrorCode } from "../../src/execution/worker-engine";
 /** One-shot response modes expose progress, interruption, and HTTP error states in the UI. */
 type ResponseMode = "complete" | "slow" | "incomplete" | "http429" | "http401";
 /** Browser automation can configure the next scenario and inspect synthetic request evidence. */
@@ -42,14 +42,32 @@ function fixtureArea(area: "local" | "session") {
     async setAccessLevel() {},
   };
 }
+type FixtureListener = (message: unknown, sender: chrome.runtime.MessageSender) => void;
+const messageListeners = new Set<FixtureListener>();
 Object.defineProperty(globalThis, "chrome", { configurable: true, value: {
-  runtime: { id: "page2models-offline-ui-fixture", async sendMessage() { throw new Error("Offline page bridge must be aliased"); } },
+  windows: { getCurrent: async () => ({ id: 1 }) },
+  runtime: {
+    id: "page2models-offline-ui-fixture",
+    onMessage: {
+      addListener(listener: FixtureListener) { messageListeners.add(listener); },
+      removeListener(listener: FixtureListener) { messageListeners.delete(listener); },
+    },
+    async sendMessage(message: Record<string, unknown>) {
+      if (message.channel === "page2models.execution") {
+        try { return { ok: true, value: await execution.handle(message) }; }
+        catch (error) { return { ok: false, error: executionErrorCode(error) }; }
+      }
+      for (const listener of messageListeners) listener(message, { id: chrome.runtime.id });
+    },
+  },
   permissions: {
     async request() { fixture.externalPermission = true; return true; },
     async contains() { return fixture.externalPermission; },
   },
   storage: { local: fixtureArea("local"), session: fixtureArea("session") },
 } });
+
+const execution = createExecutionWorker(chrome);
 
 /** Encode synthetic events in the same SSE framing consumed by provider adapters. */
 function eventsResponse(events: unknown[]): Response {

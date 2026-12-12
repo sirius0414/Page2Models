@@ -29,10 +29,19 @@ export async function harness(seed: { session?: Record<string, any>; local?: Rec
     },
     remove: async ({ origins: requested }: { origins: string[] }) => { requested.forEach(value => origins.delete(value)); permissions.onRemoved.emit({ origins: requested }); return true; },
   };
-  const storage = (data: Record<string, any>) => ({ remove: async (key: string) => { delete data[key]; }, setAccessLevel: async () => {}, get: async (keys: string | string[]) => Object.fromEntries([keys].flat().map(key => [key, structuredClone(data[key])])), set: async (input: Record<string, any>) => { Object.assign(data, structuredClone(input)); } });
+  const storage = (data: Record<string, any>) => ({
+    remove: async (key: string) => { delete data[key]; },
+    setAccessLevel: async () => {},
+    get: async (keys: string | string[], callback?: (values: Record<string, unknown>) => void) => {
+      const result = Object.fromEntries([keys].flat().map(key => [key, structuredClone(data[key])]));
+      if (callback) queueMicrotask(() => callback(result));
+      return result;
+    },
+    set: async (input: Record<string, any>) => { Object.assign(data, structuredClone(input)); },
+  });
   const api = {
     runtime: { id: "extension-test", connect: () => ({ onMessage: event(), onDisconnect: event(), postMessage() {}, disconnect() {} }), getURL: (path: string) => `chrome-extension://extension-test/${path}`, onMessage, onInstalled: event(), onStartup: event(), sendMessage: async (message: Record<string, unknown>) => {
-      if (message.channel !== "page2models.pages") { onMessage.emit(message, { id: "extension-test" }); return; }
+      if (message.channel !== "page2models.pages" && message.channel !== "page2models.execution") { onMessage.emit(message, { id: "extension-test" }); return; }
       try { return { ok: true, value: await request(String(message.type), message) }; }
       catch (error) { return { ok: false, error: (error as Error).message }; }
     } },
@@ -40,7 +49,8 @@ export async function harness(seed: { session?: Record<string, any>; local?: Rec
     permissions, webNavigation: nav,
     tabs: { get: async (id: number) => { if (!tabs.has(id)) throw new Error("no tab"); return tabs.get(id); }, query: async (query: { active?: boolean }) => query.active ? [tabs.get(active)] : [...tabs.values()], update: async (id: number) => { active = id; return tabs.get(id); }, create: async ({ url }: { url: string }) => ({ id: 99, url }), onRemoved: event(), onUpdated: event(), onActivated: event() },
     windows: { getCurrent: async () => ({ id: 1 }), update: async () => {}, onFocusChanged: event() },
-    sidePanel: { open: async () => {} }, action: { onClicked: event() }, commands: { onCommand: event() },
+    sidePanel: { open: async (_options: chrome.sidePanel.OpenOptions) => {}, setOptions: async (_options: chrome.sidePanel.PanelOptions) => {},
+      setPanelBehavior: async (_options: chrome.sidePanel.PanelBehavior) => {} }, action: { onClicked: event() }, commands: { onCommand: event() },
     contextMenus: { onClicked: event(), removeAll: (cb: () => void) => cb(), create: (_: unknown, cb: () => void) => cb() },
     scripting: { executeScript: async ({ target, args }: any) => {
       injectionCalls++;
@@ -69,5 +79,5 @@ export async function harness(seed: { session?: Record<string, any>; local?: Rec
     frames.set(1, { url, documentId: doc, documentLifecycle: "active" }); tabs.get(1).url = url;
     nav[kind].emit({ tabId: 1, frameId: 0, url, documentId: doc }); await tick();
   }
-  return { api, request, navigate, session, local, origins, permissionRequests, tabs, frames, get injectionCalls() { return injectionCalls; }, setBeforeInjectionReturn(fn: () => Promise<void>) { beforeInjectionReturn = fn; }, setBeforeFrameRead(fn: () => Promise<void>) { beforeFrameRead = fn; }, setActive(id: number) { active = id; } };
+  return { api, request, navigate, session, local, origins, permissionRequests, tabs, frames, get injectionCalls() { return injectionCalls; }, setBeforeInjectionReturn(fn: () => Promise<void>) { beforeInjectionReturn = fn; }, setBeforeFrameRead(fn: () => Promise<void>) { beforeFrameRead = fn; }, setActive(id: number) { active = id; for (const tab of tabs.values()) tab.active = tab.id === id; api.tabs.onActivated.emit({ tabId: id, windowId: 1 }); } };
 }

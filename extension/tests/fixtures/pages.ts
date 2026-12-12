@@ -2,6 +2,8 @@
 import { ExecutionError } from "../../src/execution/types";
 import { createMaterialSnapshot, sameDocument, snapshotMaterial, type DocumentIdentity, type MaterialSnapshot } from "../../src/materials/types";
 import { clearConsentForDocument, clearConsentForPermissions, consentsForPage, hasSendConsent, recordSendConsent, type CaptureDisclosure, type SendConsentState } from "../../src/pages/send-consent";
+import { pageBindingKey, removePageBinding, setPageBinding, type PageBindings, type SidebarMode, type TrackedPageRef } from "../../src/pages/page-binding";
+import type { PageBindingOptions, PanelState } from "../../src/pages/bridge";
 import type { PageInfo } from "../../src/pages/policy";
 import type { SidebarContext } from "../../src/pages/sidebar-bridge";
 import type { SelectionInbox, SourceLocationResult } from "../../src/pages/bridge";
@@ -298,3 +300,27 @@ export function watchSidebarContext(_session: string, onSelection: (value: Mater
     dispose() { previewSelection = undefined; fixture.markedTabs = []; },
   };
 }
+
+const panelState: PanelState = { sidebarMode: "per-page", tabBindings: {}, explicitOpen: false };
+const bindings: PageBindings = { tabBindings: panelState.tabBindings, previousBindings: {} };
+let activeRef: TrackedPageRef | undefined;
+export async function getPanelState() { return structuredClone(panelState); }
+export async function bindPageSession(pages: Pick<TrackedPageRef, "tabId" | "url">[], id: string, options: PageBindingOptions = {}) {
+  for (const page of pages) {
+    const key = pageBindingKey(page.tabId, page.url);
+    if (key) setPageBinding(bindings, key, id, options.temporary === true);
+  }
+  if (options.meaningful) panelState.lastMeaningfulSessionId = id;
+  emit();
+}
+export async function unbindPage(tabId: number, url: string, sharedSessionId?: string) {
+  const key = pageBindingKey(tabId, url);
+  if (key && removePageBinding(bindings, key, sharedSessionId)) emit();
+}
+export async function setMeaningfulSession(id: string) { panelState.lastMeaningfulSessionId = id; }
+export async function recordActivePage(page: TrackedPageRef) {
+  if (activeRef && pageBindingKey(page.tabId, page.url) !== pageBindingKey(activeRef.tabId, activeRef.url)) panelState.previousPage = activeRef;
+  activeRef = page;
+  return { previousPage: panelState.previousPage };
+}
+export async function setSidebarMode(sidebarMode: SidebarMode) { panelState.sidebarMode = sidebarMode; emit(); return { sidebarMode }; }
