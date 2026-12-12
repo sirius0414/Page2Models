@@ -28,12 +28,14 @@ interface Crop {
 }
 interface Panel {
   port: chrome.runtime.Port;
+  closed: boolean;
   windowId?: number;
   current?: DocumentIdentity;
   pages: DocumentIdentity[];
   crop?: Crop;
   revision: number;
   links: Map<number, DocumentLink>;
+  flushes: Map<string, DocumentLink>;
 }
 
 /** Validate viewport coordinates from the isolated document before using privileged pixels. */
@@ -54,10 +56,23 @@ function sameViewport(a: Viewport, b: Viewport | undefined) {
 }
 
 export function createSidebarWorker(api: typeof chrome, access: PageAccess) {
-  let panel: Panel | undefined;
+  const panels = new Map<number, Panel>();
   const send = (port: chrome.runtime.Port | undefined, value: object) => { try { port?.postMessage(value); } catch { /* closed */ } };
   const safeError = (error: unknown) => error instanceof Error && /^page_[a-z_]+$/.test(error.message) ? error.message : "page_read_failed";
+  const liveSelectionErrors = new Set([
+    "selection_unsupported", "selection_changed",
+    "page_budget_exceeded", "page_node_budget_exceeded", "page_read_failed",
+  ]);
+  const liveSelectionError = (error: unknown) =>
+    error instanceof Error && liveSelectionErrors.has(error.message) ? error.message : undefined;
 
+  function cancelFlushes(owner: Panel, link?: DocumentLink) {
+    for (const [id, target] of owner.flushes) {
+      if (link && target !== link) continue;
+      owner.flushes.delete(id);
+      if (!owner.closed) send(owner.port, { type: "selection_flushed", id, unchanged: true });
+    }
+  }
   function stopCrop(owner: Panel, value?: SidebarScreenshot, code?: string) {
     const crop = owner.crop;
     if (!crop) return;
@@ -70,14 +85,18 @@ export function createSidebarWorker(api: typeof chrome, access: PageAccess) {
   function drop(owner: Panel, link: DocumentLink) {
     if (owner.links.get(link.identity.tabId) !== link) return;
     owner.links.delete(link.identity.tabId);
+    cancelFlushes(owner, link);
     if (owner.crop?.link === link) stopCrop(owner, undefined, "page_document_changed");
     if (link.observe) send(owner.port, { type: "selection", material: null });
     send(link.port, { type: "close" });
     link.port?.disconnect();
   }
   function close(owner: Panel) {
-    if (panel === owner) panel = undefined;
+    if (owner.closed) return;
+    owner.closed = true;
+    if (owner.windowId !== undefined && panels.get(owner.windowId) === owner) panels.delete(owner.windowId);
     owner.revision++;
+    owner.flushes.clear();
     stopCrop(owner);
     for (const link of owner.links.values()) drop(owner, link);
   }
@@ -95,7 +114,7 @@ export function createSidebarWorker(api: typeof chrome, access: PageAccess) {
         }
       }
     } catch { /* missing cache entry uses the page-local fallback */ }
-    if (panel === owner && owner.links.get(link.identity.tabId) === link && link.mark) send(link.port, { type: "favicon", image, revision });
+    if (!owner.closed && owner.links.get(link.identity.tabId) === link && link.mark) send(link.port, { type: "favicon", image, revision });
   }
 
   async function reconcile(owner: Panel) {
@@ -107,7 +126,7 @@ export function createSidebarWorker(api: typeof chrome, access: PageAccess) {
       if (!next || !sameDocument(next, link.identity)) drop(owner, link);
     }
     await Promise.all([...wanted.values()].map(async identity => {
-      const active = () => panel === owner && owner.revision === revision;
+      const active = () => !owner.closed && owner.revision === revision;
       try {
         const page = await access.info(identity);
         const tab = await api.tabs.get(identity.tabId);
@@ -124,6 +143,7 @@ export function createSidebarWorker(api: typeof chrome, access: PageAccess) {
           if (link.mark !== mark || link.observe !== observe) {
             if (link.observe && !observe) {
               link.selectionRevision++;
+              cancelFlushes(owner, link);
               send(owner.port, { type: "selection", material: null });
             }
             link.mark = mark;
@@ -146,25 +166,32 @@ export function createSidebarWorker(api: typeof chrome, access: PageAccess) {
     }));
   }
 
-  async function sampleSelection(owner: Panel, link: DocumentLink, hasRange: boolean) {
+  async function sampleSelection(owner: Panel, link: DocumentLink, hasRange: boolean): Promise<{ material: MaterialSnapshot | null; error?: string; stale?: boolean }> {
     const revision = ++link.selectionRevision;
-    const current = () => panel === owner && owner.links.get(link.identity.tabId) === link &&
+    const current = () => !owner.closed && owner.links.get(link.identity.tabId) === link &&
       link.observe && revision === link.selectionRevision;
-    if (!current()) return;
+    if (!current()) return { material: null, stale: true };
     if (!hasRange) {
       send(owner.port, { type: "selection", material: null });
-      return;
+      return { material: null };
     }
     try {
       await access.readable(link.identity, true);
       const material = await access.selection(link.identity);
       await access.readable(link.identity, true);
-      if (current()) send(owner.port, { type: "selection", material });
-    } catch { if (current()) send(owner.port, { type: "selection", material: null }); }
+      if (!current()) return { material: null, stale: true };
+      send(owner.port, { type: "selection", material });
+      return { material };
+    } catch (error) {
+      if (!current()) return { material: null, stale: true };
+      const code = liveSelectionError(error);
+      send(owner.port, code ? { type: "selection", material: null, error: code } : { type: "selection", material: null });
+      return { material: null, ...(code ? { error: code } : {}) };
+    }
   }
 
   async function verifiedCrop(owner: Panel, crop: Crop) {
-    if (owner.crop !== crop || panel !== owner || !access.captureGesture(crop.link.identity)) throw new Error("page_capture_gesture_required");
+    if (owner.crop !== crop || owner.closed || !access.captureGesture(crop.link.identity)) throw new Error("page_capture_gesture_required");
     await access.readable(crop.link.identity, true);
     const [active] = await api.tabs.query({ windowId: owner.windowId, active: true });
     if (owner.crop !== crop || active?.id !== crop.link.identity.tabId) throw new Error("page_document_changed");
@@ -177,11 +204,11 @@ export function createSidebarWorker(api: typeof chrome, access: PageAccess) {
     // Granting a new page and the panel metadata refresh can finish in either order.
     if (!owner.links.get(identity.tabId)?.port) await reconcile(owner);
     const deadline = Date.now() + 2500;
-    while (panel === owner && !owner.links.get(identity.tabId)?.port && Date.now() < deadline) {
+    while (!owner.closed && !owner.links.get(identity.tabId)?.port && Date.now() < deadline) {
       await new Promise(resolve => setTimeout(resolve, 25));
     }
     const link = owner.links.get(identity.tabId);
-    if (!link?.port || !sameDocument(link.identity, identity) || panel !== owner ||
+    if (!link?.port || !sameDocument(link.identity, identity) || owner.closed ||
         !owner.current || !sameDocument(owner.current, identity)) {
       throw new Error("page_document_changed");
     }
@@ -242,7 +269,8 @@ export function createSidebarWorker(api: typeof chrome, access: PageAccess) {
   }
 
   function sourcePort(port: chrome.runtime.Port, token: string) {
-    const owner = panel, sender = port.sender;
+    const sender = port.sender;
+    const owner = sender?.tab?.windowId === undefined ? undefined : panels.get(sender.tab.windowId);
     const link = sender?.tab?.id === undefined ? undefined : owner?.links.get(sender.tab.id);
     if (!owner || !link || link.token !== token || sender?.id !== api.runtime.id || sender.frameId !== 0 ||
       sender.documentId !== link.identity.documentId || sender.url !== link.identity.url || sender.tab?.windowId !== owner.windowId) {
@@ -253,13 +281,27 @@ export function createSidebarWorker(api: typeof chrome, access: PageAccess) {
     refreshLink(link);
     port.onDisconnect.addListener(() => { if (owner.links.get(link.identity.tabId) === link) drop(owner, link); });
     port.onMessage.addListener(message => {
-      if (owner !== panel || owner.links.get(link.identity.tabId) !== link) return;
+      if (owner.closed || owner.links.get(link.identity.tabId) !== link) return;
       if (message.type === "favicon_request" && link.mark && Number.isSafeInteger(message.revision)) {
         void sendFavicon(owner, link, message.revision);
         return;
       }
       if (message.type === "selection") {
         void sampleSelection(owner, link, message.hasRange === true);
+        return;
+      }
+      if (message.type === "selection_probe_result" && typeof message.id === "string") {
+        if (owner.flushes.get(message.id) !== link) return;
+        owner.flushes.delete(message.id);
+        if (message.unchanged === true || !link.observe) {
+          send(owner.port, { type: "selection_flushed", id: message.id, unchanged: true });
+          return;
+        }
+        void sampleSelection(owner, link, message.hasRange === true).then(result => {
+          if (owner.closed) return;
+          if (result.stale) send(owner.port, { type: "selection_flushed", id: message.id, unchanged: true });
+          else send(owner.port, { type: "selection_flushed", id: message.id, material: result.material, ...(result.error ? { error: result.error } : {}) });
+        });
         return;
       }
       const crop = owner.crop;
@@ -288,25 +330,40 @@ export function createSidebarWorker(api: typeof chrome, access: PageAccess) {
         port.disconnect();
         return;
       }
-      if (panel) {
-        const previous = panel;
-        close(previous);
-      }
-      const owner: Panel = { port, pages: [], links: new Map(), revision: 0 };
-      panel = owner;
+      const owner: Panel = { port, closed: false, pages: [], links: new Map(), flushes: new Map(), revision: 0 };
       port.onDisconnect.addListener(() => close(owner));
       port.onMessage.addListener(message => {
-        if (panel !== owner) return;
+        if (owner.closed) return;
         if (message.type === "sync") {
-          if (!Number.isInteger(message.windowId) || !Array.isArray(message.pages) || message.pages.length > 100) return;
+          if (!Number.isSafeInteger(message.windowId) || message.windowId < 0 || (owner.windowId !== undefined && owner.windowId !== message.windowId) ||
+              !Array.isArray(message.pages) || message.pages.length > 100) return;
           try {
             const next = message.current ? snapshotDocumentIdentity(message.current) : undefined;
+            const pages = message.pages.map(snapshotDocumentIdentity);
+            const previous = panels.get(message.windowId);
+            if (previous && previous !== owner) {
+              close(previous);
+              send(previous.port, { type: "panel_replaced" });
+              previous.port.disconnect();
+            }
             if (owner.crop && (!next || !sameDocument(next, owner.crop.link.identity))) stopCrop(owner, undefined, "page_document_changed");
             owner.windowId = message.windowId;
+            panels.set(message.windowId, owner);
             owner.current = next;
-            owner.pages = message.pages.map(snapshotDocumentIdentity);
+            owner.pages = pages;
+            send(port, { type: "ready" });
             void reconcile(owner);
           } catch { /* invalid request */ }
+        }
+        if (message.type === "selection_flush" && typeof message.id === "string" && message.id.length <= 200) {
+          const link = owner.current ? owner.links.get(owner.current.tabId) : undefined;
+          if (!link || !link.observe || !link.port || !sameDocument(link.identity, owner.current!) || owner.flushes.size >= 16) {
+            send(port, { type: "selection_flushed", id: message.id, unchanged: true });
+            return;
+          }
+          owner.flushes.set(message.id, link);
+          send(link.port, { type: "selection_probe", id: message.id });
+          return;
         }
         if (message.type === "crop_start" && typeof message.id === "string") {
           void startCrop(owner, message.identity, message.id).catch(error => {
@@ -320,22 +377,28 @@ export function createSidebarWorker(api: typeof chrome, access: PageAccess) {
     });
   }
   function invalidateTab(tabId: number) {
-    if (!panel) return;
-    const link = panel.links.get(tabId);
-    if (link) drop(panel, link);
-    panel.revision++;
+    for (const panel of panels.values()) {
+      const link = panel.links.get(tabId);
+      if (link || panel.current?.tabId === tabId || panel.pages.some(page => page.tabId === tabId)) panel.revision++;
+      if (link) drop(panel, link);
+    }
   }
   function invalidateOrigins(matches: (origin: string) => boolean) {
-    if (panel) for (const link of panel.links.values()) if (matches(new URL(link.identity.url).origin)) invalidateTab(link.identity.tabId);
+    for (const panel of panels.values()) for (const link of panel.links.values()) {
+      if (matches(new URL(link.identity.url).origin)) { panel.revision++; drop(panel, link); }
+    }
   }
   function activation(windowId?: number, tabId?: number) {
-    if (!panel || windowId !== undefined && windowId !== panel.windowId) return;
-    if (panel.crop && (tabId === undefined || tabId !== panel.crop.link.identity.tabId)) stopCrop(panel, undefined, "page_document_changed");
-    for (const link of panel.links.values()) if (link.observe && link.identity.tabId !== tabId) {
-      link.observe = false;
-      link.selectionRevision++;
-      refreshLink(link);
-      send(panel.port, { type: "selection", material: null });
+    for (const panel of panels.values()) {
+      if (windowId !== undefined && windowId !== panel.windowId) continue;
+      if (panel.crop && (tabId === undefined || tabId !== panel.crop.link.identity.tabId)) stopCrop(panel, undefined, "page_document_changed");
+      for (const link of panel.links.values()) if (link.observe && link.identity.tabId !== tabId) {
+        link.observe = false;
+        link.selectionRevision++;
+        cancelFlushes(panel, link);
+        refreshLink(link);
+        send(panel.port, { type: "selection", material: null });
+      }
     }
   }
   return { install, invalidateTab, invalidateOrigins, activation };

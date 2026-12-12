@@ -42,10 +42,13 @@ export function installSidebarDocument(identity: DocumentIdentity, token: string
   const instance = { token, close };
   port.onDisconnect.addListener(close);
   window.addEventListener("pagehide", close, options);
+  function currentHasRange(): boolean {
+    const selection = getSelection();
+    return !!selection && !selection.isCollapsed && !!selection.rangeCount;
+  }
   function sample() {
     if (!observe || endCrop || location.href !== identity.url || document.hidden) return;
-    const selection = getSelection();
-    post({ type: "selection", hasRange: !!selection && !selection.isCollapsed && !!selection.rangeCount });
+    post({ type: "selection", hasRange: currentHasRange() });
   }
   document.addEventListener("selectionchange", () => {
     clearTimeout(timer);
@@ -148,7 +151,7 @@ export function installSidebarDocument(identity: DocumentIdentity, token: string
       .surface.empty { background: #141a2938 }
       .box {
         position: absolute; box-sizing: border-box; outline: 2px solid #859dff;
-        box-shadow: 0 0 0 9999px #141a2952; cursor: move;
+        box-shadow: 0 0 9px 2px #98a3ef99, 0 0 0 9999px #141a2952; cursor: move;
       }
       .box[hidden] { display: none }
       .handle {
@@ -163,6 +166,17 @@ export function installSidebarDocument(identity: DocumentIdentity, token: string
       button { font: inherit; cursor: pointer; border: 0; border-radius: 14px; padding: 5px 10px; color: white; background: #464d61 }
       button:first-of-type { background: #536dd9 }
       button:disabled { opacity: .45 }
+      .surface { animation: overlay-in 140ms ease-out }
+      .toolbar { animation: toolbar-in 240ms cubic-bezier(.22,1.16,.36,1) }
+      .handle, button { transition: transform 140ms ease-out, background-color 140ms }
+      .handle:hover { transform: translate(-50%, -50%) scale(1.15); background: #e4eaff }
+      button:enabled:hover { transform: scale(1.04) }
+      button:enabled:active { transform: scale(.97) }
+      @keyframes overlay-in { from { opacity: 0 } }
+      @keyframes toolbar-in { from { opacity: 0; translate: 0 7px } }
+      @media (prefers-reduced-motion: reduce) {
+        *, *::before, *::after { animation: none !important; transition: none !important }
+      }
     `;
     const surface = document.createElement("div");
     surface.className = "surface empty";
@@ -290,6 +304,13 @@ export function installSidebarDocument(identity: DocumentIdentity, token: string
       if (observe !== next) {
         observe = next;
         if (observe) sample();
+      }
+    } else if (message.type === "selection_probe" && typeof message.id === "string") {
+      clearTimeout(timer);
+      if (!observe || endCrop || location.href !== identity.url || document.hidden) {
+        post({ type: "selection_probe_result", id: message.id, unchanged: true });
+      } else {
+        post({ type: "selection_probe_result", id: message.id, hasRange: currentHasRange() });
       }
     } else if (message.type === "viewport") post({ type: "viewport", id: message.id, viewport: viewport() });
     else if (message.type === "crop_start") startCrop(message.id);
