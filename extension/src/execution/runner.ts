@@ -37,7 +37,7 @@ export interface ExecuteContext {
 /** Completion resolves the provider work; the runner still commits the final turn event. */
 export type ExecuteTurn = (context: ExecuteContext) => Promise<void>;
 
-/** In-memory coordination state for the single active request and its ordered write queue. */
+/** Each session has its own cancellation signal, output buffer and ordered write queue. */
 interface ActiveRun {
   input: TurnInput;
   controller: AbortController;
@@ -55,7 +55,7 @@ interface ActiveRun {
 
 /** The executor may perform I/O, but only the runner commits task state. */
 export class TaskRunner {
-  #active?: ActiveRun;
+  #active = new Map<string, ActiveRun>();
   #disposed = false;
   private readonly clock: () => number;
   constructor(private readonly options: {
@@ -68,12 +68,14 @@ export class TaskRunner {
   }) { this.clock = options.clock ?? Date.now; }
 
   /** Includes the final persistence phase, preventing a new turn from overtaking it. */
-  get busy(): boolean { return !!this.#active; }
+  get busy(): boolean { return this.#active.size > 0; }
+  isRunning(sessionId: string): boolean { return this.#active.has(sessionId); }
+  runningSessionIds(): string[] { return [...this.#active.keys()]; }
 
   /** Mark work left by a previous execution context interrupted before accepting new work. */
   async recover(): Promise<TurnRecord[]> {
     this.options.owner.assertHeld();
-    if (this.#active) throw new ExecutionError("execution_busy");
+    if (this.busy) throw new ExecutionError("execution_busy");
     const turns = await this.options.repository.interruptPending(this.clock());
     for (const turn of turns) this.notify(turn);
     return turns;
@@ -88,40 +90,44 @@ export class TaskRunner {
       input = snapshotInput(raw);
       if (isLegacyAccountConnection(input.binding.connectionRevisionId)) throw new ExecutionError("legacy_connection_read_only");
     } catch (error) { return Promise.reject(error); }
-    if (this.#active) {
-      if (this.#active.input.requestId === input.requestId && JSON.stringify(this.#active.input) === JSON.stringify(input)) return this.#active.promise;
-      return Promise.reject(new ExecutionError(this.#active.input.requestId === input.requestId ? "request_id_conflict" : "execution_busy"));
+    for (const active of this.#active.values()) {
+      if (active.input.requestId !== input.requestId) continue;
+      if (JSON.stringify(active.input) === JSON.stringify(input)) return active.promise;
+      return Promise.reject(new ExecutionError("request_id_conflict"));
     }
+    if (this.isRunning(input.sessionId)) return Promise.reject(new ExecutionError("execution_busy"));
     const active: ActiveRun = {
       input, controller: new AbortController(), buffer: "", received: 0,
       writes: Promise.resolve(), writeFailed: false, budgetExceeded: false, acceptingDeltas: false,
       promise: undefined as unknown as Promise<TurnRecord>,
     };
-    this.#active = active;
+    this.#active.set(input.sessionId, active);
     active.promise = this.perform(active, execute).finally(() => {
       clearTimeout(active.timer);
-      if (this.#active === active) this.#active = undefined;
+      if (this.#active.get(input.sessionId) === active) this.#active.delete(input.sessionId);
     });
     return active.promise;
   }
 
   /** Abort immediately; the execution pipeline flushes prior text and commits cancellation. */
-  cancel(): void {
-    const active = this.#active;
-    if (!active || active.stop || (active.turn && isTerminal(active.turn.status))) return;
-    active.stop = "cancelled";
+  cancel(sessionId?: string): void {
+    for (const active of this.#active.values()) {
+      if (sessionId === undefined || sessionId === active.input.sessionId) this.stop(active, "cancelled");
+    }
+  }
+
+  private stop(active: ActiveRun, reason: "cancelled" | "interrupted"): void {
+    if (active.stop || (active.turn && isTerminal(active.turn.status))) return;
+    active.stop = reason;
     active.controller.abort();
   }
 
   /** Permanently stop this runner and wait for interrupted work to finish its history writes. */
   async dispose(): Promise<void> {
     this.#disposed = true;
-    const active = this.#active;
-    if (active && !active.stop && !(active.turn && isTerminal(active.turn.status))) {
-      active.stop = "interrupted";
-      active.controller.abort();
-    }
-    await active?.promise.catch(() => {});
+    const runs = [...this.#active.values()];
+    for (const active of runs) this.stop(active, "interrupted");
+    await Promise.allSettled(runs.map(active => active.promise));
   }
 
   /** Observers receive copies so rendering cannot mutate the authoritative turn. */
@@ -204,10 +210,10 @@ export class TaskRunner {
         signal: active.controller.signal,
         turn: structuredClone(active.turn),
         onActivity: () => {
-          if (this.#active === active && !active.controller.signal.aborted && owner.held && !isTerminal(active.turn!.status)) this.notify(active.turn!);
+          if (this.#active.get(active.input.sessionId) === active && !active.controller.signal.aborted && owner.held && !isTerminal(active.turn!.status)) this.notify(active.turn!);
         },
         onDelta: text => {
-          if (!active.acceptingDeltas || this.#active !== active || active.controller.signal.aborted || active.stop || !owner.held || isTerminal(active.turn!.status)) return;
+          if (!active.acceptingDeltas || this.#active.get(active.input.sessionId) !== active || active.controller.signal.aborted || active.stop || !owner.held || isTerminal(active.turn!.status)) return;
           if (typeof text !== "string") { active.controller.abort(); return; }
           active.received += text.length;
           if (active.received > 1_000_000) { active.budgetExceeded = true; active.controller.abort(); return; }
