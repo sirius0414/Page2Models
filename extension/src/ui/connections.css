@@ -53,7 +53,10 @@
 .connection-editor { margin: 0; }
 .connection-editor > label:not(.check-label) { margin-top: 16px; color: var(--text); }
 .connection-editor .hint, .connection-credential-form .hint { font-size: 11px; margin-top: 6px; }
-.connection-editor input[aria-invalid="true"] { border-color: var(--danger, var(--text)); }
+.connection-model-heading { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 10px; margin: 16px 0 6px; }
+.connection-model-heading label { margin: 0; color: var(--text); }
+.connection-model-mode { margin-top: 6px; }
+.connection-editor :is(input, select)[aria-invalid="true"] { border-color: var(--danger, var(--text)); }
 .connection-field-error { margin: 5px 0 0; color: var(--danger, var(--text)); font-size: 11px; }
 .connection-advanced { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border); }
 .connection-advanced summary { color: var(--muted); font-size: 12px; cursor: pointer; }

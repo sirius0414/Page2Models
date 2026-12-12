@@ -1,12 +1,20 @@
 /** Connection settings separate durable configuration from privately stored credentials. */
 import React, { useEffect, useRef, useState } from "react";
-import { ConnectionStore, ExtensionCredentialStore, createConnectionRevision, connectionEndpoint, credentials,
-  isHttpIpv6Loopback, isLegacyAccountConnection, isReadOnlyConnection, normalizeBaseUrl, type ConnectionRevision } from "../providers/connections";
+import { ConnectionStore, createConnectionRevision, credentials,
+  isHttpIpv6Loopback, isLegacyAccountConnection, isReadOnlyConnection, normalizeApiKey, normalizeBaseUrl, type ConnectionRevision } from "../providers/connections";
+import { fetchModelIds, ModelListError } from "../providers/model-list";
+import { permissionPattern } from "../pages/policy";
 
 export const connectionStore = new ConnectionStore();
 // Internal navigation preserves forms while the execution page stays mounted.
 type ConnectionScreen = { type: "list" } | { type: "form" } | { type: "detail"; id: string };
 type FormErrors = Partial<Record<"label" | "baseUrl" | "modelId" | "key", string>>;
+const emptyLookup = { ids: [] as string[], loading: false, manual: false, message: "" };
+const lookupErrors = {
+  authentication: "服务拒绝访问模型列表，请检查 API Key 和权限。",
+  unsupported: "此服务未提供兼容的模型列表。",
+  failed: "获取模型列表失败，请检查 API 根地址和网络。",
+};
 const protocolLabel = (protocol: ConnectionRevision["protocol"]) => protocol === "responses" ? "Responses API" : "Chat Completions API";
 const ipv6Hint = "本机 HTTP 服务请使用 http://127.0.0.1 或 http://localhost（浏览器扩展 CSP 不支持 IPv6 字面量）。";
 
@@ -14,18 +22,27 @@ function connectionStatus(connection: ConnectionRevision, detail = false): strin
   if (connection.deleted) return "已删除";
   if (isReadOnlyConnection(connection)) return "仅可查看历史";
   if (!credentials.has(connection.id)) return "待恢复密钥";
-  return detail ? "密钥已配置 · 服务未验证" : "密钥已配置";
+  return detail ? "密钥已配置 · 尚未测试模型调用" : "密钥已配置";
 }
 
-/** Reuse credential validation in a disposable store without modifying active credentials. */
 function keyError(value: string): string | undefined {
-  try { const temporary = new ExtensionCredentialStore(); temporary.set("validation", value); temporary.clear(); }
+  try { normalizeApiKey(value); }
   catch { return "请填写有效密钥，不能包含换行或超过长度限制。"; }
 }
-/** Request host access from a user gesture; reject environments without extension permissions. */
-function requestOrigins(origins: string[]): Promise<boolean> {
+function serviceErrors(baseUrl: string, key: string): FormErrors {
+  const errors: FormErrors = {};
+  try {
+    if (isHttpIpv6Loopback(new URL(baseUrl))) errors.baseUrl = ipv6Hint;
+    else normalizeBaseUrl(baseUrl);
+  } catch { errors.baseUrl = "请填写 HTTPS 根地址（本机 HTTP 请使用 localhost 或 127.0.0.1），不能包含凭据、查询参数或片段。"; }
+  const credentialError = keyError(key);
+  if (credentialError) errors.key = credentialError;
+  return errors;
+}
+/** Request host access directly from the lookup, save or restore gesture. */
+function requestApiAccess(baseUrl: string): Promise<boolean> {
   if (typeof chrome === "undefined" || !chrome.permissions?.request) return Promise.reject(new Error("extension_required"));
-  return chrome.permissions.request({ origins });
+  return chrome.permissions.request({ origins: [permissionPattern(new URL(baseUrl).origin)] });
 }
 /** Decorative provider marker; adjacent text supplies the accessible label. */
 function ProviderIcon() {
@@ -45,6 +62,9 @@ export function ConnectionsSettings({ connections, selected, busy, onSelect, onS
   const [label, setLabel] = useState("");
   const [baseUrl, setBaseUrl] = useState("");
   const [modelId, setModelId] = useState("");
+  const [lookup, setLookup] = useState(emptyLookup);
+  const lookupRequest = useRef<AbortController | null>(null);
+  const showModelList = lookup.ids.length > 0 && !lookup.manual;
   const [key, setKey] = useState("");
   const [restoreKey, setRestoreKey] = useState("");
   const [toolsEnabled, setToolsEnabled] = useState(false);
@@ -64,12 +84,16 @@ export function ConnectionsSettings({ connections, selected, busy, onSelect, onS
   const search = query.trim().toLocaleLowerCase();
   const filtered = available.filter(item => [item.label, item.modelId, item.baseUrl, protocolLabel(item.protocol)].join(" ").toLocaleLowerCase().includes(search));
 
+  // The settings panel stays mounted when hidden or when another window takes ownership.
+  useEffect(() => {
+    if (busy && lookupRequest.current) resetLookup();
+    return () => lookupRequest.current?.abort();
+  }, [busy]);
   // The request counter lets repeated recovery links reopen the same connection detail.
   useEffect(() => {
     if (focusConnection) {
       const id = focusConnection.id;
-      setScreen(id && !isLegacyAccountConnection(id) ? { type: "detail", id } : { type: "list" });
-      setError(""); setRestoreKey("");
+      navigate(id && !isLegacyAccountConnection(id) ? { type: "detail", id } : { type: "list" });
     }
   }, [focusConnection?.id, focusConnection?.request]);
   // Move focus into a detail/form or back to the list action after internal navigation.
@@ -81,7 +105,51 @@ export function ConnectionsSettings({ connections, selected, busy, onSelect, onS
 
   /** Clear transient errors and restoration secrets when moving between screens. */
   function navigate(next: ConnectionScreen) {
+    resetLookup();
     setScreen(next); setError(""); setFieldErrors({}); setRestoreKey("");
+  }
+  function resetLookup() {
+    lookupRequest.current?.abort();
+    lookupRequest.current = null;
+    setLookup(emptyLookup);
+  }
+  function changeServiceField(field: "baseUrl" | "key", value: string) {
+    if (showModelList && lookup.ids.includes(modelId)) setModelId("");
+    resetLookup();
+    if (field === "baseUrl") setBaseUrl(value);
+    else setKey(value);
+  }
+  function changeModel(value: string) {
+    setModelId(value);
+    if (fieldErrors.modelId) setFieldErrors(({ modelId: _, ...rest }) => rest);
+  }
+  async function loadModels() {
+    if (disabled || lookupRequest.current) return;
+    const errors = serviceErrors(baseUrl, key);
+    setFieldErrors(errors); setError("");
+    if (Object.keys(errors).length) return;
+    const request = new AbortController();
+    lookupRequest.current = request;
+    setLookup(previous => ({ ...previous, loading: true, message: "" }));
+    let timeout: AbortSignal | undefined;
+    try {
+      const granted = await requestApiAccess(baseUrl);
+      if (request.signal.aborted) return;
+      if (!granted) {
+        setLookup({ ...emptyLookup, message: "未获得 API 地址访问权限。可重新获取列表，或手动填写模型 ID。" });
+        return;
+      }
+      timeout = AbortSignal.timeout(15_000);
+      const ids = await fetchModelIds(baseUrl, key, AbortSignal.any([request.signal, timeout]));
+      if (request.signal.aborted) return;
+      setLookup({ ...emptyLookup, ids, message: ids.length ? "" : "服务未返回可选模型，请手动填写模型 ID。" });
+    } catch (cause) {
+      if (request.signal.aborted) return;
+      const reason = timeout?.aborted ? "获取模型列表超时。" : lookupErrors[cause instanceof ModelListError ? cause.code : "failed"];
+      setLookup({ ...emptyLookup, message: reason + "也可手动填写模型 ID。" });
+    } finally {
+      if (lookupRequest.current === request) lookupRequest.current = null;
+    }
   }
   /** Prepare a new revision or copy while retaining an unfinished draft for the same source. */
   function openForm(source?: ConnectionRevision) {
@@ -97,23 +165,17 @@ export function ConnectionsSettings({ connections, selected, busy, onSelect, onS
   function saveConnection(event: React.FormEvent) {
     event.preventDefault();
     if (disabled) return;
-    const errors: FormErrors = {};
+    const errors = serviceErrors(baseUrl, key);
     if (!label.trim() || label.length > 100) errors.label = "请填写连接名称，最多 100 个字符。";
     if (!modelId.trim() || modelId.length > 200) errors.modelId = "请填写服务支持的模型 ID，最多 200 个字符。";
-    try {
-      if (isHttpIpv6Loopback(new URL(baseUrl))) errors.baseUrl = ipv6Hint;
-      else normalizeBaseUrl(baseUrl);
-    } catch { errors.baseUrl = "请填写 HTTPS 根地址（本机 HTTP 请使用 localhost 或 127.0.0.1），不能包含凭据、查询参数或片段。"; }
-    const credentialError = keyError(key);
-    if (credentialError) errors.key = credentialError;
     setFieldErrors(errors); setError("");
     if (Object.keys(errors).length) return;
     let revision: ConnectionRevision;
     try { revision = createConnectionRevision({ label: label.trim(), protocol: "responses", baseUrl: baseUrl.trim(), modelId: modelId.trim(), toolsEnabled }); }
     catch { setError("连接信息无效，请检查名称、地址和模型。"); return; }
-    const endpoint = new URL(connectionEndpoint(revision));
+    if (lookupRequest.current) resetLookup();
     // Request in the submit gesture, before asynchronous work.
-    const permission = requestOrigins([`${endpoint.protocol}//${endpoint.hostname}/*`]);
+    const permission = requestApiAccess(revision.baseUrl);
     setSaving(true);
     void permission.then(async granted => {
       if (!granted) { setError("未授予 API 地址访问权限，连接尚未保存。"); return; }
@@ -124,7 +186,7 @@ export function ConnectionsSettings({ connections, selected, busy, onSelect, onS
       if (makeDefault) onSelect(revision.id);
       setLabel(""); setBaseUrl(""); setModelId(""); setKey(""); setToolsEnabled(false); setFormSource(undefined);
       navigate({ type: "detail", id: revision.id });
-      onNotice("连接已保存，尚未验证服务可用性。当前对话保持原绑定。");
+      onNotice("连接已保存。可在新对话中试用此模型。");
     }).catch(() => setError("连接保存或浏览器授权失败，请检查扩展权限与存储后重试。"))
       .finally(() => setSaving(false));
   }
@@ -135,8 +197,7 @@ export function ConnectionsSettings({ connections, selected, busy, onSelect, onS
     const credentialError = keyError(restoreKey);
     if (credentialError) { setError(credentialError); return; }
     setError("");
-    const endpoint = new URL(connectionEndpoint(current));
-    const permission = requestOrigins([`${endpoint.protocol}//${endpoint.hostname}/*`]);
+    const permission = requestApiAccess(current.baseUrl);
     setSaving(true);
     void permission.then(async granted => {
       if (!granted) { setError("未授予原 API 地址访问权限，连接仍需恢复。"); return; }
@@ -197,12 +258,29 @@ export function ConnectionsSettings({ connections, selected, busy, onSelect, onS
         <p className="connection-page-description">{formSource ? "原连接保留；请为新配置填写密钥。" : "使用 API Key 连接支持 Responses API 的模型服务。"}</p>
         <label htmlFor="api-label">连接名称</label><input id="api-label" value={label} onChange={event => setLabel(event.target.value)} placeholder="例如：我的模型服务" disabled={disabled} maxLength={100} aria-invalid={!!fieldErrors.label} aria-describedby={fieldErrors.label ? "api-label-error" : undefined} />
         {fieldErrors.label && <p id="api-label-error" className="connection-field-error">{fieldErrors.label}</p>}
-        <label htmlFor="api-base">API 根地址</label><input id="api-base" type="url" value={baseUrl} onChange={event => setBaseUrl(event.target.value)} placeholder="https://api.example.com/v1" disabled={disabled} aria-invalid={!!fieldErrors.baseUrl} aria-describedby={fieldErrors.baseUrl ? "api-base-error" : "api-base-hint"} />
+        <label htmlFor="api-base">API 根地址</label><input id="api-base" type="url" value={baseUrl} onChange={event => changeServiceField("baseUrl", event.target.value)} placeholder="https://api.example.com/v1" disabled={disabled} aria-invalid={!!fieldErrors.baseUrl} aria-describedby={fieldErrors.baseUrl ? "api-base-error" : "api-base-hint"} />
         {fieldErrors.baseUrl ? <p id="api-base-error" className="connection-field-error">{fieldErrors.baseUrl}</p> : <p id="api-base-hint" className="hint">包含服务要求的 /v1 等路径。</p>}
-        <label htmlFor="api-model">模型 ID</label><input id="api-model" value={modelId} onChange={event => setModelId(event.target.value)} placeholder="填写服务提供的模型 ID" disabled={disabled} maxLength={200} aria-invalid={!!fieldErrors.modelId} aria-describedby={fieldErrors.modelId ? "api-model-error" : undefined} />
-        {fieldErrors.modelId && <p id="api-model-error" className="connection-field-error">{fieldErrors.modelId}</p>}
-        <label htmlFor="api-key">API Key</label><input id="api-key" type="password" autoComplete="off" value={key} onChange={event => setKey(event.target.value)} disabled={disabled} aria-invalid={!!fieldErrors.key} aria-describedby={fieldErrors.key ? "api-key-error" : "api-key-hint"} />
+        <label htmlFor="api-key">API Key</label><input id="api-key" type="password" autoComplete="off" value={key} onChange={event => changeServiceField("key", event.target.value)} disabled={disabled} aria-invalid={!!fieldErrors.key} aria-describedby={fieldErrors.key ? "api-key-error" : "api-key-hint"} />
         {fieldErrors.key ? <p id="api-key-error" className="connection-field-error">{fieldErrors.key}</p> : <p id="api-key-hint" className="hint">{retentionHint}</p>}
+        <div className="connection-model-heading">
+          <label htmlFor="api-model">模型 ID</label>
+          <button className="text-button" type="button" disabled={disabled || lookup.loading || !baseUrl.trim() || !key.trim()} onClick={() => void loadModels()}>
+            {lookup.loading ? "正在获取…" : lookup.ids.length ? "刷新模型列表" : "获取模型列表"}
+          </button>
+        </div>
+        {showModelList ? <select id="api-model" value={modelId} onChange={event => changeModel(event.target.value)} disabled={disabled}
+          aria-invalid={!!fieldErrors.modelId} aria-describedby={fieldErrors.modelId ? "api-model-error" : undefined}>
+          <option value="" disabled>请选择模型（{lookup.ids.length} 个）</option>
+          {modelId && !lookup.ids.includes(modelId) && <option value={modelId}>{modelId}（当前填写）</option>}
+          {lookup.ids.map(id => <option key={id} value={id}>{id}</option>)}
+        </select> : <input id="api-model" value={modelId} onChange={event => changeModel(event.target.value)} placeholder="手动填写模型 ID" disabled={disabled} maxLength={200}
+          aria-invalid={!!fieldErrors.modelId} aria-describedby={fieldErrors.modelId ? "api-model-error" : undefined} />}
+        {fieldErrors.modelId && <p id="api-model-error" className="connection-field-error">{fieldErrors.modelId}</p>}
+        {lookup.ids.length > 0 && <button className="text-button connection-model-mode" type="button" disabled={disabled || lookup.loading}
+          onClick={() => setLookup(previous => ({ ...previous, manual: !previous.manual }))}>{showModelList ? "手动填写" : "从列表选择"}</button>}
+        <div role="status" className={lookup.message ? "hint" : "sr-only"}>
+          {lookup.message || (lookup.loading ? "正在获取模型列表" : lookup.ids.length ? `已获取 ${lookup.ids.length} 个模型` : "")}
+        </div>
         <details className="connection-advanced"><summary>工具能力与请求地址</summary><label className="check-label"><input type="checkbox" checked={toolsEnabled} onChange={event => setToolsEnabled(event.target.checked)} disabled={disabled} />此服务支持 Responses 托管网页搜索</label><p className="hint">启用 Think 后可由此服务搜索网页，搜索费用遵循服务商规则。</p><p className="hint endpoint-preview">最终请求：{baseUrl.trim().replace(/\/+$/, "") || "API 根地址"}/responses</p></details>
         <label className="check-label connection-default-check"><input type="checkbox" checked={makeDefault} onChange={event => setMakeDefault(event.target.checked)} disabled={disabled} />设为新对话默认连接</label>
         {Object.keys(fieldErrors).length > 0 && <p className="connection-local-error" role="alert">请修正上方标出的连接信息。</p>}

@@ -1,4 +1,4 @@
-/** DOM-level regressions for connection recovery, form preservation, and edition-specific settings. */
+/** DOM-level regressions for connection recovery, form preservation, and credential settings. */
 import test, { afterEach, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import React, { act } from "react";
@@ -149,6 +149,118 @@ test("returning from an API form preserves its draft and does not persist creden
   assert.equal(storageWrites, 0);
   assert.equal(permissionRequests.length, 0);
   assert.equal(JSON.stringify(saved).includes("synthetic-draft-key"), false);
+});
+
+async function prepareModelLookup() {
+  await act(async () => root.render(React.createElement(ConnectionsSettings, props())));
+  await click("添加连接");
+  await fill("#api-base", "https://models.example.test:8443/proxy/v1/");
+  await fill("#api-key", "synthetic-lookup-key");
+}
+
+async function saveModelSelection() {
+  await act(async () => {
+    await click("保存连接");
+    await connectionStore.list();
+    await credentialVault.flush();
+  });
+  const [revision] = await connectionStore.list();
+  return revision;
+}
+
+test("model lookup asks for host access, lists models before the connection has a name, and saves the chosen ID", async t => {
+  const lookup = t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ data: [{ id: "small" }, { id: "large" }] }));
+  await prepareModelLookup();
+  assert.equal(lookup.mock.callCount(), 0);
+  allowPermission = false;
+  await click("获取模型列表");
+  assert.equal(lookup.mock.callCount(), 0);
+  assert.deepEqual(permissionRequests[0]?.origins, ["https://models.example.test/*"]);
+  assert.match(container.textContent ?? "", /权限/);
+
+  allowPermission = true;
+  await click("获取模型列表");
+  assert.equal(lookup.mock.callCount(), 1);
+  assert.equal(storageWrites, 0);
+  assert.deepEqual(credentialVault.entries(), []);
+  const picker = container.querySelector<HTMLSelectElement>("select#api-model");
+  assert.ok(picker);
+  assert.equal(picker.value, "");
+  const choice = [...picker.options].find(option => option.value === "large");
+  assert.ok(choice);
+  await act(async () => {
+    choice.selected = true;
+    picker.dispatchEvent(new window.Event("change", { bubbles: true }));
+  });
+  await fill("#api-label", "我的模型服务");
+  const revision = await saveModelSelection();
+  assert.equal(revision?.modelId, "large");
+  assert.equal(revision.baseUrl, "https://models.example.test:8443/proxy/v1");
+  assert.equal(credentials.get(revision.id), "synthetic-lookup-key");
+});
+
+test("switching to manual entry accepts an unlisted model and keeps it when returning to the catalog", async t => {
+  const lookup = t.mock.method(globalThis, "fetch", async () => Response.json({ data: [{ id: "listed" }] }));
+  await prepareModelLookup();
+  await click("获取模型列表");
+  await click("手动填写");
+  await fill("#api-model", "unlisted");
+  await click("从列表选择");
+  assert.equal(container.querySelector<HTMLSelectElement>("select#api-model")?.value, "unlisted");
+  assert.ok(container.querySelector('option[value="listed"]'));
+  assert.equal(lookup.mock.callCount(), 1);
+  await fill("#api-label", "自定义模型");
+  assert.equal((await saveModelSelection())?.modelId, "unlisted");
+});
+
+test("changing the key during model lookup prevents a late result from replacing the new list", async t => {
+  let finishFirst!: (response: Response) => void;
+  const pending = new Promise<Response>(resolve => { finishFirst = resolve; });
+  const lookup = t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ data: [{ id: "new-key-model" }] }));
+  lookup.mock.mockImplementationOnce(() => pending);
+  await prepareModelLookup();
+  await click("获取模型列表");
+  assert.equal(lookup.mock.callCount(), 1);
+  await fill("#api-key", "synthetic-new-key");
+  await click("获取模型列表");
+  assert.ok(container.querySelector('select#api-model option[value="new-key-model"]'));
+  await act(async () => { finishFirst(Response.json({ data: [{ id: "old-key-model" }] })); });
+  assert.ok(container.querySelector('select#api-model option[value="new-key-model"]'));
+  assert.equal(container.querySelector('option[value="old-key-model"]'), null);
+  await fill("#api-base", "https://second.example.test/v1");
+  assert.equal(container.querySelector("select#api-model"), null);
+  assert.ok(container.querySelector("input#api-model"));
+});
+
+for (const destination of ["connection list", "hidden settings panel"]) {
+  test(`leaving for the ${destination} before host permission resolves discards the pending lookup`, async t => {
+    let grant!: (allowed: boolean) => void;
+    const requested = new Promise<boolean>(resolve => { grant = resolve; });
+    const permission = t.mock.method(chrome.permissions, "request", () => requested);
+    const lookup = t.mock.method(globalThis, "fetch");
+    await prepareModelLookup();
+    await click("获取模型列表");
+    assert.equal(permission.mock.callCount(), 1);
+    if (destination === "connection list") await click(/全部连接/);
+    else await act(async () => root.render(React.createElement(ConnectionsSettings, { ...props(), busy: true })));
+    await act(async () => { grant(true); });
+    assert.equal(lookup.mock.callCount(), 0);
+    assert.equal(storageWrites, 0);
+  });
+}
+
+test("a service without a model catalog keeps the manual ID and permits saving it", async t => {
+  t.mock.method(globalThis, "fetch", async () => new Response("unsupported", { status: 404 }));
+  await prepareModelLookup();
+  await fill("#api-model", "private-model");
+  await click("获取模型列表");
+  assert.equal(container.querySelector<HTMLInputElement>("input#api-model")?.value, "private-model");
+  assert.match(container.textContent ?? "", /手动/);
+  await fill("#api-label", "手动配置");
+  const revision = await saveModelSelection();
+  assert.equal(revision?.modelId, "private-model");
 });
 
 test("denied API permission keeps the draft; retry saves a new revision without altering the bound connection", async () => {

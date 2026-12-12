@@ -986,7 +986,7 @@ function App() {
                 if (!value) setNotice("已移除本机保存的凭据，本次浏览器会话仍可继续使用。");
               })} />
             <ConnectionsSettings connections={connections} selected={connectionId} currentConnectionId={session ? selectedConnectionId : undefined} focusConnection={focusConnection}
-              busy={pending || running || !active || !ready} onSelect={selectDefaultConnection} onNotice={setNotice}
+              busy={view !== "settings" || settingsPage !== "connections" || pending || running || !active || !ready} onSelect={selectDefaultConnection} onNotice={setNotice}
               onSaved={async () => { setConnections(await connectionStore.list()); notify(); }} />
           </div>
           <div hidden={settingsPage !== "permissions"}>
