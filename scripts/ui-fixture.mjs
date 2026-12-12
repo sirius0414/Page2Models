@@ -8,8 +8,7 @@ import { fileURLToPath } from "node:url";
 
 // Resolve source paths relative to this script; the fixture output remains separate from production artifacts.
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const store = process.argv.includes("--store");
-const outdir = join(tmpdir(), "page2models-ui-fixture-" + (store ? "store" : "dev"));
+const outdir = join(tmpdir(), "page2models-ui-fixture");
 // Restrict the configurable server port to an unprivileged valid TCP port.
 const port = Number(process.env.PAGE2MODELS_UI_PORT ?? 4173);
 if (!Number.isSafeInteger(port) || port < 1024 || port > 65535) throw new Error("Invalid PAGE2MODELS_UI_PORT");
@@ -19,7 +18,7 @@ await build({
   entryPoints: { app: "extension/tests/fixtures/browser-entry.ts" },
   outdir, bundle: true, format: "esm", target: "chrome120", minify: false,
   sourcemap: false, legalComments: "eof",
-  define: { "process.env.NODE_ENV": '"production"', __STORE_EDITION__: String(store) },
+  define: { "process.env.NODE_ENV": '"production"' },
   // Substitute only the app-facing page bridge; the real UI, repository, and execution code still run.
   plugins: [{
     name: "offline-ui-page-fixture",
@@ -36,8 +35,8 @@ await build({
 const html = (await readFile(join(root, "extension/index.html"), "utf8"))
   .replace("<title>Page2Models</title>", "<title>Page2Models · OFFLINE UI FIXTURE</title>");
 await writeFile(join(outdir, "index.html"), html);
-// Serve the same policy as the packaged edition when the build is available.
-const policy = join(root, "extension", store ? "dist-store" : "dist", "privacy.html");
+// Serve the extension's packaged privacy policy when the build is available.
+const policy = join(root, "extension", "dist", "privacy.html");
 // CI can build the harness without starting a server or holding the process open.
 if (process.argv.includes("--build-only")) {
   console.log(`Rebuilt offline UI fixture: ${outdir}`);

@@ -4,7 +4,6 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ProtocolError } from "./auth/protocol";
 import { readSettings } from "./storage/local-value";
-import { storeEdition } from "./edition";
 import { credentialVault } from "./auth/credential-vault";
 import { sameSendTarget, SendConfirmation, type SendDisclosure, type SendTarget } from "./ui/send-disclosure";
 import { CredentialSettings } from "./ui/credential-settings";
@@ -53,6 +52,7 @@ let notify = () => {};
 let closing = false;
 let actionInFlight = false;
 const inExtension = typeof chrome !== "undefined" && !!chrome.runtime?.id;
+const buildVersion = inExtension ? chrome.runtime.getManifest?.().version_name : undefined;
 const hasPageBridge = inExtension && typeof chrome.runtime?.sendMessage === "function";
 const turnText: Record<TurnStatus, string> = {
   queued: "已保存，等待执行", running: "正在回答", completed: "已完成", cancelled: "已停止", failed: "请求失败", interrupted: "执行已中断，未自动重发",
@@ -980,11 +980,11 @@ function App() {
             <p className="settings-footnote">对话与草稿保存在本机。连接变更用于新对话。</p>
           </div>
           <div hidden={settingsPage !== "connections"}>
-            {!storeEdition && <CredentialSettings rememberDevice={rememberDevice} busy={pending || running || !active || !ready}
+            <CredentialSettings rememberDevice={rememberDevice} busy={pending || running || !active || !ready}
               onChange={value => action("storage", async () => {
                 await credentialVault.setRememberDevice(value); setRememberDevice(value);
                 if (!value) setNotice("已移除本机保存的凭据，本次浏览器会话仍可继续使用。");
-              })} />}
+              })} />
             <ConnectionsSettings connections={connections} selected={connectionId} currentConnectionId={session ? selectedConnectionId : undefined} focusConnection={focusConnection}
               busy={pending || running || !active || !ready} onSelect={selectDefaultConnection} onNotice={setNotice}
               onSaved={async () => { setConnections(await connectionStore.list()); notify(); }} />
@@ -1032,7 +1032,7 @@ function App() {
               <pre className="log" tabIndex={0}>{records.map(record => `${record.at} ${record.stage} ${record.result} ${record.code ?? ""}`).join("\n") || "尚无记录"}</pre>
               <button onClick={exportDiagnostics}>导出脱敏阶段记录</button>
               <p className="hint">日志仅记录阶段、时间和错误分类。关闭中的任务会在重新打开后标为中断，不会自动重发。</p>
-              <p className="build-info">Page2Models · {storeEdition ? "Chrome 商店版" : "开发版"}</p>
+              {buildVersion && <p className="build-info">Page2Models v{buildVersion}</p>}
             </div>
           </details>
           </div>

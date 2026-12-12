@@ -152,7 +152,7 @@ async function until(check: () => boolean, description: string) {
   assert.ok(check(), description);
 }
 
-async function sidebarFixture(t: TestContext, h: Awaited<ReturnType<typeof harness>>, storeEdition: boolean) {
+async function sidebarFixture(t: TestContext, h: Awaited<ReturnType<typeof harness>>) {
   // Node versions without Web Locks still exercise the panel owner and its release on close.
   if (!globalThis.navigator?.locks) {
     const previous = Object.getOwnPropertyDescriptor(globalThis, "navigator");
@@ -170,7 +170,7 @@ async function sidebarFixture(t: TestContext, h: Awaited<ReturnType<typeof harne
   }
   // Run the shipped React entry point with the real worker and IDB. Only the DOM, Chrome and model I/O are synthetic.
   const bundle = await build({ entryPoints: ["extension/src/app.tsx"], bundle: true, write: false, format: "iife",
-    loader: { ".css": "empty" }, define: { __STORE_EDITION__: String(storeEdition), "process.env.NODE_ENV": '"production"' } });
+    loader: { ".css": "empty" }, define: { "process.env.NODE_ENV": '"production"' } });
   const launch = new Function(bundle.outputFiles[0].text);
   let dialogs = 0, opened = 0;
   h.api.sidePanel.open = async () => { opened++; };
@@ -216,7 +216,7 @@ async function sidebarFixture(t: TestContext, h: Awaited<ReturnType<typeof harne
 
 test("the mounted sidebar confirms first send, directly submits follow-ups on reopen, and escalates Think", async t => {
   const h = await harness();
-  const fixture = await sidebarFixture(t, h, true);
+  const fixture = await sidebarFixture(t, h);
   const { openPanel } = fixture;
   const connection = createConnectionRevision({ label: "Offline API", protocol: "responses", modelId: "model",
     baseUrl: recipient, toolsEnabled: true });
@@ -293,13 +293,12 @@ test("the mounted sidebar confirms first send, directly submits follow-ups on re
   assert.equal(requests, 4);
 });
 
-for (const storeEdition of [false, true]) test(`legacy account history is read-only in the ${storeEdition ? "store" : "dev"} sidebar`, async t => {
+for (const connectionRevisionId of ["siwc", "siwc:old-account"]) test(`the sidebar opens legacy ${connectionRevisionId} history as read-only`, async t => {
   const h = await harness();
-  const fixture = await sidebarFixture(t, h, storeEdition);
+  const fixture = await sidebarFixture(t, h);
   const repo = await TurnRepository.open();
   t.after(() => repo.close());
   const sessionId = crypto.randomUUID();
-  const connectionRevisionId = storeEdition ? "siwc" : "siwc:old-account";
   const { turn } = await repo.startTurn({ sessionId, requestId: crypto.randomUUID(), prompt: "Historical question",
     binding: { ...binding, connectionRevisionId } });
   await advance(repo, await advance(repo, turn, "started"), "interrupted");
@@ -336,7 +335,8 @@ for (const storeEdition of [false, true]) test(`legacy account history is read-o
   assert.match(panel.document.querySelector(".settings-categories")!.textContent!, /API Key、服务地址与默认模型/);
   panel.document.querySelector<HTMLButtonElement>(".settings-category")!.click();
   await until(() => !panel.document.querySelector(".connections-manager")!.closest("[hidden]"), "API connections available");
-  assert.equal(!!panel.document.querySelector(".credential-settings"), !storeEdition);
+  const rememberDevice = panel.document.querySelector<HTMLInputElement>('.credential-settings input[type="checkbox"]');
+  assert.ok(rememberDevice && !rememberDevice.disabled);
   assert.doesNotMatch(panel.document.querySelector(".settings-view")!.textContent!, /使用 ChatGPT 登录|账号授权|退出并撤销会话|令牌与续期/);
 });
 
@@ -345,7 +345,7 @@ test("selected pages reuse consent independently and budget fallback records onl
   const otherOrigin = "https://other.example";
   h.tabs.set(2, { id: 2, active: false, windowId: 1, url: otherOrigin + "/b", title: "B", status: "complete" });
   h.frames.set(2, { url: otherOrigin + "/b", documentId: "doc-b", documentLifecycle: "active" });
-  const fixture = await sidebarFixture(t, h, true);
+  const fixture = await sidebarFixture(t, h);
   const connection = createConnectionRevision({ label: "Multi-page API", protocol: "responses", modelId: "model", baseUrl: recipient, toolsEnabled: false });
   await new ConnectionStore().save(connection);
   await credentialVault.open();

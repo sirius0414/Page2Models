@@ -1,6 +1,5 @@
 /** Connection settings separate durable configuration from privately stored credentials. */
 import React, { useEffect, useRef, useState } from "react";
-import { storeEdition } from "../edition";
 import { ConnectionStore, ExtensionCredentialStore, createConnectionRevision, connectionEndpoint, credentials,
   isHttpIpv6Loopback, isLegacyAccountConnection, isReadOnlyConnection, normalizeBaseUrl, type ConnectionRevision } from "../providers/connections";
 
@@ -39,7 +38,7 @@ export function ConnectionsSettings({ connections, selected, busy, onSelect, onS
   onSelect: (id: string) => void; onSaved: (connection?: ConnectionRevision) => Promise<void>; onNotice: (text: string) => void;
   currentConnectionId?: string; focusConnection?: { id: string; request: number };
 }) {
-  const retentionHint = !storeEdition ? "密钥默认保留到浏览器关闭，可在连接设置中选择「记住这台设备」。" : "密钥仅保留到本次浏览器会话结束。";
+  const retentionHint = "密钥默认保留到浏览器关闭，可在连接设置中选择「记住这台设备」。";
   const [screen, setScreen] = useState<ConnectionScreen>({ type: "list" });
   const [query, setQuery] = useState("");
   const [formSource, setFormSource] = useState<ConnectionRevision>();

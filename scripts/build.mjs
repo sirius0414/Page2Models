@@ -1,6 +1,8 @@
-// Build a self-contained MV3 extension. Both editions check for retired transports before publishing artifacts.
+// Build the unpacked MV3 extension and its submission ZIP from the same files.
 import { build } from "esbuild";
 import { zipSync } from "fflate";
+import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,24 +11,22 @@ import { renderToStaticMarkup } from "react-dom/server";
 import Markdown from "react-markdown";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const edition = process.argv[2] ?? "dev";
-if (!["dev", "store"].includes(edition)) throw new Error("Expected dev or store.");
-const store = edition === "store";
-const outdir = join(root, "extension", store ? "dist-store" : "dist");
+const legacyArgument = process.argv[2];
+if (legacyArgument && !["dev", "store"].includes(legacyArgument)) throw new Error("Unexpected build argument: " + legacyArgument);
+const outdir = join(root, "extension/dist");
+const legacyOutdir = join(root, "extension/dist-store");
 const files = new Map();
 async function asset(name, source = name) { files.set(name, await readFile(join(root, source))); }
 
 const manifest = JSON.parse(await readFile(join(root, "extension/manifest.json"), "utf8"));
-if (store) manifest.name = "Page2Models";
 
 const bundled = await build({
   absWorkingDir: root, entryPoints: { app: "extension/src/app.tsx", worker: "extension/src/worker.ts" },
   outdir, write: false, metafile: true, bundle: true, format: "esm", target: "chrome120",
-  minifySyntax: store, minifyIdentifiers: false, minifyWhitespace: false, legalComments: "eof",
-  define: { "process.env.NODE_ENV": '"production"', __STORE_EDITION__: String(store) },
+  minifySyntax: true, minifyIdentifiers: false, minifyWhitespace: false, legalComments: "eof",
+  define: { "process.env.NODE_ENV": '"production"' },
 });
 for (const output of bundled.outputFiles) files.set(relative(outdir, output.path), output.contents);
-files.set("manifest.json", Buffer.from(JSON.stringify(manifest, null, 2) + "\n"));
 await asset("index.html", "extension/index.html");
 await asset("LICENSE");
 for (const icon of Object.values(manifest.icons)) await asset(icon, "extension/" + icon);
@@ -38,7 +38,7 @@ for (const output of Object.values(bundled.metafile.outputs)) {
     if (bytesInOutput && match) packages.add(match[1]);
   }
 }
-// Assemble notices from the packages that actually contributed code to this edition.
+// Assemble notices from the packages that actually contributed code.
 const notices = [];
 for (const dir of [...packages].sort()) {
   const metadata = JSON.parse(await readFile(join(root, dir, "package.json"), "utf8"));
@@ -59,27 +59,45 @@ for (const name of ["app.js", "worker.js"]) {
     throw new Error("Retired authorization transport in " + name);
   }
 }
-const staging = await mkdtemp(join(dirname(outdir), ".build-"));
-try {
-  for (const [name, content] of files) {
-    const path = join(staging, name);
-    await mkdir(dirname(path), { recursive: true });
-    await writeFile(path, content);
+// Hash the manifest before stamping it, plus the names and bytes of all packaged assets.
+const hash = createHash("sha256").update(JSON.stringify(manifest)).update("\0");
+for (const name of [...files.keys()].sort()) {
+  const content = files.get(name);
+  hash.update(name).update("\0").update(String(content.byteLength)).update("\0").update(content);
+}
+const buildHash = hash.digest("hex");
+manifest.version_name = manifest.version + " · " + buildHash.slice(0, 8);
+files.set("manifest.json", Buffer.from(JSON.stringify(manifest, null, 2) + "\n"));
+
+// An unpacked installation keeps its Chrome identity when reloaded from its original path.
+const destinations = [outdir];
+if (legacyArgument === "store" || existsSync(legacyOutdir)) destinations.push(legacyOutdir);
+for (const destination of destinations) {
+  const staging = await mkdtemp(join(dirname(destination), ".build-"));
+  try {
+    for (const [name, content] of files) {
+      const path = join(staging, name);
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, content);
+    }
+    await rm(destination, { force: true, recursive: true });
+    await rename(staging, destination);
+  } finally {
+    await rm(staging, { force: true, recursive: true });
   }
-  await rm(outdir, { force: true, recursive: true });
-  await rename(staging, outdir);
-} finally {
-  await rm(staging, { force: true, recursive: true });
+  console.log(`Built ${relative(root, destination)} (v${manifest.version_name})`);
 }
-if (store) {
-  const release = join(root, "release");
-  await mkdir(release, { recursive: true });
-  const path = join(release, "Page2Models-" + manifest.version + "-chrome.zip");
-  // Use stable entry order and ZIP timestamps for reproducible downloads.
-  const archive = zipSync(Object.fromEntries([...files].sort(([a], [b]) => a.localeCompare(b, "en"))), { level: 9, mtime: new Date(2000, 0, 1) });
-  const tmp = path + "." + process.pid + ".tmp";
+const release = join(root, "release");
+await mkdir(release, { recursive: true });
+const zipPath = join(release, "Page2Models-" + manifest.version + "-chrome.zip");
+// Use stable entry order and ZIP timestamps for reproducible downloads.
+const archive = zipSync(Object.fromEntries([...files].sort(([a], [b]) => a.localeCompare(b, "en"))), { level: 9, mtime: new Date(2000, 0, 1) });
+const tmp = zipPath + "." + process.pid + ".tmp";
+try {
   await writeFile(tmp, archive);
-  await rename(tmp, path);
-  console.log("Chrome Web Store ZIP: " + relative(root, path));
+  await rename(tmp, zipPath);
+} finally {
+  await rm(tmp, { force: true });
 }
-console.log("Built " + edition + " edition: " + relative(root, outdir));
+console.log("Chrome Web Store ZIP: " + relative(root, zipPath));
+console.log("Build SHA-256: " + buildHash);

@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "Page2Models · Development",
+  "name": "Page2Models",
   "version": "0.3.1",
   "description": "在侧栏用自选 Responses API 阅读当前网页、解释选区并查看回答依据。",
   "homepage_url": "https://github.com/sirius0414/Page2Models",

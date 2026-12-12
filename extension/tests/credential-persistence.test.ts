@@ -10,8 +10,8 @@ import { MemoryCredentialStorage } from "./fixtures/credential-storage";
 async function setup() {
   const local = new MemoryCredentialStorage(), session = new MemoryCredentialStorage();
   const factory = new IDBFactory();
-  const create = async (sessionOnly = false, upgradeOnly = false) => {
-    const vault = new CredentialVault(() => ({ local, session }), () => deviceKey(factory), sessionOnly);
+  const create = async (upgradeOnly = false) => {
+    const vault = new CredentialVault(() => ({ local, session }), () => deviceKey(factory));
     await vault.open(upgradeOnly);
     const keys = new ExtensionCredentialStore(vault); keys.restore();
     return { vault, keys };
@@ -85,13 +85,14 @@ test("serialized concurrent saves retain all keys and switching modes carries th
   assert.equal(reopened.keys.get("a"), "synthetic-a"); assert.equal(reopened.keys.get("b"), "synthetic-b");
 });
 
-test("upgrading old disk records encrypts the development vault and removes retired credentials", async () => {
+test("upgrading old disk records preserves opt-in, encrypts saved keys and removes retired credentials", async () => {
   const f = await setup();
   f.local.values[CREDENTIAL_STORAGE_KEY] = {
     version: 1, epoch: "old", rememberDevice: true,
     values: { "api:example": "keep-model-key", "api:brave-search": "discard-search-key", subscription: "discard-login" },
   };
-  const { keys, vault } = await f.create();
+  const { keys, vault } = await f.create(true);
+  assert.equal(vault.rememberDevice, true);
   assert.equal(keys.get("example"), "keep-model-key");
   assert.equal(keys.has("brave-search"), false);
   assert.equal(vault.get("subscription"), undefined);
@@ -100,43 +101,45 @@ test("upgrading old disk records encrypts the development vault and removes reti
   assert.equal((await f.create()).keys.get("example"), "keep-model-key");
 });
 
-test("store upgrades move only supported keys into the browser session and keep disk retention unavailable", async () => {
+test("upgrading a legacy session vault keeps keys session-only until explicit opt-in", async () => {
   const f = await setup();
-  f.local.values[CREDENTIAL_STORAGE_KEY] = {
-    version: 1, epoch: "old", rememberDevice: true,
+  const header = { version: 1, epoch: "old", rememberDevice: false };
+  f.local.values[CREDENTIAL_STORAGE_KEY] = header;
+  f.session.values[CREDENTIAL_STORAGE_KEY] = {
+    ...header,
     values: { "api:example": "user-key", "api:brave-search": "old-search-key", subscription: "old-token" },
   };
   const { keys, vault } = await f.create(true);
   assert.equal(keys.get("example"), "user-key");
   assert.equal(vault.rememberDevice, false);
   assert.deepEqual(vault.entries(), [["api:example", "user-key"]]);
-  assert.equal(JSON.stringify(f.local.values).includes("user-key"), false);
+  assert.deepEqual(f.local.values[CREDENTIAL_STORAGE_KEY], { ...header, version: 2 });
   assert.ok(!JSON.stringify(f.session.values).includes("old-"));
-  await assert.rejects(vault.setRememberDevice(true), { code: "credential_storage_failed" });
+  await vault.setRememberDevice(true);
+  assert.ok(!JSON.stringify(f.local.values).includes("user-key"));
   f.session.values = {};
-  assert.deepEqual((await f.create(true)).vault.entries(), []);
+  assert.equal((await f.create()).keys.get("example"), "user-key");
 });
 
 for (const rememberDevice of [false, true]) {
-  for (const sessionOnly of [false, true]) {
-    test(`opening a current vault scrubs retired credentials (rememberDevice=${rememberDevice}, sessionOnly=${sessionOnly})`, async () => {
-      const f = await setup();
-      await f.vault.setRememberDevice(rememberDevice);
-      await f.keys.save("model", "keep-key");
-      await f.vault.set("subscription", { access_token: "retired" });
-      f.vault.dispose();
-      const migrated = await f.create(sessionOnly);
-      assert.deepEqual(migrated.vault.entries(), [["api:model", "keep-key"]]);
-      assert.equal(migrated.vault.rememberDevice, rememberDevice && !sessionOnly);
-      const stored = migrated.vault.rememberDevice ? f.local : f.session;
-      if (migrated.vault.rememberDevice) {
-        const record = stored.values[CREDENTIAL_STORAGE_KEY] as { epoch: string; sealed: EncryptedValue };
-        assert.deepEqual(await decryptLocal(await deviceKey(f.factory), `page2models/credentials/v1/${record.epoch}`, record.sealed), { "api:model": "keep-key" });
-      } else {
-        assert.deepEqual((stored.values[CREDENTIAL_STORAGE_KEY] as { values: unknown }).values, { "api:model": "keep-key" });
-      }
-    });
-  }
+  test(`updating a current vault preserves rememberDevice=${rememberDevice} and removes retired credentials`, async () => {
+    const f = await setup();
+    await f.vault.setRememberDevice(rememberDevice);
+    await f.keys.save("model", "keep-key");
+    await f.vault.set("subscription", { access_token: "retired" });
+    f.vault.dispose();
+    const migrated = await f.create(true);
+    assert.deepEqual(migrated.vault.entries(), [["api:model", "keep-key"]]);
+    assert.equal(migrated.vault.rememberDevice, rememberDevice);
+    if (rememberDevice) {
+      const record = f.local.values[CREDENTIAL_STORAGE_KEY] as { epoch: string; sealed: EncryptedValue };
+      assert.deepEqual(await decryptLocal(await deviceKey(f.factory), `page2models/credentials/v1/${record.epoch}`, record.sealed), { "api:model": "keep-key" });
+    } else {
+      assert.deepEqual((f.session.values[CREDENTIAL_STORAGE_KEY] as { values: unknown }).values, { "api:model": "keep-key" });
+    }
+    f.session.values = {};
+    assert.equal((await f.create()).keys.has("model"), rememberDevice);
+  });
 }
 
 test("an update scrubs an existing session vault before the sidebar opens", async () => {
@@ -144,6 +147,6 @@ test("an update scrubs an existing session vault before the sidebar opens", asyn
   await f.keys.save("model", "keep-key");
   await f.vault.set("subscription", "retired");
   f.vault.dispose();
-  await f.create(false, true);
+  await f.create(true);
   assert.deepEqual((f.session.values[CREDENTIAL_STORAGE_KEY] as { values: unknown }).values, { "api:model": "keep-key" });
 });
