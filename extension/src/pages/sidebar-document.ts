@@ -75,8 +75,8 @@ export function installSidebarDocument(identity: DocumentIdentity, token: string
     } else {
       const glyph = document.createElementNS(ns, "path");
       glyph.setAttribute("d", "M5 2h15l6 6v21H5z M18 3v8h7 M9 16h12 M9 21h8");
-      glyph.setAttribute("fill", "#e6eafa");
-      glyph.setAttribute("stroke", "#3c4762");
+      glyph.setAttribute("fill", "#ededed");
+      glyph.setAttribute("stroke", "#444");
       glyph.setAttribute("stroke-width", "2");
       svg.append(glyph);
     }
@@ -84,7 +84,7 @@ export function installSidebarDocument(identity: DocumentIdentity, token: string
     dot.setAttribute("cx", "25");
     dot.setAttribute("cy", "25");
     dot.setAttribute("r", "6");
-    dot.setAttribute("fill", "#465ee3");
+    dot.setAttribute("fill", "#181818");
     dot.setAttribute("stroke", "white");
     dot.setAttribute("stroke-width", "2.5");
     svg.append(dot);
@@ -148,28 +148,34 @@ export function installSidebarDocument(identity: DocumentIdentity, token: string
         position: absolute; inset: 0; overflow: hidden; cursor: crosshair; touch-action: none;
         user-select: none; outline: none; font: 13px/1.4 system-ui,sans-serif;
       }
-      .surface.empty { background: #141a2938 }
+      .surface.empty { background: #0003 }
       .box {
-        position: absolute; box-sizing: border-box; outline: 2px solid #859dff;
-        box-shadow: 0 0 9px 2px #98a3ef99, 0 0 0 9999px #141a2952; cursor: move;
+        position: absolute; box-sizing: border-box; outline: 2px solid white;
+        box-shadow: 0 0 0 3px #111, 0 0 0 9999px #0006; cursor: move;
       }
       .box[hidden] { display: none }
       .handle {
         position: absolute; width: 12px; height: 12px; border-radius: 3px; background: white;
-        border: 2px solid #435ad9; box-sizing: border-box; transform: translate(-50%, -50%);
+        border: 2px solid #181818; box-sizing: border-box; transform: translate(-50%, -50%);
+        box-shadow: 0 0 0 1px white, 0 1px 4px #0004;
       }
       .toolbar {
         position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); display: flex;
-        align-items: center; gap: 10px; background: #222632; color: white; border-radius: 20px;
-        padding: 6px 9px 6px 14px; box-shadow: 0 2px 12px #0004; white-space: nowrap; cursor: default;
+        align-items: center; gap: 10px; background: #181818ed; color: white; border-radius: 24px;
+        padding: 6px 9px 6px 14px; border: 1px solid #fff4; white-space: nowrap; cursor: default;
+        box-shadow: inset 0 1px 1px #fff2, 0 4px 18px #0005; backdrop-filter: blur(18px);
       }
-      button { font: inherit; cursor: pointer; border: 0; border-radius: 14px; padding: 5px 10px; color: white; background: #464d61 }
-      button:first-of-type { background: #536dd9 }
+      @media (prefers-reduced-transparency: reduce) {
+        .toolbar { background: #181818; backdrop-filter: none }
+      }
+      button { font: inherit; cursor: pointer; border: 0; border-radius: 14px; padding: 5px 10px; color: white; background: #494949 }
+      button:first-of-type { background: white; color: #161616; font-weight: 550 }
+      button:focus-visible { outline: 2px solid white; outline-offset: 2px }
       button:disabled { opacity: .45 }
       .surface { animation: overlay-in 140ms ease-out }
       .toolbar { animation: toolbar-in 240ms cubic-bezier(.22,1.16,.36,1) }
       .handle, button { transition: transform 140ms ease-out, background-color 140ms }
-      .handle:hover { transform: translate(-50%, -50%) scale(1.15); background: #e4eaff }
+      .handle:hover { transform: translate(-50%, -50%) scale(1.15); background: #e5e5e5 }
       button:enabled:hover { transform: scale(1.04) }
       button:enabled:active { transform: scale(.97) }
       @keyframes overlay-in { from { opacity: 0 } }

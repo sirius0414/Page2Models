@@ -5,7 +5,7 @@
 .handoff-label, .handoff-materials legend { font-size: 13px; font-weight: 600; color: var(--text); }
 .handoff-label { margin: 0 0 6px; }
 .handoff-content textarea { display: block; width: 100%; resize: vertical; min-height: 64px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px; color: var(--text); background: var(--card); font-size: 14px; }
-.handoff-materials { min-width: 0; margin: 16px 0 20px; border: 1px solid var(--border); border-radius: 12px; padding: 6px 12px 10px; background: var(--card); }
+.handoff-materials { min-width: 0; margin: 16px 0 20px; border: 1px solid var(--rim); border-radius: 16px; padding: 6px 12px 10px; background: var(--glass); box-shadow: var(--lens); }
 .handoff-materials label { display: flex; align-items: center; gap: 8px; margin: 0; padding: 4px 0; color: var(--text); }
 .handoff-materials input { margin: 0; accent-color: var(--accent); }
 .handoff-capture { border-top: 1px solid var(--border); margin-top: 6px; padding-top: 9px; overflow-wrap: anywhere; font-size: 12px; }
@@ -16,6 +16,7 @@
 .handoff-preview-heading h2 { margin: 0; }
 .handoff-stats { margin: 5px 0 8px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .handoff-content pre { max-width: 100%; max-height: 48dvh; overflow: auto; margin: 0; padding: 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--soft); font: 12px/1.6 ui-monospace, Menlo, monospace; tab-size: 4; }
-.handoff-footer { flex-shrink: 0; display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px; padding: 10px 12px max(10px, env(safe-area-inset-bottom)); border-top: 1px solid var(--border); background: var(--card); }
-.handoff-footer .copy-button { border: 1px solid var(--accent); background: var(--accent-soft); color: var(--accent); font-size: 12px; padding: 6px 9px; border-radius: 10px; }
+.handoff-footer { flex-shrink: 0; display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px; padding: 10px 12px max(10px, env(safe-area-inset-bottom)); border-top: 1px solid var(--menu-divider); background: var(--glass); }
+.handoff-footer button { font-size: 12px; line-height: 1.5; padding: 7px 13px; border: 1px solid var(--rim); border-radius: 20px; box-shadow: var(--lens); }
+.handoff-footer .copy-button { background: var(--accent-soft); color: var(--accent); }
 .chat-header-actions .handoff-button { padding: 5px 4px; white-space: nowrap; }

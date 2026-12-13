@@ -234,8 +234,8 @@
 .sidebar-menu-search { animation: gentle-rise var(--dur-med) var(--ease-emphasized); }
 .sidebar-checked { animation: soft-pop var(--dur-med) var(--ease-spring); }
 .context-card:hover { border-color: var(--focus); background-color: var(--accent-soft); }
-.context-card[data-selecting] { border-color: var(--glow-indigo); animation: soft-pop var(--dur-med), preview-glow 2s ease-in-out infinite alternate; }
-@keyframes preview-glow { to { border-color: var(--glow-cyan); box-shadow: 0 0 0 1px var(--accent-soft); } }
+.context-card[data-selecting] { border-color: var(--focus); animation: soft-pop var(--dur-med), preview-glow 2s ease-in-out infinite alternate; }
+@keyframes preview-glow { to { border-color: var(--silver); box-shadow: 0 0 0 1px var(--accent-soft); } }
 
 .continuation-bar {
   position: relative;
