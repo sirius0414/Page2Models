@@ -1,7 +1,7 @@
 // Offline-only browser harness. The production build never imports this file.
 import { createExecutionWorker, executionErrorCode } from "../../src/execution/worker-engine";
 /** One-shot response modes expose progress, interruption, and HTTP error states in the UI. */
-type ResponseMode = "complete" | "slow" | "incomplete" | "http429" | "http401";
+type ResponseMode = "complete" | "slow" | "rapid" | "incomplete" | "http429" | "http401";
 /** Browser automation can configure the next scenario and inspect synthetic request evidence. */
 type FixtureState = {
   evidence: "offline_browser_fixture";
@@ -108,7 +108,8 @@ function hostedSearchResponse(input: Record<string, unknown>[]): Response {
 
 // Exercise Markdown rendering, overflow, copying, and scroll behavior with varied synthetic content.
 const answer = [
-  "## 一份便于阅读的回答\n\n这是**离线合成数据**，用于验证聊天界面，并未调用真实模型。\n\n",
+  "## 一份便于阅读的回答\n\n这是**离线合成数据**，用于验证聊天界面",
+  "，并未调用真实模型。\n\n",
   "可以保留 `sessionId`，并在同一执行页中切换设置：\n\n```typescript\n",
   "const session = { id: 'reading-session', model: 'fixture-alpha' };\nfunction openSettings() {\n  return { view: 'settings', session };\n}\n",
   `const longLine = '${"long_code_segment_".repeat(16)}';\nconsole.log(openSettings());\n\n\n`,
@@ -119,8 +120,19 @@ const answer = [
   "### 更长的正文\n\n" + Array.from({ length: 8 }, (_, index) => `第 ${index + 1} 段：消息区域应独立滚动。阅读上方内容时，新到达的内容不应强行改变阅读位置；输入框仍固定在底部。\n\n`).join(""),
 ];
 
+// Short deltas arrive faster than the worker's persistence interval. Split inside
+// Markdown delimiters too, so transient formatting never corrupts the final text.
+const rapidAnswer = [
+  "这页的 `greet` 函数接收一个名字，返回一句问候语。\n\n",
+  "比如，传入 `Luna` 时，函数会把名字放进模板字符串。\n\n",
+  "```js\ngreet(\"Luna\")\n// 返回 \"Hello Luna\"\n```\n\n",
+  "**返回值可以继续使用。** 你可以把它存进变量，也可以直接显示在页面上。",
+].join("").match(/[\s\S]{1,2}/gu)!;
+
 /** Emit delayed text chunks while supporting both AbortSignal and stream-reader cancellation. */
 function responseStream(mode: ResponseMode, signal?: AbortSignal | null): ReadableStream<Uint8Array> {
+  const chunks = mode === "rapid" ? rapidAnswer : answer;
+  const interval = mode === "rapid" ? 55 : mode === "slow" ? 2000 : 450;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stopped = false;
   let removeAbort = () => {};
@@ -139,9 +151,9 @@ function responseStream(mode: ResponseMode, signal?: AbortSignal | null): Readab
       if (signal?.aborted) { abort(); return; }
       const next = () => {
         if (stopped) return;
-        if (index < answer.length) {
-          controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: "response.output_text.delta", delta: answer[index++] })}\n\n`));
-          timer = setTimeout(next, mode === "slow" ? 2000 : 450);
+        if (index < chunks.length) {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: "response.output_text.delta", delta: chunks[index++] })}\n\n`));
+          timer = setTimeout(next, interval);
           return;
         }
         // An incomplete stream closes normally but omits the completion event on purpose.
@@ -151,7 +163,7 @@ function responseStream(mode: ResponseMode, signal?: AbortSignal | null): Readab
         }
         stopped = true; cleanup(); controller.close();
       };
-      timer = setTimeout(next, 200);
+      timer = setTimeout(next, mode === "slow" ? 1450 : mode === "rapid" ? 900 : 200);
     },
     cancel() {
       if (!stopped) fixture.cancelledStreams++;

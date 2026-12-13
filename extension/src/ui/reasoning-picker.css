@@ -6,7 +6,7 @@
   gap: 6px;
   padding: 5px 8px;
   border: 0;
-  border-radius: 8px;
+  border-radius: 15px;
   background: transparent;
   color: var(--muted);
   font-size: 11px;
@@ -38,10 +38,11 @@
   z-index: 3;
   width: min(248px, 100%);
   padding: 15px 16px 11px;
-  border: 1px solid var(--border);
-  border-radius: 15px;
-  background: var(--card);
-  box-shadow: 0 8px 24px #00000014, 0 2px 5px #0000000a;
+  border: 1px solid var(--rim);
+  border-radius: 20px;
+  background: var(--menu-bg);
+  backdrop-filter: var(--blur);
+  box-shadow: var(--lift);
   visibility: hidden;
   opacity: 0;
   transform: translateY(6px) scale(.97);

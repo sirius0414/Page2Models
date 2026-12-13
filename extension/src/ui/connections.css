@@ -1,14 +1,17 @@
 /* Connection list, details, and forms inherit the execution page's shared theme tokens. */
 .connections-manager { min-width: 0; }
 .connections-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 16px; }
+.connections-toolbar button, .connection-back { display: inline-flex; align-items: center; gap: 4px; }
+.connections-toolbar button { border-radius: 20px; padding: 7px 12px; }
+.connections-toolbar svg, .connection-back svg, .connection-chevron svg { width: 15px; height: 15px; }
 .connections-count { margin: 0; color: var(--muted); font-size: 12px; }
 .connection-search { margin-bottom: 12px; }
 .connection-search input { width: 100%; min-width: 0; padding: 9px 11px; border: 1px solid var(--border); border-radius: 10px; background: var(--card); color: var(--text); font-size: 12px; }
 /* Flexible text columns allow long labels and endpoints to fit narrow side panels. */
 .connection-list { display: grid; gap: 9px; }
-.connection-list-item { display: flex; align-items: flex-start; gap: 11px; width: 100%; min-width: 0; padding: 14px 12px; border: 1px solid var(--border); border-radius: 12px; text-align: left; background: var(--card); }
+.connection-list-item { display: flex; align-items: flex-start; gap: 11px; width: 100%; min-width: 0; padding: 14px 12px; border: 1px solid var(--rim); border-radius: 18px; text-align: left; background: var(--glass); box-shadow: var(--lens); }
 .connection-list-item:hover:not(:disabled) { background: var(--card); border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); }
-.connection-type-icon { display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 9px; background: var(--soft); color: var(--muted); font-size: 24px; line-height: 1; }
+.connection-type-icon { display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 10px; background: var(--accent-soft); color: var(--accent); }
 .connection-type-icon svg { width: 19px; height: 19px; }
 .connection-list-copy { flex: 1; min-width: 0; }
 .connection-list-title { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; color: var(--text); font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
@@ -21,7 +24,7 @@
 .connection-state i { flex-shrink: 0; width: 5px; height: 5px; border-radius: 50%; background: currentColor; opacity: .75; }
 .connection-tag { display: inline-block; padding: 1px 5px; border-radius: 4px; background: var(--soft); color: var(--muted); font-size: 9px; font-weight: 400; line-height: 1.6; }
 .connection-tag.default { color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--card)); }
-.connection-chevron { align-self: center; color: var(--muted); font-size: 21px; font-weight: 300; }
+.connection-chevron { display: flex; align-self: center; color: var(--muted); }
 .connection-footnote { margin-top: 16px; font-size: 11px; }
 .connection-empty { padding: 26px 14px; border: 1px dashed var(--border); border-radius: 12px; text-align: center; }
 .connection-empty p { margin-bottom: 5px; font-size: 13px; }
@@ -38,7 +41,7 @@
 .connection-detail-flags { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 18px; }
 .connection-detail-flags:empty { margin: 0 0 18px; }
 /* Endpoint and model facts wrap rather than forcing horizontal page scrolling. */
-.connection-facts { margin: 0 0 20px; padding: 3px 13px; border: 1px solid var(--border); border-radius: 11px; background: var(--card); font-size: 12px; }
+.connection-facts { margin: 0 0 20px; padding: 3px 13px; border: 1px solid var(--rim); border-radius: 18px; background: var(--glass); box-shadow: var(--lens); font-size: 12px; }
 .connection-facts > div { padding: 10px 0; }
 .connection-facts > div + div { border-top: 1px solid var(--border); }
 .connection-facts dt { margin-bottom: 4px; color: var(--muted); font-size: 11px; }

@@ -1,0 +1,139 @@
+/* Transitions never gate navigation, network requests, or completion. */
+@keyframes gentle-rise { from { opacity: 0; transform: translateY(6px); } }
+@keyframes soft-pop { from { opacity: 0; scale: .94; translate: 0 3px; } }
+@keyframes fade-in { from { opacity: 0; } }
+@keyframes flow-across { to { background-position: -200% center; } }
+@keyframes pulse { 50% { opacity: .4; } }
+@keyframes spin { to { rotate: 1turn; } }
+@keyframes push-in { from { opacity: 0; translate: 22px 0; } }
+@keyframes back-in { from { opacity: 0; translate: -14px 0; } }
+@keyframes settle { from { opacity: .1; translate: 0 12px; scale: .96; filter: blur(3px); } }
+@keyframes unfurl { from { rotate: 0deg; translate: 0 10%; } }
+@keyframes shine { 0% { scale: 0; rotate: -65deg; } 70% { scale: 1.2; } }
+@keyframes turn-page { 50% { rotate: 4deg; translate: 0 -15%; } }
+@keyframes glow-in { from { opacity: 0; transform: translateY(12%) scale(.93); } }
+@keyframes send-up { from { opacity: .15; translate: 0 32px; scale: .93; } }
+@keyframes reveal { from { opacity: 0; translate: 0 4px; } }
+
+button, summary, .context-card, .chat-header-actions, .history-search, input, select {
+  transition: background-color var(--dur-fast), border-color var(--dur-fast), color var(--dur-fast),
+    box-shadow var(--dur-med), scale var(--dur-fast) var(--ease-spring), translate var(--dur-fast), opacity var(--dur-fast);
+}
+button:enabled:active { scale: .97; }
+:is(.icon-button, .sidebar-small-button, .send-button, .sidebar-add-button):enabled:active { scale: .89; }
+:is(.empty-suggestion, .jump-latest, .setup-notice button):hover:enabled { translate: 0 -2px; }
+:is(.empty-suggestion, .jump-latest, .setup-notice button):active:enabled { translate: 0; }
+button:enabled:is(.primary, .send-button):hover { box-shadow: inset 0 1px 3px #fff4, 0 3px 10px #145cd446; }
+.copy-button[data-state="copied"] { color: var(--success); }
+.copy-button[data-state="copied"] svg { animation: soft-pop var(--dur-med) var(--ease-spring); }
+.prompt-actions { transition: opacity var(--dur-fast); }
+.question-toggle svg { transition: rotate var(--dur-med) var(--ease-emphasized); }
+.question-bubble[data-toggled="true"] .prompt {
+  interpolate-size: allow-keywords;
+  transition: height var(--dur-med) var(--ease-emphasized);
+}
+.sharing-summary > .sidebar-icon { transition: transform var(--dur-med) var(--ease-emphasized); }
+.sharing-source, .context-selection, .material-detail, .continuation-bar, details[open] > :not(summary),
+.connection-notice, .notice, .composer-hint, .turn-error, .connection-field-error {
+  animation: gentle-rise var(--dur-med) var(--ease-emphasized);
+}
+.jump-latest, dialog[open] { animation: soft-pop var(--dur-med) var(--ease-spring); }
+dialog::backdrop { animation: fade-in var(--dur-fast); }
+
+/* Menus shrink back toward the actual trigger. Inert closes keyboard access immediately. */
+.sidebar-menu {
+  transition: opacity var(--dur-fast), translate var(--dur-med) var(--ease-emphasized),
+    scale var(--dur-med) var(--ease-spring), display var(--dur-fast) allow-discrete;
+}
+.sidebar-menu[hidden] {
+  opacity: 0; translate: 0 var(--menu-offset, 6px); scale: .95; pointer-events: none;
+  transition-duration: 105ms; transition-timing-function: var(--ease-exit);
+}
+@starting-style {
+  .sidebar-menu:not([hidden]) { opacity: 0; translate: 0 var(--menu-offset, 6px); scale: .92; }
+}
+.add-menu[role="menu"] .sidebar-tab-list { animation: back-in var(--dur-med) var(--ease-emphasized); }
+.add-menu[role="dialog"] .sidebar-tab-list { animation: push-in var(--dur-med) var(--ease-emphasized); }
+.chat-menu-trigger svg { transition: rotate var(--dur-med) var(--ease-spring); }
+.chat-menu-trigger[aria-expanded="true"] svg { rotate: 90deg; }
+
+/* Moving the incoming panel lets the other React trees keep their state and scroll positions. */
+.app-shell > :is(.settings-view,.library-view,.handoff-panel):not([hidden]) { animation: push-in var(--dur-med) var(--ease-emphasized); }
+.chat-view:not([hidden]) { animation: back-in var(--dur-med) var(--ease-emphasized); }
+.settings-view[data-page="home"] .settings-content > div:not([hidden],.notice),
+.connections-manager[data-screen="list"] { animation: back-in var(--dur-med) var(--ease-emphasized); }
+.settings-view:not([data-page="home"]) .settings-content > div:not([hidden],.notice),
+.connections-manager:not([data-screen="list"]) { animation: push-in var(--dur-med) var(--ease-emphasized); }
+.settings-content h1, .wordmark h1, .history-group, .library-empty { animation: gentle-rise var(--dur-med) var(--ease-emphasized); }
+.settings-category, .history-item:nth-child(-n+6), .connection-list-item:nth-child(-n+6) {
+  animation: gentle-rise var(--dur-med) var(--ease-emphasized) backwards;
+}
+:is(.settings-category, .history-item, .connection-list-item):nth-child(2) { animation-delay: 28ms; }
+:is(.settings-category, .history-item, .connection-list-item):nth-child(3) { animation-delay: 56ms; }
+:is(.history-item, .connection-list-item):nth-child(n+4) { animation-delay: 76ms; }
+.settings-category > svg, .connection-chevron, .back-button svg, .credential-settings input::before {
+  transition: translate var(--dur-med) var(--ease-spring), scale var(--dur-med) var(--ease-spring);
+}
+.settings-category:hover > svg, .connection-list-item:hover .connection-chevron { translate: 2px; }
+.back-button:hover svg { translate: -2px; }
+.credential-settings input:active::before { scale: 1.12 .95; }
+
+/* Welcome and restoration. Skip the progress artwork entirely on quick reads. */
+.chat-view::before, .chat-view::after { transition: opacity 480ms var(--ease-emphasized); }
+.chat-view:has(.empty-state)::before { animation: glow-in 920ms var(--ease-emphasized); }
+.empty-state.restoring { animation: fade-in 170ms 130ms backwards; }
+.empty-state:not(.restoring) .page-mark { animation: settle 500ms var(--ease-emphasized) backwards; }
+.empty-state:not(.restoring) .page-leaf { animation: unfurl 650ms var(--ease-spring); }
+.empty-state:not(.restoring) .page-mark svg { animation: shine 540ms 180ms var(--ease-emphasized) backwards; }
+.empty-state h2, .setup-notice { animation: settle var(--dur-slow) 65ms var(--ease-emphasized) backwards; }
+.setup-notice { animation-delay: 115ms; }
+.empty-suggestion { animation: gentle-rise 350ms 100ms var(--ease-emphasized) backwards; }
+.empty-suggestion:nth-child(2) { animation-delay: 145ms; }
+.empty-suggestion:nth-child(3) { animation-delay: 190ms; }
+.page-mark[data-busy="true"] .page-leaf { animation: turn-page 1.65s ease-in-out infinite; }
+.page-mark[data-busy="true"] .page-leaf:nth-child(2) { animation-delay: 170ms; }
+.page-mark[data-busy="true"] .page-leaf:last-of-type { animation-delay: 340ms; }
+.page-mark[data-busy="true"] svg { animation: pulse 1.65s ease-in-out infinite; }
+
+/* The composer stays still while the active segment and send icon change in place. */
+.composer { transition: box-shadow var(--dur-med), border-color var(--dur-med); }
+.composer::before { transition: opacity var(--dur-med); }
+.composer:is([data-running="true"], [data-preparing="true"])::before { opacity: 1; animation: flow-across 3.2s linear infinite; }
+.mode-selector::before { transition: translate 310ms var(--ease-spring), scale var(--dur-fast); }
+.mode-selector:has(button:active:enabled)::before { scale: 1.08 .96; }
+.send-button svg { animation: soft-pop var(--dur-med) var(--ease-spring); }
+.spinner, button[aria-busy="true"]:not(.send-button)::before { animation: spin 820ms linear infinite; }
+
+/* Replay neither old prompts nor full replies when a stream or a hidden panel updates. */
+.messages-content { animation: fade-in var(--dur-med); }
+.turn[data-streaming="true"] .user-message { transform-origin: top right; animation: send-up 350ms var(--ease-emphasized); }
+.turn[data-streaming="true"] .assistant-label { animation: gentle-rise 310ms 95ms var(--ease-emphasized) backwards; }
+.turn[data-streaming="true"] .assistant-name {
+  color: transparent; background: linear-gradient(100deg, var(--muted) 24%, var(--accent) 50%, var(--muted) 76%) 0 / 200% 100%;
+  background-clip: text; animation: flow-across 2.4s linear infinite;
+}
+.answer-skeleton { display: grid; gap: 9px; margin: 17px 0; animation: fade-in 160ms 170ms backwards; }
+.answer-skeleton i {
+  height: 9px; width: 96%; border-radius: 8px; opacity: .22;
+  background: var(--flow) 0 / 200% 100%; animation: flow-across 2s linear infinite;
+}
+.answer-skeleton i:nth-child(2) { width: 79%; animation-delay: 65ms; }
+.answer-skeleton i:last-child { width: 51%; animation-delay: 130ms; }
+.turn[data-streaming="true"] .markdown-body > *, .turn[data-streaming="true"] .markdown-body li {
+  animation: reveal 220ms var(--ease-emphasized);
+}
+.turn-status i, .tool-activity[data-running="true"] summary::after { animation: pulse 1.5s ease-in-out infinite; }
+.tool-activity[data-running="true"] summary::after { content: ""; display: inline-block; margin-inline: 6px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+.answer-actions > :not(.turn-status), .restore-prompt { animation: gentle-rise var(--dur-med) var(--ease-emphasized); }
+
+@media (forced-colors: active) {
+  .turn[data-streaming="true"] .assistant-name { color: CanvasText; }
+  .mode-selector button[aria-pressed="true"], .history-item[aria-current] { outline: 2px solid Highlight; outline-offset: -2px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after, *::backdrop { scroll-behavior: auto !important; animation: none !important; transition: none !important; }
+}
+.suggestions-slot, .composer-hints {
+  transition: grid-template-rows var(--dur-med) var(--ease-emphasized), opacity var(--dur-fast);
+}
+.suggestions-slot[inert] { pointer-events: none; }

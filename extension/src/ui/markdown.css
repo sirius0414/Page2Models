@@ -52,3 +52,7 @@
 .markdown-body { animation: fade-in var(--dur-fast) var(--ease-emphasized); }
 .answer-reference, .web-citation { transition: background-color var(--dur-fast), color var(--dur-fast), box-shadow var(--dur-fast); }
 :is(.answer-reference, .web-citation):hover { box-shadow: 0 0 0 1px var(--focus); }
+
+/* This highlight never changes the selectable/copyable text. */
+@property --stream-ink { syntax: "<percentage>"; inherits: true; initial-value: 100%; }
+.markdown-body ::highlight(p2m-stream) { color: color-mix(in srgb, var(--text) var(--stream-ink), transparent); }

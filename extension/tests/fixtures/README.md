@@ -8,7 +8,7 @@
 - 保留真实 CredentialVault、ExecutionOwner/Web Locks、TaskRunner、prepareContext、TurnRepository/IndexedDB 和 Responses SSE 解析器。
 - 页面运行在独立 localhost origin，与实际扩展历史隔离。此 origin 的 `page2models-ui-fixture-local-v2` 与 `page2models-ui-fixture-session-v2` 两个 localStorage 项模拟扩展的 local/session 区域，只包含合成凭据。重载与关闭重开保留合成 API Key；删除 session 模拟项再重载可模拟浏览器重启（仅用于此离线 fixture，不代表真实 `chrome.storage.session` 落盘）。
 - fetch 无原网络回退，HTTP CSP 禁止所有 connect 请求与图片加载。不会访问真实模型服务。产物写入系统临时目录下的 `page2models-ui-fixture`，不会修改正式构建。
-- 默认响应约 4 秒，含中文、标题、列表、引用、代码块、长行和表格。可以从连接设置开始测试添加模型、新建对话和打开历史。
+- 默认响应约 5 秒，含中文、同一段落内的分批追加、标题、列表、引用、代码块、长行和表格。可以从连接设置开始测试添加模型、新建对话和打开历史。
 
 Fixture 支持以下离线场景。
 
@@ -19,7 +19,8 @@ Fixture 支持以下离线场景。
 浏览器控制台或自动化可以设置下一轮响应模式，再通过产品 UI 主动发送：
 
 ```js
-window.__page2modelsFixture.nextResponse = "slow";       // 约 18 秒，可切设置并停止
+window.__page2modelsFixture.nextResponse = "slow";       // 首段约 1.45 秒，完整回答约 21 秒，可切设置并停止
+window.__page2modelsFixture.nextResponse = "rapid";      // 每 55 毫秒追加两个字符，验证段内淡入、跨分片 Markdown 和代码块
 window.__page2modelsFixture.nextResponse = "incomplete"; // 只有 delta，没有 completed
 window.__page2modelsFixture.nextResponse = "http429";    // 额度错误
 window.__page2modelsFixture.nextResponse = "http401";    // 认证错误

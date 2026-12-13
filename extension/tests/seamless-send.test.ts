@@ -205,6 +205,8 @@ test("the mounted sidebar confirms first send, directly submits follow-ups on re
   failNext = true;
   panel.button("同意并发送").click();
   await until(() => !!panel.button("将问题放回输入框") && !panel.prompt().disabled, "failed Think turn can be restored");
+  assert.ok(panel.document.querySelector(".turn-error"), "the failed turn explains what happened");
+  assert.equal(panel.document.querySelector(".chat-view .connection-notice"), null, "do not repeat the turn error in the header");
   panel.button("将问题放回输入框").click();
   await until(() => !panel.document.querySelector(".turn-status.failed") && panel.prompt().value === "Think question" && !panel.prompt().disabled, "retry turn moved to draft");
   assert.equal(panel.button("Think").getAttribute("aria-pressed"), "true");

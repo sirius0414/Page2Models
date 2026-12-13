@@ -1,33 +1,7 @@
 import React, { useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import { ATTACHMENT_ACCEPT } from "../materials/attachments";
 import { sameDocument, type DocumentIdentity } from "../materials/types";
-
-const symbols = {
-  plus: "M12 5v14M5 12h14", close: "m6 6 12 12M18 6 6 18",
-  chevron: "m6 9 6 6 6-6",
-  more: "M4 12h.01M12 12h.01M20 12h.01", next: "m9 6 6 6-6 6", back: "m15 6-6 6 6 6",
-  globe: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM3 12h18M12 3c-5 5-5 13 0 18 5-5 5-13 0-18Z",
-  checked: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-13 0 3 3 5-6",
-  capture: "M4 9V5a1 1 0 0 1 1-1h4m6 0h4a1 1 0 0 1 1 1v4m0 6v4a1 1 0 0 1-1 1h-4m-6 0H5a1 1 0 0 1-1-1v-4",
-  attach: "m8 13 6.8-6.8a2.5 2.5 0 0 1 3.5 3.5l-9 9a4 4 0 1 1-5.6-5.6L13 3.8",
-  compose: "m14 5 5 5m-9 4 9-9a2 2 0 0 1 3 3l-9 9-4 1ZM10 5H6a3 3 0 0 0-3 3v10a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-4",
-  history: "M3 10a9 9 0 1 1 1 8M3 4v6h6m3-3v5l3 2",
-  chat: "M20 16a2 2 0 0 1-2 2H9l-5 3V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2Z",
-  pages: "M5 7h10a2 2 0 0 1 2 2v10H7a2 2 0 0 1-2-2Zm4-4h10a2 2 0 0 1 2 2v10",
-  settings: "M4 6h8m4 0h4M4 12h2m4 0h10M4 18h10m4 0h2M12 3v6m-6 0v6m8 0v6",
-  search: "M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 6 6",
-  quote: "M4 6h6v6l-4 6H4l3-6H4Zm11 0h6v6l-4 6h-2l3-6h-3Z",
-  document: "M6 3h8l5 5v13H6ZM14 3v6h5M9 13h7m-7 4h5",
-  image: "M4 4h16v16H4Zm0 13 5-5 4 4 3-3 4 4M9 8h.01",
-  pin: "m9 3 10 6-2 2-3-1-2 4v3L4 12l3-1 3-5Zm0 12-4 6",
-  restore: "M3 10a9 9 0 1 1 1 8M3 4v6h6",
-};
-type SymbolName = keyof typeof symbols;
-function Icon({ name }: { name: SymbolName }) {
-  return <svg className="sidebar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-    strokeWidth={name === "more" ? 3.6 : 1.7} strokeLinecap="round" strokeLinejoin="round"
-    aria-hidden="true" focusable="false"><path d={symbols[name]} /></svg>;
-}
+import { Icon, type SymbolName } from "./icon";
 
 /** Both menus stay within the side panel and give keyboard focus back to their opener. */
 function usePanelMenu(placement: "above" | "below") {
@@ -50,6 +24,7 @@ function usePanelMenu(placement: "above" | "below") {
       }
     }
     fit();
+    if (panel.current) panel.current.scrollTop = 0;
     panel.current?.querySelector<HTMLElement>("button:enabled")?.focus({ preventScroll: true });
     window.addEventListener("resize", fit);
     const observer = new ResizeObserver(fit);
@@ -66,22 +41,29 @@ function usePanelMenu(placement: "above" | "below") {
     return () => document.removeEventListener("pointerdown", outside, true);
   }, [open]);
   function onKeyDown(event: React.KeyboardEvent<HTMLElement>) {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "Escape") {
       event.preventDefault(); event.stopPropagation(); dismiss(); return;
     }
     if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
-    if (event.target instanceof HTMLInputElement && ["Home", "End"].includes(event.key)) return;
-    const rows = Array.from(panel.current?.querySelectorAll<HTMLButtonElement>("button:enabled") ?? []);
+    if ((event.target as HTMLElement).tagName === "INPUT" && ["Home", "End"].includes(event.key)) return;
+    const rows = Array.from(panel.current?.querySelectorAll<HTMLElement>("button:enabled, input:enabled") ?? []);
     if (!rows.length) return;
-    const index = rows.indexOf(document.activeElement as HTMLButtonElement);
+    const index = rows.indexOf(event.target as HTMLElement);
     const next = event.key === "Home" ? 0 : event.key === "End" ? rows.length - 1
       : event.key === "ArrowUp" ? (index <= 0 ? rows.length - 1 : index - 1) : (index + 1) % rows.length;
     event.preventDefault(); rows[next]?.focus();
   }
+  function onTriggerKey(event: React.KeyboardEvent<HTMLElement>) {
+    if (open && event.key === "Escape") onKeyDown(event);
+    else if (!open && event.key === (placement === "above" ? "ArrowUp" : "ArrowDown")) {
+      event.preventDefault(); setOpen(true);
+    }
+  }
   function onBlur(event: React.FocusEvent<HTMLElement>) {
     if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget as Node)) setOpen(false);
   }
-  return { open, setOpen, root, panel, trigger, id, dismiss, onKeyDown, onBlur };
+  return { open, setOpen, root, panel, trigger, id, dismiss, onKeyDown, onTriggerKey, onBlur };
 }
 
 function MenuRow({ icon, children, onClick, disabled, checked, title, end }: {
@@ -125,30 +107,46 @@ export function ComposerAddMenu({ tabs, disabled, canEditContext = true, canCapt
   const search = useRef<HTMLInputElement>(null);
   const more = useRef<HTMLButtonElement>(null);
   const files = useRef<HTMLInputElement>(null);
-  useLayoutEffect(() => { if (menu.open && allTabs) search.current?.focus(); }, [menu.open, allTabs]);
+  const returning = useRef(false);
+  useLayoutEffect(() => {
+    if (!menu.open) return;
+    if (allTabs) search.current?.focus({ preventScroll: true });
+    else if (returning.current) more.current?.focus();
+    returning.current = false;
+  }, [menu.open, allTabs]);
   useEffect(() => { if (disabled) menu.setOpen(false); }, [disabled, menu.setOpen]);
   const query = filter.trim().toLocaleLowerCase();
-  const shown = allTabs ? tabs.filter(tab => (tab.title + " " + tab.url).toLocaleLowerCase().includes(query)) : tabs.slice(0, 3);
+  const shown = allTabs && menu.open ? tabs.filter(tab => (tab.title + " " + tab.url).toLocaleLowerCase().includes(query)) : tabs.slice(0, 3);
   function show() { setAllTabs(false); setFilter(""); menu.setOpen(true); onOpen?.(); }
+  function back() { returning.current = true; setAllTabs(false); }
   function execute(action: () => void) { menu.dismiss(); action(); }
   return <div className="sidebar-menu-anchor add-menu-anchor" ref={menu.root} onBlur={menu.onBlur}>
     <button type="button" className="sidebar-add-button" ref={menu.trigger} aria-label="添加上下文"
       title="添加上下文" aria-haspopup="menu" aria-expanded={menu.open} aria-controls={menu.open ? menu.id : undefined}
       disabled={disabled} onClick={() => menu.open ? menu.dismiss() : show()}
-      onKeyDown={event => { if (event.key === "ArrowUp" && !menu.open) { event.preventDefault(); show(); } }}>
+      onKeyDown={event => { if (event.key === "ArrowUp" && !menu.open) { event.preventDefault(); show(); } else menu.onTriggerKey(event); }}>
       <Icon name="plus" />
     </button>
     <input type="file" accept={ATTACHMENT_ACCEPT} hidden multiple ref={files}
       onChange={event => { const picked = Array.from(event.currentTarget.files ?? []); event.currentTarget.value = ""; if (picked.length) onFiles(picked); }} />
-    {menu.open && <div id={menu.id} ref={menu.panel} className="sidebar-menu add-menu" role={allTabs ? "dialog" : "menu"}
-      aria-label={allTabs ? "添加更多标签页" : "添加上下文"} onKeyDown={menu.onKeyDown}>
+    <div id={menu.id} ref={menu.panel} className="sidebar-menu add-menu" role={allTabs ? "dialog" : "menu"}
+      hidden={!menu.open} inert={!menu.open} aria-label={allTabs ? "添加更多标签页" : "添加上下文"} onKeyDown={event => {
+        if (allTabs && event.key === "Escape" && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+          event.preventDefault(); event.stopPropagation();
+          if (filter) { setFilter(""); search.current?.focus(); } else back();
+        } else menu.onKeyDown(event);
+      }}>
       {allTabs && <div className="sidebar-menu-search">
-        <button type="button" className="sidebar-small-button" aria-label="返回添加菜单" onClick={() => {
-          setAllTabs(false); requestAnimationFrame(() => more.current?.focus());
-        }}><Icon name="back" /></button>
+        <button type="button" className="sidebar-small-button" aria-label="返回添加菜单" onClick={back}><Icon name="back" /></button>
         <label><Icon name="search" /><input ref={search} type="search" autoComplete="off" placeholder="搜索打开的标签页"
           aria-label="搜索打开的标签页" value={filter} onChange={event => setFilter(event.target.value)}
-          onKeyDown={event => { if (event.key === "Enter") event.preventDefault(); }} /></label>
+          onKeyDown={event => {
+            if (event.key === "Enter" && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+              event.preventDefault();
+              const first = shown.find(tab => !tab.disabled);
+              if (first && canEditContext) onToggleTab(first.id);
+            }
+          }} /></label>
       </div>}
       <div role={allTabs ? "menu" : "group"} aria-label="打开的标签页" className="sidebar-tab-list">
         {shown.map(tab => <MenuRow key={tab.id} icon={<TabIcon src={tab.iconUrl} />}
@@ -166,7 +164,7 @@ export function ComposerAddMenu({ tabs, disabled, canEditContext = true, canCapt
         <hr />
         <MenuRow icon="compose" disabled={!canNewChat} onClick={() => execute(onNewChat)}>新建对话</MenuRow>
       </>}
-    </div>}
+    </div>
   </div>;
 }
 
@@ -182,19 +180,22 @@ export function ChatMenu({ sessions, runningSessions, currentId, canSwitch, onSe
     <button type="button" className="icon-button chat-menu-trigger" ref={menu.trigger} aria-label="更多对话选项" title="更多对话选项"
       aria-haspopup="menu" aria-controls={menu.open ? menu.id : undefined} aria-expanded={menu.open}
       onClick={() => menu.setOpen(!menu.open)}
-      onKeyDown={event => { if (event.key === "ArrowDown") { event.preventDefault(); menu.setOpen(true); } }}><Icon name="more" /></button>
-    {menu.open && <div className="sidebar-menu chat-menu" id={menu.id} ref={menu.panel} role="menu" aria-label="对话选项" onKeyDown={menu.onKeyDown}>
+      onKeyDown={menu.onTriggerKey}><Icon name="more" /></button>
+    <div className="sidebar-menu chat-menu" id={menu.id} ref={menu.panel} role="menu" aria-label="对话选项"
+      hidden={!menu.open} inert={!menu.open} onKeyDown={menu.onKeyDown}>
       {!!sessions.length && <><div className="sidebar-menu-label">最近对话</div>
         {sessions.slice(0, 5).map(session => <MenuRow key={session.id} icon="chat"
           checked={currentId === session.id} disabled={!canSwitch && currentId !== session.id}
           onClick={() => execute(() => onSession(session.id))}><span className="sidebar-row-title">{session.title}</span>{runningSessions?.has(session.id) && <RunningIndicator />}</MenuRow>)}
-        <hr /></>}
+      </>}
+      <MenuRow icon="history" end={<Icon name="next" />} onClick={() => execute(onHistory)}>全部历史</MenuRow>
+      <hr />
       <MenuRow icon="compose" disabled={!onNewChat} onClick={() => onNewChat && execute(onNewChat)}>新建对话</MenuRow>
-      <MenuRow icon="pages" disabled={!onHandoff} onClick={() => onHandoff && execute(onHandoff)}>交接给 Agent</MenuRow>
-      <MenuRow icon="history" onClick={() => execute(onHistory)}>全部历史</MenuRow>
-      <MenuRow icon="pages" onClick={() => execute(onMaterials)}>会话材料</MenuRow>
-      <MenuRow icon="settings" onClick={() => execute(onSettings)}>设置</MenuRow>
-    </div>}
+      <MenuRow icon="pages" end={<Icon name="next" />} onClick={() => execute(onMaterials)}>会话材料</MenuRow>
+      <MenuRow icon="handoff" end={<Icon name="next" />} disabled={!onHandoff} onClick={() => onHandoff && execute(onHandoff)}>交接给 Agent</MenuRow>
+      <hr />
+      <MenuRow icon="settings" end={<Icon name="next" />} onClick={() => execute(onSettings)}>设置</MenuRow>
+    </div>
   </div>;
 }
 
@@ -222,16 +223,16 @@ export function ContinuationBar({ primary, others, previous, runningSessions, di
         {!!others.length && <button ref={menu.trigger} className="sidebar-small-button" type="button"
           disabled={disabled} aria-label="选择其他历史对话" aria-haspopup="menu" aria-expanded={menu.open}
           aria-controls={menu.open ? menu.id : undefined} onClick={() => menu.setOpen(!menu.open)}
-          onKeyDown={event => { if (event.key === "ArrowUp") { event.preventDefault(); menu.setOpen(true); } }}>
+          onKeyDown={menu.onTriggerKey}>
           <Icon name="chevron" />
         </button>}
-        {menu.open && <div ref={menu.panel} id={menu.id} className="sidebar-menu continuation-menu" role="menu"
+        <div ref={menu.panel} id={menu.id} className="sidebar-menu continuation-menu" role="menu" hidden={!menu.open} inert={!menu.open}
           aria-label="其他历史对话" onKeyDown={menu.onKeyDown}>
           {others.map(item => <MenuRow key={item.id} icon="chat" title={item.title} disabled={disabled}
             onClick={() => { menu.dismiss(); onContinue(item.id); }}>
             <span className="sidebar-row-title">{item.title}</span>{runningSessions.has(item.id) && <RunningIndicator />}
           </MenuRow>)}
-        </div>}
+        </div>
       </div>}
       {previous && <button className="continuation-action" type="button" disabled={disabled}
         title={`引入上页「${previous.title}」 · ${previous.identity.url}`} onClick={onInclude}>
