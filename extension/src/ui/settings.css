@@ -23,19 +23,19 @@
 .settings-card :is(input:not([type="checkbox"]),select):focus-visible { outline-offset: 1px; }
 .endpoint-preview { overflow-wrap: anywhere; }
 .credential-settings { margin-top: 22px; }
-.credential-settings .check-label { flex-direction: row-reverse; justify-content: space-between; font-size: 14px; color: var(--text); padding-block: 5px; }
+.settings-switch { flex-direction: row-reverse; justify-content: space-between; font-size: 14px; color: var(--text); padding-block: 5px; }
 @media (forced-colors: none) {
-  .credential-settings input {
+  .settings-switch input {
     flex: none; appearance: none; width: 42px; height: 25px; margin: 0; padding: 2px; border-radius: 20px;
     background: color-mix(in srgb, var(--muted) 34%, transparent); cursor: pointer;
   }
-  .credential-settings input:disabled { opacity: .55; cursor: not-allowed; }
-  .credential-settings input::before {
+  .settings-switch input:disabled { opacity: .55; cursor: not-allowed; }
+  .settings-switch input::before {
     content: ""; display: block; width: 21px; height: 21px; background: #fff; border-radius: 50%;
     box-shadow: 0 2px 4px #0003, inset 0 -1px 2px #0001;
   }
-  .credential-settings input:checked { background: var(--primary); }
-  .credential-settings input:checked::before { translate: 17px; background: var(--on-primary); }
+  .settings-switch input:checked { background: var(--primary); }
+  .settings-switch input:checked::before { translate: 17px; background: var(--on-primary); }
 }
 /* Shared form controls and utility rows used by settings and library views. */
 .primary { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }

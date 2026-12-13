@@ -14,6 +14,7 @@ export interface SendDisclosure {
   sources: { name: string; detail: string; url?: string }[];
   historyAttachments: string[];
   mayFallBackToQuotes?: boolean;
+  rememberOpenedPages?: boolean;
   recipient: string;
   mode: "fast" | "think";
   confirm: () => void;
@@ -52,6 +53,7 @@ export function SendConfirmation({ request, current, onCancel }: {
       <ul>{request.historyAttachments.map((name, index) => <li key={index}>{name}</li>)}</ul>
     </details>}
     {request.mode === "think" && <p>Think 允许模型服务搜索网页并返回来源，服务商可能收取搜索费用。</p>}
+    {request.rememberOpenedPages && <p>本次浏览器会话内，你在其他网站主动打开插件后，只分享当前页的 {request.mode === "think" ? "Fast 或 Think" : "Fast"} 提问也会直接发送给此服务。可在「设置 → 网页权限」关闭。</p>}
     <p>材料和对话保存在此浏览器。<a href={privacyPolicyUrl} target="_blank" rel="noopener noreferrer">隐私政策</a></p>
     {!valid && <p role="alert">上下文或连接已变化，请取消并重新核对。</p>}
     <div className="disclosure-actions"><button ref={cancelButton} type="button" autoFocus={!valid} onClick={onCancel}>取消</button>

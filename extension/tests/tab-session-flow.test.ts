@@ -82,6 +82,50 @@ async function sharedPageVisible(panel: Panel, letter: string) {
     "restored shared page " + letter);
 }
 
+test("opening the extension on another site reuses the service confirmation for a single page only", async t => {
+  const { h, fixture, fetch, openB } = await setup(t);
+  h.origins.add(endpoint + "/*");
+  const otherUrl = "https://second.example/article";
+  h.tabs.get(2).url = otherUrl;
+  h.frames.get(2)!.url = otherUrl;
+  h.api.action.onClicked.emit(h.tabs.get(1));
+  const a = await fixture.openPanel();
+  await sharedPageVisible(a, "A");
+  assert.equal(a.document.querySelector('[title="允许读取网页"]'), null);
+  await a.fill(chatA); a.submitted();
+  await until(() => !!a.button("同意并发送"), "the first share names its scope");
+  assert.match(a.document.querySelector(".send-disclosure")!.textContent!, /其他网站/);
+  assert.equal(fetch.mock.calls.length, 0);
+  assert.equal(h.injectionCalls, 0);
+  a.button("同意并发送").click();
+  await until(() => !!a.document.querySelector(".turn-status.completed") && !a.prompt().disabled, "first answer");
+  const b = await openB(a);
+  await sharedPageVisible(b, "B");
+  assert.equal(fetch.mock.calls.length, 1);
+  assert.equal(h.injectionCalls, 1);
+  await b.fill(chatB); b.submitted();
+  await until(() => !!b.document.querySelector(".turn-status.completed") && !b.prompt().disabled, "second site sends directly");
+  assert.equal(fixture.dialogs, 1);
+  assert.deepEqual(h.permissionRequests, []);
+  assert.equal(fetch.mock.calls.length, 2);
+  assert.ok(String((fetch.mock.calls[1].arguments[1] as RequestInit).body).includes(otherUrl));
+  b.button("Think").click();
+  await b.fill("First search"); b.submitted();
+  await until(() => !!b.button("同意并发送"), "Think still needs a separate confirmation");
+  assert.match(b.document.querySelector(".send-disclosure")!.textContent!, /搜索网页/);
+  b.button("取消").click();
+  b.button("Fast").click();
+  await b.menuAction("设置");
+  b.document.querySelectorAll<HTMLButtonElement>(".settings-category")[1].click();
+  const toggle = b.document.querySelector<HTMLInputElement>('[aria-describedby="auto-read-hint"]')!;
+  assert.equal(toggle.checked, true);
+  toggle.checked = false;
+  toggle.dispatchEvent(new window.Event("click", { bubbles: true }));
+  await until(() => h.local.autoReadOnOpen === false && !!b.button("允许当前文档"), "opt-out restores document controls");
+  assert.equal((await getPanelState()).autoReadOnOpen, false);
+  assert.equal(fetch.mock.calls.length, 2);
+});
+
 test("explicit toolbar open on B creates no draft and offers both ways back to A", async t => {
   const { fixture, h, repo, openB, draftIds } = await setup(t);
   const a = await fixture.openPanel();

@@ -26,6 +26,7 @@ export function getCurrentPage(): Promise<PageInfo | null> { return pageRequest(
 
 export interface PanelState {
   sidebarMode: SidebarMode;
+  autoReadOnOpen: boolean;
   tabBindings: Record<string, string>;
   lastMeaningfulSessionId?: string;
   previousPage?: TrackedPageRef;
@@ -34,6 +35,9 @@ export interface PanelState {
 /** Consume the browser gesture for this tab once, even across worker suspension. */
 export function getPanelState(tabId?: number, url?: string): Promise<PanelState> {
   return pageRequest("get_panel_state", { tabId, url });
+}
+export function setAutoReadOnOpen(enabled: boolean): Promise<void> {
+  return pageRequest("set_auto_read_on_open", { enabled });
 }
 export interface PageBindingOptions { meaningful?: boolean; temporary?: boolean }
 export function bindPageSession(pages: Pick<TrackedPageRef, "tabId" | "url">[], sessionId: string, options: PageBindingOptions = {}): Promise<void> {

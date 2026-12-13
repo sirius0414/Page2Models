@@ -24,7 +24,7 @@ import { ToolError } from "./tools/types";
 import type { AgentState } from "./execution/agent-state";
 import { MaterialError, sameDocument, snapshotMaterials, type MaterialSnapshot, type DraftState } from "./materials/types";
 import { pageBindingKey, resolvePageSessionTransition, type SidebarMode, type TrackedPageRef } from "./pages/page-binding";
-import { getPanelState, recordActivePage, bindPageSession, unbindPage, setMeaningfulSession, setSidebarMode, type PanelState, getPage, grantCurrentDocument, rememberSite, listSites, revokeSite, revokeDocument,
+import { getPanelState, recordActivePage, bindPageSession, unbindPage, setMeaningfulSession, setSidebarMode, setAutoReadOnOpen, type PanelState, getPage, grantCurrentDocument, rememberSite, listSites, revokeSite, revokeDocument,
   peekSelections, acknowledgeSelections, discardPendingSelection, subscribePageChanges, subscribeComposerFocus, type PageInfo } from "./pages/bridge";
 import { captureSelectedPage, listPageTabs, reopenSelectedPage, watchSidebarContext,
   type SidebarContext, type SidebarScreenshot } from "./pages/sidebar-bridge";
@@ -32,7 +32,7 @@ import { snapshotAttachments, type AttachmentRef, type SharedPage } from "./mate
 import { Icon } from "./ui/icon";
 import { ChatMenu, ContinuationBar, ComposerAddMenu, ComposerContext, ContextTray, type ComposerItem } from "./ui/sidebar-controls";
 import { resolvePages, screenshotFile, sharedPage } from "./ui/composer-context";
-import { hasSendConsent } from "./pages/send-consent";
+import { hasSendConsent, isOpenedPage } from "./pages/send-consent";
 import { History, type Conversation } from "./ui/history";
 import { PageMark, Suggestions, Welcome } from "./ui/welcome";
 import { useConversationScroll } from "./ui/conversation-scroll";
@@ -222,6 +222,7 @@ function App() {
   const defaultDraftPage = useRef<PageInfo | null>(null);
   const panelWindowId = useRef<number | undefined>(undefined);
   const [sidebarMode, showSidebarMode] = useState<SidebarMode>("per-page");
+  const [autoReadOnOpen, showAutoReadOnOpen] = useState(true);
   const [tabBindings, setTabBindings] = useState<Record<string, string>>({});
   const [lastMeaningfulSessionId, setLastMeaningfulSessionId] = useState<string>();
   const [previousPage, setPreviousPage] = useState<TrackedPageRef>();
@@ -359,6 +360,7 @@ function App() {
 
   function applyPanelState(state: PanelState) {
     showSidebarMode(state.sidebarMode);
+    showAutoReadOnOpen(state.autoReadOnOpen);
     if (state.sidebarMode === "global") setShowContinuationBar(false);
     setTabBindings(state.tabBindings);
     setLastMeaningfulSessionId(state.lastMeaningfulSessionId);
@@ -877,7 +879,8 @@ function App() {
     ...resolved.map(({ page, live, snapshot }): ComposerItem => ({
       id: "page:" + JSON.stringify(page.identity), kind: "page", title: live?.title || page.title || page.identity.url,
       identity: page.identity, iconUrl: live?.cachedIconUrl, url: page.identity.url, text: !live ? snapshot?.text : undefined,
-      detail: live ? hasSendConsent(live.sendConsents ?? [], live, recipient, mode) ? "已授权 · 发送时读取" : "发送时确认" :
+      detail: live ? hasSendConsent(live.sendConsents ?? [], live, recipient, mode, resolved.length === 1) ? "已授权 · 发送时读取" :
+        live.autoRead ? "可读取 · 发送前确认" : "发送时确认" :
         snapshot ? "已存快照 · " + new Date(snapshot.capturedAt).toLocaleString("zh-CN") : "尚无快照",
       onRemove: editing ? () => removeSharedPage(page) : undefined,
       refreshLabel: live ? "允许读取网页" : undefined,
@@ -967,20 +970,24 @@ function App() {
         setLiveSelectionError(sampled.error);
       }
       draftSources = snapshotMaterials([...draftAtSend.materials, ...(effectiveLiveSelection ? [effectiveLiveSelection] : [])]);
-      const needsConsent = (page: PageInfo) => !hasSendConsent(page.sendConsents ?? [], page, recipient, frozenMode);
-      const newPages = pages.flatMap(({ live }) => live && needsConsent(live) ? [live] : []);
       const coveredQuote = (quote: MaterialSnapshot) => quote.kind === "selection" && pages.some(({ live }) => live && sameDocument(live.identity, quote.source));
-      if (apiGranted && pages.length && pages.every(item => item.live) && !newPages.length &&
-          draftSources.every(coveredQuote) && !files.length && attachmentTurns.every(turn => turn.sessionId === sessionId && sameBinding(turn.binding, frozenBinding))) {
-        void submit(pages, newPages, false);
+      const livePagesOnly = pages.length > 0 && pages.every(item => item.live) && draftSources.every(coveredQuote) &&
+        !files.length && attachmentTurns.every(turn => turn.sessionId === sessionId && sameBinding(turn.binding, frozenBinding));
+      const openedPage = livePagesOnly && pages.length === 1 && !!pages[0].live && isOpenedPage(pages[0].live);
+      const needsConsent = (page: PageInfo) => !hasSendConsent(page.sendConsents ?? [], page, recipient, frozenMode, openedPage);
+      const newPages = pages.flatMap(({ live }) => live && needsConsent(live) ? [live] : []);
+      if (apiGranted && livePagesOnly && !newPages.length) {
+        void submit(pages, newPages, false, openedPage);
       } else {
         setSendRequest({
           target, recipient, mode: frozenMode, historyAttachments,
+          rememberOpenedPages: openedPage && newPages.length > 0,
           mayFallBackToQuotes: draftSources.some(item => item.kind === "selection") && pages.some(item => item.live),
           sources: [
             ...pages.map(({ live, snapshot }) => {
               if (!live) return { name: snapshot!.source.title, url: snapshot!.source.url,
                 detail: "本机网页快照 · " + new Date(snapshot!.capturedAt).toLocaleString("zh-CN") };
+              if (openedPage && needsConsent(live)) return { name: live.title, url: live.identity.url, detail: "当前页的可见正文" };
               const scope = live.permission === "site" ? "此站点" : "此文档";
               return { name: live.title, url: live.identity.url,
                 detail: needsConsent(live) ? "可见正文 · 本次会话记住" + scope : "可见正文 · 沿用发送授权" };
@@ -992,14 +999,14 @@ function App() {
           confirm() {
             setSendRequest(undefined);
             if (!intentIsCurrent(target)) { setNotice("对话或草稿已更新，请核对后再次发送。"); return; }
-            void submit(pages, newPages, !apiGranted);
+            void submit(pages, newPages, !apiGranted, openedPage);
           },
         });
       }
     } catch (error) { reportError(safeError(error)); }
     finally { checkingSend.current = false; setCheckingSession(undefined); }
 
-    async function submit(pages: typeof resolved, newPages: PageInfo[], requestApiHost: boolean) {
+    async function submit(pages: typeof resolved, newPages: PageInfo[], requestApiHost: boolean, openedPage: boolean) {
       focusRestoredDraft.current = true;
       await action("inference", async () => {
         if (!credentials.has(frozenConnection.id)) throw new ExecutionError("api_key_required");
@@ -1011,7 +1018,7 @@ function App() {
           if (!live) { captures.push(snapshot!); continue; }
           try {
             captures.push(await captureSelectedPage(live.identity, {
-              recipient, mode: frozenMode, confirmed: newPages.includes(live), rememberSite: live.permission === "site",
+              recipient, mode: frozenMode, confirmed: newPages.includes(live), rememberSite: live.permission === "site", openedPage,
             }));
           } catch (error) {
             includedDraftSources = selectionFallback(error, draftSources);
@@ -1026,7 +1033,8 @@ function App() {
         for (const { live } of pages) {
           if (!live) continue;
           const current = await getPage(live.identity);
-          if (!hasSendConsent(current.sendConsents ?? [], current, recipient, frozenMode)) throw new ExecutionError("page_permission_revoked");
+          if (openedPage && !isOpenedPage(current)) throw new ExecutionError("page_permission_revoked");
+          if (!hasSendConsent(current.sendConsents ?? [], current, recipient, frozenMode, openedPage)) throw new ExecutionError("page_permission_revoked");
         }
         const requestId = crypto.randomUUID();
         scroll.prepareQuestion(requestId);
@@ -1258,7 +1266,7 @@ function App() {
             <div className="settings-overview"><span className="overview-icon"><Icon name="connection" /></span><div><small>新对话默认连接</small><strong>{defaultConnectionName}</strong><span>{defaultConnection?.modelId || "添加或恢复连接"}</span></div><button className="text-button" onClick={() => openConnection(connectionId)}>管理</button></div>
             <nav className="settings-categories" aria-label="设置分类">
               <button className="settings-category" onClick={() => openSettings("connections")}><span className="category-icon"><Icon name="models" /></span><span><strong>连接与模型</strong><small>API Key、服务地址与默认模型</small></span><Icon name="next" /></button>
-              <button className="settings-category" onClick={() => openSettings("permissions")}><span className="category-icon"><Icon name="shield" /></span><span><strong>网页权限</strong><small>{sites.length ? `已记住 ${sites.length} 个站点` : "按需授权，管理已记住的站点"}</small></span><Icon name="next" /></button>
+              <button className="settings-category" onClick={() => openSettings("permissions")}><span className="category-icon"><Icon name="shield" /></span><span><strong>网页权限</strong><small>{autoReadOnOpen ? "打开插件时允许读取当前页" : "按需授权，管理已记住的站点"}</small></span><Icon name="next" /></button>
               <button className="settings-category" onClick={() => openSettings("help")}><span className="category-icon"><Icon name="help" /></span><span><strong>帮助与高级</strong><small>使用说明、快捷键与故障排查</small></span><Icon name="next" /></button>
             </nav>
             <p className="settings-footnote">对话与草稿保存在本机。连接变更用于新对话。</p>
@@ -1277,7 +1285,13 @@ function App() {
           <div hidden={settingsPage !== "permissions"}>
           {hasPageBridge && <section className="settings-card" aria-labelledby="page-permissions-title">
             <h2 id="page-permissions-title">网页读取与授权</h2>
-            <p className="hint">确认发送时可允许读取当前文档。授权在刷新、关闭或导航离开后失效。选择「记住此站点」可将授权用于该站点的其他页面。</p>
+            <label className="check-label settings-switch"><input type="checkbox" checked={autoReadOnOpen} disabled={pending || running || pageBusy || !active}
+              aria-describedby="auto-read-hint" onChange={event => {
+                setPageBusy(true);
+                void setAutoReadOnOpen(event.target.checked).then(refreshPage).catch(error => reportError(safeError(error))).finally(() => setPageBusy(false));
+              }} />打开插件时允许读取当前页</label>
+            <p className="hint" id="auto-read-hint">点击插件图标、使用快捷键或右键引用即可授权。打开侧栏不会发送正文。首次确认后，本次浏览器会话内换网站也能直接向同一服务提问，限主动打开插件的当前页。关闭后恢复逐页确认。</p>
+            <p className="hint">临时授权在刷新、关闭或离开页面后失效。选择「记住此站点」后，在同源页面上无需再次点击插件图标。</p>
             {currentPage && <div className="site-permission">
               <p>{currentPage.title || currentPage.origin}<br /><small>{currentPage.origin}</small></p>
               <div className="row">

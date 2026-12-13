@@ -14,7 +14,8 @@ Fixture 支持以下离线场景。
 
 - **API Key 保存**可测试默认的会话保存，以及勾选「记住这台设备」后的加密本机保存。在连接设置中添加 Responses API，根地址填写 `https://models.fixture.test/v1`，模型 ID 和 API Key 使用合成字符串。
 - **Fast** 返回合成文字流。**Think** 请为自定义连接勾选「此服务支持 Responses 托管网页搜索」。合成服务通过 Responses SSE 返回网页搜索事件、读取本会话材料的工具调用和带引用的回答。
-- 首次向该服务发送当前文档前会显示数据告知窗口。同一浏览器会话中，后续发送按页面范围、接收方和搜索权限复用确认。「取消」保留草稿，「同意并发送」后才请求页面权限、采集正文并提交给合成服务。可以检查 `window.__page2modelsFixture.requests` 和 `window.__page2modelsPagesFixture.captures`。刷新页面前请等待当前草稿事务提交。
+- `window.__page2modelsPagesFixture.openPlugin('A')` 模拟在文档 A 主动打开插件，默认允许读取。首次确认单页提问后，用 `openPlugin('B')` 切换网站，同一服务和模式下的单页提问可直接发送。`usePage('B')` 只模拟切换标签页。关闭「设置 → 网页权限 → 打开插件时允许读取当前页」可验证逐页授权。
+- 「取消」保留草稿，「同意并发送」后才申请缺少的主机权限、采集正文并提交给合成服务。可以检查 `window.__page2modelsFixture.requests` 和 `window.__page2modelsPagesFixture.captures`。刷新页面前请等待当前草稿事务提交。
 
 浏览器控制台或自动化可以设置下一轮响应模式，再通过产品 UI 主动发送：
 

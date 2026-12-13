@@ -73,12 +73,12 @@ dialog::backdrop { animation: fade-in var(--dur-fast); }
 :is(.settings-category, .history-item, .connection-list-item):nth-child(2) { animation-delay: 28ms; }
 :is(.settings-category, .history-item, .connection-list-item):nth-child(3) { animation-delay: 56ms; }
 :is(.history-item, .connection-list-item):nth-child(n+4) { animation-delay: 76ms; }
-.settings-category > svg, .connection-chevron, .back-button svg, .credential-settings input::before {
+.settings-category > svg, .connection-chevron, .back-button svg, .settings-switch input::before {
   transition: translate var(--dur-med) var(--ease-spring), scale var(--dur-med) var(--ease-spring);
 }
 .settings-category:hover > svg, .connection-list-item:hover .connection-chevron { translate: 2px; }
 .back-button:hover svg { translate: -2px; }
-.credential-settings input:active::before { scale: 1.12 .95; }
+.settings-switch input:active::before { scale: 1.12 .95; }
 
 /* Welcome and restoration. Skip the progress artwork entirely on quick reads. */
 .chat-view::before, .chat-view::after { transition: opacity 480ms var(--ease-emphasized); }
