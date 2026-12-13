@@ -5,6 +5,7 @@ import { buildHandoffBundle, handoffTextFiles, type HandoffFormat } from "../han
 import { attachmentText, type AttachmentRef } from "../materials/attachments";
 import { sameDocument, type MaterialSnapshot } from "../materials/types";
 import { capturePage, grantCurrentDocument, type PageInfo } from "../pages/bridge";
+import { Icon } from "./icon";
 import { CopyButton } from "./markdown";
 
 interface PanelProps {
@@ -101,7 +102,7 @@ export function HandoffPanel({ sessionId, currentPage, draft, draftMaterials, dr
     if (event.key === "Escape" && !event.nativeEvent.isComposing) { event.preventDefault(); event.stopPropagation(); onBack(); }
   }}>
     <header className="app-header settings-header">
-      <button type="button" className="back-button" onClick={onBack}><span aria-hidden="true">←</span> 返回对话</button>
+      <button type="button" className="back-button" onClick={onBack}><Icon name="back" />返回对话</button>
       <h1 id="handoff-title" ref={title} tabIndex={-1}>交接给 Agent</h1>
     </header>
     <div className="handoff-scroll"><div className="handoff-content">
@@ -115,7 +116,7 @@ export function HandoffPanel({ sessionId, currentPage, draft, draftMaterials, dr
         <label><input type="checkbox" checked={includeHistory} onChange={event => setHistory(event.currentTarget.checked)} />附带已完成问答</label>
         {currentPage && <div className="handoff-capture">
           <strong>{currentPage.title || currentPage.origin}</strong><small>{currentPage.identity.url}</small>
-          <button type="button" className="compact-button" disabled={capturing} onClick={() => void capture()}>
+          <button type="button" className="compact-button" aria-busy={capturing} disabled={capturing} onClick={() => void capture()}>
             {capturing ? "正在采集…" : "采集当前页加入交接包"}</button>
           <span role="status">{captureError || (capturedPage ? "已采集" : "")}</span>
         </div>}

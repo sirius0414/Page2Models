@@ -11,6 +11,8 @@ export interface PageInfo {
   origin: string;
   permission: PagePermission;
   browserPermission: boolean;
+  /** The user invoked the extension on this exact document with automatic reading enabled. */
+  autoRead?: boolean;
   cachedIconUrl?: string;
   tabActive?: boolean;
   sendConsents?: SendConsentState;

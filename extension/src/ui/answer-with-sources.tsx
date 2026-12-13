@@ -6,8 +6,8 @@ import { MarkdownAnswer, type SourceReference } from "./markdown";
 import { ContextPreview, type ContextItem } from "./sidebar-controls";
 
 /** Source labels are scoped to the exact turn, including gaps left by unavailable material versions. */
-export function AnswerWithSources({ text, transcript, sourceReferences, materials, attachments }: {
-  text: string; transcript?: ProviderTranscript; sourceReferences?: SourceReference[];
+export function AnswerWithSources({ text, streaming, transcript, sourceReferences, materials, attachments }: {
+  text: string; streaming?: boolean; transcript?: ProviderTranscript; sourceReferences?: SourceReference[];
   materials: (MaterialSnapshot | undefined)[]; attachments: ContextItem[];
 }) {
   const [chosen, setChosen] = useState<{ label: string; trigger: HTMLButtonElement }>();
@@ -24,7 +24,7 @@ export function AnswerWithSources({ text, transcript, sourceReferences, material
   attachments.forEach((file, index) => records.set("A" + (index + 1), file));
   const selected = chosen && records.get(chosen.label);
   return <>
-    <MarkdownAnswer text={text} transcript={transcript} sourceReferences={sourceReferences}
+    <MarkdownAnswer text={text} streaming={streaming} transcript={transcript} sourceReferences={sourceReferences}
       localCitations={{ sources: records, open: (label, trigger) => setChosen({ label, trigger }) }} />
     {selected && chosen && <ContextPreview key={selected.id} item={selected} onClose={() => {
       setChosen(undefined); chosen.trigger.focus({ preventScroll: true });

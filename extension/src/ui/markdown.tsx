@@ -1,5 +1,5 @@
 /** Render model Markdown with restricted links, verified source labels, and accessible copy controls. */
-import React, { createContext, memo, useContext, useEffect, useId, useRef, useState } from "react";
+import React, { createContext, memo, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { ProviderTranscript } from "../providers/adapter";
@@ -46,7 +46,7 @@ export function CopyButton({ text, label = "复制回答" }: { text: string; lab
   }
 
   return <span className="copy-control">
-    <button type="button" className="copy-button" disabled={!text || state === "copying"}
+    <button type="button" className="copy-button" data-state={state} title={label} disabled={!text || state === "copying"}
       aria-label={state === "copied" ? `${label}：已复制` : label}
       onClick={() => void copy()}>
       <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
@@ -134,10 +134,48 @@ const components: Components = {
 };
 const plugins = [remarkGfm];
 
+/** Fade appended characters without delaying Markdown or splitting its links, code, and citations. */
+function useStreamingText(streaming?: boolean) {
+  const body = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const element = body.current;
+    if (!streaming || !element || !globalThis.CSS?.highlights || typeof Highlight === "undefined") return;
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce), (forced-colors: active)");
+    const name = "p2m-stream";
+    const ink = new Highlight();
+    let fade: Animation | undefined;
+    const clear = () => {
+      if (CSS.highlights.get(name) === ink) CSS.highlights.delete(name);
+      ink.clear();
+    };
+    // New blocks have their own entrance. Only an existing text node's new suffix needs a range.
+    const observer = new MutationObserver(records => {
+      if (reduced.matches || !element.getClientRects().length) return;
+      fade?.cancel();
+      clear();
+      for (const { target, oldValue } of records) {
+        if (!oldValue || !target.nodeValue?.startsWith(oldValue) || target.nodeValue === oldValue) continue;
+        const range = new Range();
+        range.setStart(target, oldValue.length);
+        range.setEnd(target, target.nodeValue.length);
+        ink.add(range);
+      }
+      if (!ink.size) return;
+      CSS.highlights.set(name, ink);
+      fade = element.animate({ "--stream-ink": ["20%", "100%"] }, { duration: 200, easing: "ease-out" });
+      fade.onfinish = clear;
+    });
+    observer.observe(element, { subtree: true, characterData: true, characterDataOldValue: true });
+    return () => { observer.disconnect(); fade?.cancel(); clear(); };
+  }, [streaming]);
+  return body;
+}
+
 /** Memoize answers, disable raw HTML, and scope footnotes and source verification to each message. */
-export const MarkdownAnswer = memo(function MarkdownAnswer({ text, sourceReferences, transcript, localCitations }: {
-  text: string; sourceReferences?: SourceReference[]; transcript?: ProviderTranscript; localCitations?: CitationActions;
+export const MarkdownAnswer = memo(function MarkdownAnswer({ text, streaming, sourceReferences, transcript, localCitations }: {
+  text: string; streaming?: boolean; sourceReferences?: SourceReference[]; transcript?: ProviderTranscript; localCitations?: CitationActions;
 }) {
+  const body = useStreamingText(streaming);
   // Unique footnote IDs prevent answers from jumping to another message's notes.
   const prefix = `answer-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}-`;
   const citations = webCitations(transcript, text);
@@ -145,7 +183,7 @@ export const MarkdownAnswer = memo(function MarkdownAnswer({ text, sourceReferen
   if (citations.length) transforms.push([placeWebCitations, citations]);
   if (localCitations?.sources.size) transforms.push([placeLocalCitations, localCitations.sources]);
   return <FootnotePrefix.Provider value={prefix}><SourceReferences.Provider value={sourceReferences}><LocalCitations.Provider value={localCitations}>
-    <div className="markdown-body"><ReactMarkdown remarkPlugins={plugins} components={components} rehypePlugins={transforms}
+    <div className="markdown-body" ref={body}><ReactMarkdown remarkPlugins={plugins} components={components} rehypePlugins={transforms}
       skipHtml urlTransform={safeMarkdownUrl} remarkRehypeOptions={{ clobberPrefix: prefix, footnoteLabel: "注释", footnoteBackLabel: "返回引用" }}>{text}</ReactMarkdown></div>
   </LocalCitations.Provider></SourceReferences.Provider></FootnotePrefix.Provider>;
 });

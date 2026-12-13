@@ -18,6 +18,7 @@ const listeners = new Set<() => void>();
 const sites = new Set<string>();
 let sendConsents: SendConsentState = [];
 const grants = new Map<number, DocumentIdentity>();
+const invoked = new Set<DocumentIdentity>();
 let selections: SelectionInbox["items"] = [];
 let pending: { identity: DocumentIdentity; text: string } | undefined;
 let inboxError: string | undefined;
@@ -43,8 +44,10 @@ function find(identity: DocumentIdentity): SyntheticPage {
 function info(page: SyntheticPage): PageInfo {
   const origin = new URL(page.identity.url).origin;
   const grant = grants.get(page.identity.tabId);
+  const autoRead = panelState.autoReadOnOpen && invoked.has(page.identity);
   const metadata: PageInfo = { identity: structuredClone(page.identity), title: page.title, origin, browserPermission: page.browserPermission,
-    permission: sites.has(origin) && page.browserPermission ? "site" : grant && sameDocument(grant, page.identity) ? "document" : page.public ? "public" : "required" };
+    autoRead, tabActive: page === pages[active],
+    permission: sites.has(origin) && page.browserPermission ? "site" : autoRead || grant && sameDocument(grant, page.identity) ? "document" : page.public ? "public" : "required" };
   return { ...metadata, sendConsents: consentsForPage(sendConsents, metadata) };
 }
 /** Apply both permission layers before exposing synthetic page contents. */
@@ -115,6 +118,12 @@ const fixture = {
   get pages() { return structuredClone(pages); },
   get pendingSelection() { return pending ? { identity: structuredClone(pending.identity) } : null; },
   usePage(key: PageKey) { active = key; event("activate", pages[key]); emit(); },
+  openPlugin(key: PageKey = active) {
+    active = key;
+    pages[key].browserPermission = true;
+    invoked.add(pages[key].identity);
+    emit();
+  },
   /** Simulate navigation by clearing document consent and replacing the active page identity. */
   navigate(url: string, title: string, content: string, options: NavigateOptions = {}) {
     const page = pages[active];
@@ -128,9 +137,7 @@ const fixture = {
   /** Model a user gesture that either queues a selection or waits for document consent. */
   async requestSelection(text: string, key: PageKey = active) {
     const page = pages[key]; if (page.closed) throw new ExecutionError("page_unavailable");
-    // A synthetic gesture grants browser access, exactly as a test input, never a
-    // real browser permission. Unknown/private documents still need product consent.
-    page.browserPermission = true;
+    fixture.openPlugin(key);
     if (info(page).permission === "required") {
       pending = { identity: structuredClone(page.identity), text }; inboxError = undefined;
       event("selection_pending", page); emit(); return;
@@ -151,7 +158,7 @@ const fixture = {
   revokeBrowserPermission(origin = new URL(pages[active].identity.url).origin) {
     sendConsents = clearConsentForPermissions(sendConsents, [origin + "/*"]);
     sites.delete(origin);
-    for (const page of Object.values(pages)) if (new URL(page.identity.url).origin === origin) { page.browserPermission = false; grants.delete(page.identity.tabId); }
+    for (const page of Object.values(pages)) if (new URL(page.identity.url).origin === origin) { page.browserPermission = false; grants.delete(page.identity.tabId); invoked.delete(page.identity); }
     if (pending && new URL(pending.identity.url).origin === origin) pending = undefined;
     event("browser_permission_revoked", undefined, origin); emit();
   },
@@ -170,16 +177,16 @@ export async function capturePage(identity: DocumentIdentity, disclosure?: Captu
 
 async function captureForSend(identity: DocumentIdentity, disclosure: CaptureDisclosure | undefined, activeOnly: boolean) {
   const page = await getPage(identity);
-  if (activeOnly) requireActive(identity);
+  if (activeOnly || disclosure?.openedPage) requireActive(identity);
   readable(identity);
-  if (disclosure && !disclosure.confirmed && !hasSendConsent(sendConsents, page, disclosure.recipient, disclosure.mode)) throw new ExecutionError("page_permission_revoked");
+  if (disclosure && !disclosure.confirmed && !hasSendConsent(sendConsents, page, disclosure.recipient, disclosure.mode, disclosure.openedPage)) throw new ExecutionError("page_permission_revoked");
   if (disclosure?.confirmed) {
     const scope = page.permission === "site" && !disclosure.rememberSite ? { ...page, permission: "document" as const } : page;
-    sendConsents = recordSendConsent(sendConsents, scope, disclosure.recipient, disclosure.mode);
+    sendConsents = recordSendConsent(sendConsents, scope, disclosure.recipient, disclosure.mode, disclosure.openedPage);
     emit();
   }
-  const result = await capture(identity, "page", undefined, activeOnly);
-  if (disclosure && !hasSendConsent(sendConsents, await getPage(identity), disclosure.recipient, disclosure.mode)) throw new ExecutionError("page_permission_revoked");
+  const result = await capture(identity, "page", undefined, activeOnly || disclosure?.openedPage);
+  if (disclosure && !hasSendConsent(sendConsents, await getPage(identity), disclosure.recipient, disclosure.mode, disclosure.openedPage)) throw new ExecutionError("page_permission_revoked");
   return result;
 }
 /** A Send gesture concerns only the displayed page, independently of pending quotes. */
@@ -220,7 +227,7 @@ export async function revokeSite(origin: string): Promise<void> { fixture.revoke
 /** Drop document consent while preserving access supplied by a remembered site. */
 export async function revokeDocument(identity: DocumentIdentity): Promise<void> {
   sendConsents = clearConsentForDocument(sendConsents, identity);
-  const page = find(identity); grants.delete(identity.tabId); page.browserPermission = sites.has(new URL(identity.url).origin);
+  const page = find(identity); grants.delete(identity.tabId); invoked.delete(page.identity); page.browserPermission = sites.has(new URL(identity.url).origin);
   if (pending && sameDocument(pending.identity, identity)) pending = undefined;
   event("document_permission_revoked", page); emit();
 }
@@ -301,10 +308,15 @@ export function watchSidebarContext(_session: string, onSelection: (value: Mater
   };
 }
 
-const panelState: PanelState = { sidebarMode: "per-page", tabBindings: {}, explicitOpen: false };
+const panelState: PanelState = { sidebarMode: "per-page", autoReadOnOpen: true, tabBindings: {}, explicitOpen: false };
 const bindings: PageBindings = { tabBindings: panelState.tabBindings, previousBindings: {} };
 let activeRef: TrackedPageRef | undefined;
 export async function getPanelState() { return structuredClone(panelState); }
+export async function setAutoReadOnOpen(enabled: boolean) {
+  panelState.autoReadOnOpen = enabled;
+  if (!enabled) sendConsents = sendConsents.filter(entry => !entry.openedPages);
+  emit();
+}
 export async function bindPageSession(pages: Pick<TrackedPageRef, "tabId" | "url">[], id: string, options: PageBindingOptions = {}) {
   for (const page of pages) {
     const key = pageBindingKey(page.tabId, page.url);

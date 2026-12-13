@@ -59,7 +59,7 @@ export function ReasoningPicker({ value, disabled, onChange }: {
       <span className="effort-meter" aria-hidden="true">
         {[1, 2, 3].map(bar => <i key={bar} data-lit={bar <= index} />)}
       </span>
-      <span>{value ? `${label}强度` : "默认强度"}</span>
+      <span className="effort-label">{value ? `${label}强度` : "默认强度"}</span>
       <svg className="effort-chevron" width="10" height="10" viewBox="0 0 12 12" fill="none" aria-hidden="true">
         <path d="m3 4.5 3 3 3-3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
       </svg>

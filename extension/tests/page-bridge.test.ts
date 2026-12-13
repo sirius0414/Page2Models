@@ -137,7 +137,7 @@ test("rolling back a failed Send grant preserves a concurrent successful grant",
 });
 
 test("Send with activeTab access leaves a pending selection for its own approval", async () => {
-  const h = await harness();
+  const h = await harness({ local: { autoReadOnOpen: false } });
   h.api.contextMenus.onClicked.emit({ menuItemId: "page2models-add-selection", selectionText: "  selected code", frameId: 0 }, h.tabs.get(1));
   await tick(); await tick();
   const page = (await getCurrentPage())!;
@@ -187,7 +187,7 @@ test("capture rejects a document which navigates away and back while injection i
 });
 
 test("right-click pending selection never persists pre-consent; deny preserves unrelated state", async () => {
-  const h = await harness(); await h.request("current");
+  const h = await harness({ local: { autoReadOnOpen: false } }); await h.request("current");
   h.api.contextMenus.onClicked.emit({ menuItemId: "page2models-add-selection", selectionText: "  selected code", frameId: 0 }, h.tabs.get(1));
   await tick(); await tick();
   const pending = await h.request("selections");
@@ -198,7 +198,7 @@ test("right-click pending selection never persists pre-consent; deny preserves u
 });
 
 test("selection authorization queues exact excerpt until durable draft acknowledgment", async () => {
-  const h = await harness(); await h.request("current");
+  const h = await harness({ local: { autoReadOnOpen: false } }); await h.request("current");
   h.api.contextMenus.onClicked.emit({ menuItemId: "page2models-add-selection", selectionText: "  selected code", frameId: 0 }, h.tabs.get(1));
   await tick(); await tick();
   const pending = await h.request("selections");
@@ -258,11 +258,23 @@ test("the toolbar click opens the sidebar synchronously and its activeTab grant 
   await tick(); await tick();
   const page = await h.request("current");
   assert.equal(page.browserPermission, true);
-  await h.request("grant", { identity: page.identity });
+  assert.equal(page.permission, "document");
+  assert.equal(page.autoRead, true);
+  assert.equal(h.injectionCalls, 0, "the toolbar alone cannot extract the body");
+  assert.deepEqual(h.permissionRequests, []);
+  assert.deepEqual(await h.request("sites"), []);
   h.api.permissions.onRemoved.emit({ origins: ["https://unrelated.example/*"] });
   await tick();
   assert.equal((await h.request("current")).permission, "document");
   assert.equal((await h.request("capture", { identity: page.identity })).text, "Document A body");
+  await h.navigate(page.identity.url, "new-document", "onCommitted");
+  assert.equal((await h.request("current")).permission, "required");
+  h.api.commands.onCommand.emit("focus-composer", h.tabs.get(1));
+  await tick();
+  assert.equal((await h.request("current")).permission, "document");
+  assert.deepEqual(h.permissionRequests, []);
+  await h.request("revoke_document", { identity: (await h.request("current")).identity });
+  assert.equal((await h.request("current")).permission, "required");
 });
 
 test("global mode opens the window panel synchronously and per-page mode keeps the active tab enabled", async t => {
@@ -460,11 +472,12 @@ test("browser restart cleans temporary host permissions even when session storag
 test("context-menu normalized whitespace never replaces original code in the selection inbox", async () => {
   const code = "if (fd == -1) {\n    return -1;\n}\n";
   const h = await harness({ selectionText: code }); await h.request("current");
-  h.api.contextMenus.onClicked.emit({ menuItemId: "page2models-add-selection", selectionText: "if (fd == -1) { return -1; }", frameId: 0 }, h.tabs.get(1));
-  await tick(); await tick();
-  const pending = await h.request("selections");
-  await h.request("grant", { identity: pending.pending.identity });
+  await Promise.all(h.api.contextMenus.onClicked.emit({
+    menuItemId: "page2models-add-selection", selectionText: "if (fd == -1) { return -1; }", frameId: 0,
+  }, h.tabs.get(1)));
   const inbox = await h.request("selections");
+  assert.equal(inbox.pending, undefined);
+  assert.deepEqual(h.permissionRequests, []);
   assert.equal(inbox.error, undefined);
   assert.equal(inbox.items.length, 1);
   assert.equal(inbox.items[0].material.text, code);
@@ -639,7 +652,7 @@ test("selected background tabs retain exact document identities and do not activ
 });
 
 test("the selected-page grant on a background document does not accept a pending right-click quote", async () => {
-  const h=await harness();
+  const h=await harness({ local: { autoReadOnOpen: false } });
   await Promise.all(h.api.contextMenus.onClicked.emit({menuItemId:"page2models-add-selection",selectionText:"  selected code",frameId:0},h.tabs.get(1)));
   const pending=await h.request("selections");
   assert.ok(pending.pending);

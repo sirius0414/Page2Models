@@ -49,6 +49,51 @@ test("site consent covers only remembered pages on the exact origin, and revocat
   assert.deepEqual(clearConsentForPermissions(state, ["https://unrelated.test/*"]), state);
 });
 
+test("cross-page approval is bound to an invocation, the active tab, recipient and disclosed search mode", async () => {
+  const other = "https://second.example";
+  const origins = [recipient + "/*", "https://other-api.example/*", other + "/*"];
+  let h = await harness({ origins });
+  h.api.action.onClicked.emit(h.tabs.get(1));
+  await tick();
+  const { identity } = await h.request("current");
+  const disclosure = { recipient, mode: "fast", confirmed: true, rememberSite: false, openedPage: true };
+  await h.request("capture_selected", { identity, disclosure });
+  h = await harness({ session: h.session, local: h.local, origins });
+  await h.navigate(other + "/doc-b", "doc-b", "onCommitted");
+  const second = await h.request("current");
+  const retry = { ...disclosure, confirmed: false };
+  const capture = (changes = {}) => h.request("capture_selected", { identity: second.identity, disclosure: { ...retry, ...changes } });
+  assert.equal(second.browserPermission, true);
+  assert.equal(second.permission, "required", "a host grant alone is insufficient");
+  await h.request("grant", { identity: second.identity });
+  await assert.rejects(capture(), /page_permission_revoked/);
+  h.api.commands.onCommand.emit("focus-composer", h.tabs.get(1));
+  await tick();
+  await assert.rejects(capture({ openedPage: false }), /page_permission_revoked/, "a batch still needs document or site approval");
+  await assert.rejects(capture({ recipient: "https://other-api.example" }), /page_permission_revoked/);
+  await assert.rejects(capture({ mode: "think" }), /page_permission_revoked/);
+  assert.equal(h.injectionCalls, 0);
+  assert.equal((await capture()).source.url, second.identity.url);
+  h.tabs.set(2, { ...h.tabs.get(1), id: 2, active: false });
+  h.setBeforeInjectionReturn(async () => h.setActive(2));
+  await assert.rejects(capture(), /page_document_changed/);
+  h.setBeforeInjectionReturn(async () => {});
+  h.setActive(1);
+  await h.api.permissions.remove({ origins: [recipient + "/*"] });
+  h.origins.add(recipient + "/*");
+  await assert.rejects(capture(), /page_permission_revoked/);
+  await capture({ confirmed: true });
+  await h.request("set_auto_read_on_open", { enabled: false });
+  h = await harness({ local: h.local, session: h.session, origins });
+  assert.equal((await h.request("get_panel_state")).autoReadOnOpen, false);
+  h.api.action.onClicked.emit(h.tabs.get(1));
+  await tick();
+  const reopened = await h.request("current");
+  assert.equal(reopened.permission, "required");
+  await h.request("set_auto_read_on_open", { enabled: true });
+  await assert.rejects(h.request("capture_selected", { identity: reopened.identity, disclosure: retry }), /page_permission_revoked/);
+});
+
 test("a reclaimed worker restores session consent and removes it on document, site or browser permission revocation", async () => {
   const origins = [origin + "/*", recipient + "/*"];
   let h = await harness({ origins });
@@ -205,6 +250,8 @@ test("the mounted sidebar confirms first send, directly submits follow-ups on re
   failNext = true;
   panel.button("同意并发送").click();
   await until(() => !!panel.button("将问题放回输入框") && !panel.prompt().disabled, "failed Think turn can be restored");
+  assert.ok(panel.document.querySelector(".turn-error"), "the failed turn explains what happened");
+  assert.equal(panel.document.querySelector(".chat-view .connection-notice"), null, "do not repeat the turn error in the header");
   panel.button("将问题放回输入框").click();
   await until(() => !panel.document.querySelector(".turn-status.failed") && panel.prompt().value === "Think question" && !panel.prompt().disabled, "retry turn moved to draft");
   assert.equal(panel.button("Think").getAttribute("aria-pressed"), "true");

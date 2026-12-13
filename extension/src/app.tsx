@@ -1,6 +1,6 @@
 import { feedbackUrl, privacyPolicyUrl } from "./project-links";
 /** Side-panel entry point for persisted conversations, explicit page reads and worker execution. */
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ProtocolError } from "./auth/protocol";
 import { readSettings } from "./storage/local-value";
@@ -12,31 +12,35 @@ import { TurnRepository } from "./execution/repository";
 import { ExecutionError, sameBinding, type SessionRecord, type TurnRecord, type TurnStatus } from "./execution/types";
 import { Diagnostics } from "./diagnostics";
 import { CopyButton } from "./ui/markdown";
-import { AnswerWithSources } from "./ui/answer-with-sources";
+import { AnswerBody } from "./ui/answer-body";
+import { Question } from "./ui/question";
 import { HandoffPanel } from "./ui/handoff-panel";
-import { MaterialCard, TurnMaterials } from "./ui/materials";
+import { MaterialCard } from "./ui/materials";
 import { ConnectionsSettings, connectionStore } from "./ui/connections";
 import { credentials, isLegacyAccountConnection, isReadOnlyConnection, type ConnectionRevision } from "./providers/connections";
 import { ReasoningPicker, effortLabels } from "./ui/reasoning-picker";
 import { authorizeSend, hasApiPermission, selectionFallback } from "./execution/preflight";
 import { ToolError } from "./tools/types";
-import { ToolEvidence, sourceReferences } from "./ui/tool-evidence";
 import type { AgentState } from "./execution/agent-state";
 import { MaterialError, sameDocument, snapshotMaterials, type MaterialSnapshot, type DraftState } from "./materials/types";
 import { pageBindingKey, resolvePageSessionTransition, type SidebarMode, type TrackedPageRef } from "./pages/page-binding";
-import { getPanelState, recordActivePage, bindPageSession, unbindPage, setMeaningfulSession, setSidebarMode, type PanelState, getPage, grantCurrentDocument, rememberSite, listSites, revokeSite, revokeDocument,
+import { getPanelState, recordActivePage, bindPageSession, unbindPage, setMeaningfulSession, setSidebarMode, setAutoReadOnOpen, type PanelState, getPage, grantCurrentDocument, rememberSite, listSites, revokeSite, revokeDocument,
   peekSelections, acknowledgeSelections, discardPendingSelection, subscribePageChanges, subscribeComposerFocus, type PageInfo } from "./pages/bridge";
 import { captureSelectedPage, listPageTabs, reopenSelectedPage, watchSidebarContext,
   type SidebarContext, type SidebarScreenshot } from "./pages/sidebar-bridge";
 import { snapshotAttachments, type AttachmentRef, type SharedPage } from "./materials/attachments";
-import { ChatMenu, ContinuationBar, RunningIndicator, ComposerAddMenu, ComposerContext, ContextTray, type ComposerItem } from "./ui/sidebar-controls";
-import { TurnAttachments } from "./ui/turn-attachments";
+import { Icon } from "./ui/icon";
+import { ChatMenu, ContinuationBar, ComposerAddMenu, ComposerContext, ContextTray, type ComposerItem } from "./ui/sidebar-controls";
 import { resolvePages, screenshotFile, sharedPage } from "./ui/composer-context";
-import { hasSendConsent } from "./pages/send-consent";
+import { hasSendConsent, isOpenedPage } from "./pages/send-consent";
+import { History, type Conversation } from "./ui/history";
+import { PageMark, Suggestions, Welcome } from "./ui/welcome";
+import { useConversationScroll } from "./ui/conversation-scroll";
 import "./ui/markdown.css";
 import "./app.css";
 import "./ui/connections.css";
 import "./ui/handoff-panel.css";
+import "./ui/motion.css";
 import { settingsPages, settingsForError, type SettingsPage } from "./ui/settings-navigation";
 
 // One repository connection and draft write queue belong to this panel document.
@@ -185,19 +189,20 @@ function App() {
   const [focusConnection, setFocusConnection] = useState<{ id: string; request: number }>();
   const settingsScroll = useRef<HTMLDivElement>(null);
   const auxiliaryTitle = useRef<HTMLHeadingElement>(null);
-  const [showLatest, setShowLatest] = useState(false);
-  const messageScroll = useRef<HTMLDivElement>(null);
+  const libraryScroll = useRef<HTMLDivElement>(null);
   const promptInput = useRef<HTMLTextAreaElement>(null);
   const settingsButton = useRef<HTMLButtonElement>(null);
   const stopButton = useRef<HTMLButtonElement>(null);
   const settingsTitle = useRef<HTMLHeadingElement>(null);
-  const followLatest = useRef(true);
+  const categoryToRestore = useRef<HTMLButtonElement | null>(null);
   // Runtime readiness is separate from credentials and from the connection pinned to an existing session.
   const [ready, setReady] = useState(false);
   const [panelVisible, setPanelVisible] = useState(true);
   const resumingPanel = useRef(false);
   const [active, setActive] = useState(false);
-  const [pending, setPending] = useState(false);
+  const [pendingStage, setPendingStage] = useState<string>();
+  const pending = !!pendingStage;
+  const [checkingSession, setCheckingSession] = useState<string>();
   const [connections, setConnections] = useState<ConnectionRevision[]>([]);
   const [connectionId, setConnectionId] = useState("");
   const [rememberDevice, setRememberDevice] = useState(false);
@@ -206,6 +211,7 @@ function App() {
   const activeSession = useRef(sessionId);
   activeSession.current = sessionId;
   const [turns, setTurns] = useState<TurnRecord[]>([]);
+  const scroll = useConversationScroll(sessionId, turns, view === "chat");
   const [historySession, setHistorySession] = useState<string | null>(null);
   // State drives rendering; refs expose the latest draft to asynchronous selection and storage callbacks.
   const [draftState, setDraftState] = useState<DraftState & { sessionId: string }>({ sessionId, text: "", materials: [] });
@@ -216,6 +222,7 @@ function App() {
   const defaultDraftPage = useRef<PageInfo | null>(null);
   const panelWindowId = useRef<number | undefined>(undefined);
   const [sidebarMode, showSidebarMode] = useState<SidebarMode>("per-page");
+  const [autoReadOnOpen, showAutoReadOnOpen] = useState(true);
   const [tabBindings, setTabBindings] = useState<Record<string, string>>({});
   const [lastMeaningfulSessionId, setLastMeaningfulSessionId] = useState<string>();
   const [previousPage, setPreviousPage] = useState<TrackedPageRef>();
@@ -246,10 +253,11 @@ function App() {
   const pageRevision = useRef(0);
   const inboxBusy = useRef(false);
   const [draftSession, setDraftSession] = useState<string | null>(null);
-  const [notice, setNoticeText] = useState("");
-  const [noticeTarget, setNoticeTarget] = useState<Exclude<SettingsPage, "home"> | null>(null);
-  function setNotice(text: string) { setNoticeText(text); setNoticeTarget(null); }
-  function reportError(code: string) { setNoticeText(message(code)); setNoticeTarget(settingsForError(code)); }
+  const [{ text: notice, target: noticeTarget, turnId: noticeTurn }, showNotice] = useState<{
+    text: string; target?: Exclude<SettingsPage, "home"> | null; turnId?: string;
+  }>({ text: "" });
+  function setNotice(text: string) { showNotice({ text }); }
+  function reportError(code: string, turnId?: string) { showNotice({ text: message(code), target: settingsForError(code), turnId }); }
   const [records, setRecords] = useState(diagnostics.records());
   const [runningSessions, setRunningSessions] = useState<Set<string>>(() => new Set());
   const running = runningSessions.has(sessionId);
@@ -274,7 +282,10 @@ function App() {
   const loadAttachmentDataUrl = useCallback((ref: AttachmentRef) => repository.getAttachmentDataUrl(sessionId, ref), [sessionId]);
   const editing = canEditDraft && !running && !pending && !pageBusy;
   const hasDraft = !!draft.trim() || draftMaterials.length > 0 || attachments.length > 0 || !!selection;
-  const conversations: (Pick<SessionRecord, "id" | "title"> & Partial<Pick<SessionRecord, "binding" | "updatedAt">>)[] = [...sessions, ...unsentDrafts.filter(item => !sessions.some(saved => saved.id === item.id))];
+  const conversations = useMemo<Conversation[]>(() => {
+    const savedIds = new Set(sessions.map(item => item.id));
+    return [...sessions, ...unsentDrafts.filter(item => !savedIds.has(item.id))];
+  }, [sessions, unsentDrafts]);
   const candidates = conversations.filter(item => item.id !== sessionId);
   const primarySession = candidates.find(item => item.id === (continuationFrom ?? lastMeaningfulSessionId)) ?? candidates[0];
   const otherSessions = candidates.filter(item => item !== primarySession).slice(0, 8);
@@ -297,42 +308,40 @@ function App() {
     : !accountMatches ? message("session_binding_mismatch")
     : !modelAvailable ? message("model_unavailable") : "";
 
-  /** Resume following streamed output after the user explicitly returns to the newest message. */
-  function scrollToLatest() {
-    const element = messageScroll.current;
-    if (element) element.scrollTop = element.scrollHeight;
-    followLatest.current = true;
-    setShowLatest(false);
-  }
-
   // Focus the newly visible panel, falling back to usable controls when the composer is disabled.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (view === "handoff") return;
-    if (view === "settings") settingsTitle.current?.focus();
-    else if (view !== "chat") auxiliaryTitle.current?.focus();
-    else if (!promptInput.current?.disabled) promptInput.current?.focus();
-    else (stopButton.current ?? settingsButton.current)?.focus();
-  }, [view, settingsPage, draftSession]);
+    if (view === "settings") {
+      if (settingsPage === "home" && categoryToRestore.current) {
+        categoryToRestore.current.focus();
+        categoryToRestore.current = null;
+      } else settingsTitle.current?.focus({ preventScroll: true });
+    } else if (view !== "chat") {
+      libraryScroll.current?.scrollTo?.({ top: 0 });
+      const filter = libraryScroll.current?.querySelector<HTMLInputElement>('input[type="search"]');
+      (filter ?? auxiliaryTitle.current)?.focus({ preventScroll: true });
+    } else if (!promptInput.current?.disabled) promptInput.current?.focus({ preventScroll: true });
+    else (stopButton.current ?? settingsButton.current)?.focus({ preventScroll: true });
+  }, [view, settingsPage, draftSession, historySession]);
 
   useEffect(() => {
     if (!pending && focusRestoredDraft.current) {
       focusRestoredDraft.current = false;
       if (currentView.current === "chat") promptInput.current?.focus();
     }
-  }, [pending, draftState]);
+  }, [pending, draftState, sendRequest]);
 
-  // Streaming must not pull a reader away from older messages they deliberately scrolled to.
-  useEffect(() => {
-    if (view === "chat" && followLatest.current) scrollToLatest();
-  }, [turns, view]);
-
-  // Grow the composer with its draft, then scroll within the textarea at its height limit.
-  useEffect(() => {
+  // Re-measure line wrapping when the user resizes Chrome's side panel.
+  useLayoutEffect(() => {
     const input = promptInput.current;
-    if (input && view === "chat") {
+    if (!input || view !== "chat") return;
+    const resize = () => {
       input.style.height = "auto";
       input.style.height = `${Math.min(input.scrollHeight, 160)}px`;
-    }
+    };
+    resize();
+    window.addEventListener("resize", resize);
+    return () => window.removeEventListener("resize", resize);
   }, [draft, view]);
 
   async function connectWorker() {
@@ -351,6 +360,7 @@ function App() {
 
   function applyPanelState(state: PanelState) {
     showSidebarMode(state.sidebarMode);
+    showAutoReadOnOpen(state.autoReadOnOpen);
     if (state.sidebarMode === "global") setShowContinuationBar(false);
     setTabBindings(state.tabBindings);
     setLastMeaningfulSessionId(state.lastMeaningfulSessionId);
@@ -365,7 +375,7 @@ function App() {
       }
       if (event.type === "turn_finished") {
         diagnostics.record("inference", event.status === "completed" ? "pass" : "fail", event.status);
-        if (event.errorCode && event.sessionId === activeSession.current) reportError(event.errorCode);
+        if (event.errorCode && event.sessionId === activeSession.current) reportError(event.errorCode, event.turnId);
       }
       notify();
     }) : undefined;
@@ -665,7 +675,6 @@ function App() {
     queuedScreenSend.current = false; setSendAfterCapture(false);
     setSelection(null); setLiveSelectionError(undefined); setScreenPreview(null); setDraftSession(null); setHistorySession(null); setTurns([]); setSavedMaterials([]); setAgentStates([]);
     showDraft({ text: "", materials: [] }, id); setSessionId(id);
-    followLatest.current = true; setShowLatest(false);
   }
 
   function openSession(id?: string) {
@@ -681,6 +690,7 @@ function App() {
         setTabBindings(current => { const next = { ...current }; delete next[currentKey]; return next; });
       }
       if (id) await rememberOpenSession(id);
+      focusRestoredDraft.current = true;
       selectSession(id ?? crypto.randomUUID());
       lastSyncedKeyRef.current = currentKey;
       setShowContinuationBar(false); setView("chat");
@@ -750,6 +760,8 @@ function App() {
   }
 
   function stopTurn() {
+    // The stop control becomes a disabled submit button as soon as the worker settles.
+    if (document.activeElement === stopButton.current) promptInput.current?.focus({ preventScroll: true });
     void cancelWorkerTurn(sessionId).then(result => setRunningSessions(new Set(result.runningSessionIds)))
       .catch(error => reportError(safeError(error)));
   }
@@ -758,10 +770,10 @@ function App() {
   async function action(stage: string, fn: () => Promise<void>) {
     if (!active || closing || actionInFlight) return;
     actionInFlight = true;
-    setPending(true); setNotice("");
+    setPendingStage(stage); setNotice("");
     try { await fn(); }
     catch (error) { const code = safeError(error); diagnostics.record(stage, "fail", code); reportError(code); }
-    finally { actionInFlight = false; setPending(false); notify(); }
+    finally { actionInFlight = false; setPendingStage(undefined); notify(); }
   }
 
   function restorePrompt(turn: TurnRecord) {
@@ -857,17 +869,18 @@ function App() {
     finally { captureInFlight.current = false; queuedScreenSend.current = false; setScreenPreview(null); }
   }
 
-  function attachmentItem(ref: AttachmentRef, index?: number) {
+  const attachmentItem = useCallback((ref: AttachmentRef, index?: number) => {
     return { id: ref.id, kind: ref.kind, title: index === undefined ? ref.name : `A${index + 1} · ${ref.name}`,
       detail: ref.source?.title ?? `${Math.max(1, Math.ceil(ref.size / 1024))} KB`,
-      url: ref.source?.url, loadDataUrl: () => repository.getAttachmentDataUrl(sessionId, ref) };
-  }
+      url: ref.source?.url, loadDataUrl: () => loadAttachmentDataUrl(ref) };
+  }, [loadAttachmentDataUrl]);
 
   const draftItems: ComposerItem[] = [
     ...resolved.map(({ page, live, snapshot }): ComposerItem => ({
       id: "page:" + JSON.stringify(page.identity), kind: "page", title: live?.title || page.title || page.identity.url,
       identity: page.identity, iconUrl: live?.cachedIconUrl, url: page.identity.url, text: !live ? snapshot?.text : undefined,
-      detail: live ? hasSendConsent(live.sendConsents ?? [], live, recipient, mode) ? "已授权 · 发送时读取" : "发送时确认" :
+      detail: live ? hasSendConsent(live.sendConsents ?? [], live, recipient, mode, resolved.length === 1) ? "已授权 · 发送时读取" :
+        live.autoRead ? "可读取 · 发送前确认" : "发送时确认" :
         snapshot ? "已存快照 · " + new Date(snapshot.capturedAt).toLocaleString("zh-CN") : "尚无快照",
       onRemove: editing ? () => removeSharedPage(page) : undefined,
       refreshLabel: live ? "允许读取网页" : undefined,
@@ -924,7 +937,7 @@ function App() {
     if (missing) { setNotice(`「${missing.page.title}」尚无快照。请重新打开并更新，或从本轮移除。`); return; }
     const intentIsCurrent = (target: SendTarget) => sameSendTarget(liveTarget.current, target) &&
       draftValue.current === draftAtSend && !closing && !actionInFlight;
-    checkingSend.current = true;
+    checkingSend.current = true; setCheckingSession(sessionId);
     let draftSources: MaterialSnapshot[] = [];
     let effectiveLiveSelection = liveSelection;
     const eventAtSend = lastSelectionEvent.current;
@@ -957,20 +970,24 @@ function App() {
         setLiveSelectionError(sampled.error);
       }
       draftSources = snapshotMaterials([...draftAtSend.materials, ...(effectiveLiveSelection ? [effectiveLiveSelection] : [])]);
-      const needsConsent = (page: PageInfo) => !hasSendConsent(page.sendConsents ?? [], page, recipient, frozenMode);
-      const newPages = pages.flatMap(({ live }) => live && needsConsent(live) ? [live] : []);
       const coveredQuote = (quote: MaterialSnapshot) => quote.kind === "selection" && pages.some(({ live }) => live && sameDocument(live.identity, quote.source));
-      if (apiGranted && pages.length && pages.every(item => item.live) && !newPages.length &&
-          draftSources.every(coveredQuote) && !files.length && attachmentTurns.every(turn => turn.sessionId === sessionId && sameBinding(turn.binding, frozenBinding))) {
-        void submit(pages, newPages, false);
+      const livePagesOnly = pages.length > 0 && pages.every(item => item.live) && draftSources.every(coveredQuote) &&
+        !files.length && attachmentTurns.every(turn => turn.sessionId === sessionId && sameBinding(turn.binding, frozenBinding));
+      const openedPage = livePagesOnly && pages.length === 1 && !!pages[0].live && isOpenedPage(pages[0].live);
+      const needsConsent = (page: PageInfo) => !hasSendConsent(page.sendConsents ?? [], page, recipient, frozenMode, openedPage);
+      const newPages = pages.flatMap(({ live }) => live && needsConsent(live) ? [live] : []);
+      if (apiGranted && livePagesOnly && !newPages.length) {
+        void submit(pages, newPages, false, openedPage);
       } else {
         setSendRequest({
           target, recipient, mode: frozenMode, historyAttachments,
+          rememberOpenedPages: openedPage && newPages.length > 0,
           mayFallBackToQuotes: draftSources.some(item => item.kind === "selection") && pages.some(item => item.live),
           sources: [
             ...pages.map(({ live, snapshot }) => {
               if (!live) return { name: snapshot!.source.title, url: snapshot!.source.url,
                 detail: "本机网页快照 · " + new Date(snapshot!.capturedAt).toLocaleString("zh-CN") };
+              if (openedPage && needsConsent(live)) return { name: live.title, url: live.identity.url, detail: "当前页的可见正文" };
               const scope = live.permission === "site" ? "此站点" : "此文档";
               return { name: live.title, url: live.identity.url,
                 detail: needsConsent(live) ? "可见正文 · 本次会话记住" + scope : "可见正文 · 沿用发送授权" };
@@ -982,15 +999,15 @@ function App() {
           confirm() {
             setSendRequest(undefined);
             if (!intentIsCurrent(target)) { setNotice("对话或草稿已更新，请核对后再次发送。"); return; }
-            void submit(pages, newPages, !apiGranted);
+            void submit(pages, newPages, !apiGranted, openedPage);
           },
         });
       }
     } catch (error) { reportError(safeError(error)); }
-    finally { checkingSend.current = false; }
+    finally { checkingSend.current = false; setCheckingSession(undefined); }
 
-    async function submit(pages: typeof resolved, newPages: PageInfo[], requestApiHost: boolean) {
-      followLatest.current = true; setShowLatest(false);
+    async function submit(pages: typeof resolved, newPages: PageInfo[], requestApiHost: boolean, openedPage: boolean) {
+      focusRestoredDraft.current = true;
       await action("inference", async () => {
         if (!credentials.has(frozenConnection.id)) throw new ExecutionError("api_key_required");
         await authorizeSend(newPages, frozenConnection, frozenMode, requestApiHost);
@@ -1001,7 +1018,7 @@ function App() {
           if (!live) { captures.push(snapshot!); continue; }
           try {
             captures.push(await captureSelectedPage(live.identity, {
-              recipient, mode: frozenMode, confirmed: newPages.includes(live), rememberSite: live.permission === "site",
+              recipient, mode: frozenMode, confirmed: newPages.includes(live), rememberSite: live.permission === "site", openedPage,
             }));
           } catch (error) {
             includedDraftSources = selectionFallback(error, draftSources);
@@ -1016,9 +1033,12 @@ function App() {
         for (const { live } of pages) {
           if (!live) continue;
           const current = await getPage(live.identity);
-          if (!hasSendConsent(current.sendConsents ?? [], current, recipient, frozenMode)) throw new ExecutionError("page_permission_revoked");
+          if (openedPage && !isOpenedPage(current)) throw new ExecutionError("page_permission_revoked");
+          if (!hasSendConsent(current.sendConsents ?? [], current, recipient, frozenMode, openedPage)) throw new ExecutionError("page_permission_revoked");
         }
-        const started = await startWorkerTurn({ requestId: crypto.randomUUID(), sessionId: frozenSessionId,
+        const requestId = crypto.randomUUID();
+        scroll.prepareQuestion(requestId);
+        const started = await startWorkerTurn({ requestId, sessionId: frozenSessionId,
           connection: frozenConnection, mode: frozenMode, reasoningEffort: frozenEffort,
           prompt, materials, pageIdentities, attachments: files,
           sharedPages: pages.map(({ page, snapshot }) => ({ ...page, ...(snapshot ? { snapshotId: snapshot.id } : {}) })),
@@ -1046,12 +1066,26 @@ function App() {
   const defaultConnection = connections.find(item => item.id === connectionId && !item.deleted);
   const defaultConnectionName = defaultConnection?.label ?? "尚未设置";
   const thinkSearchHint = "由所选模型服务托管网页搜索";
-  const composerHint = running ? "本轮设置已锁定" : pending ? "正在处理…" : mode === "think" ? thinkSearchHint : "";
+  const preparing = !running && (checkingSession === sessionId || pendingStage === "inference");
+  const restoring = !notice && (!ready || historySession !== sessionId || draftSession !== sessionId);
+  const composerHint = running ? "正在回答，按 Esc 停止" : preparing ? "正在准备发送…" :
+    pendingStage === "draft" ? "正在添加附件…" : pageBusy ? "正在更新网页…" : mode === "think" ? thinkSearchHint : "";
   const pageHint = pageError;
   const promptDescription = [pageHint && "composer-page", composerHint && "composer-hint"].filter(Boolean).join(" ");
   const hasQuote = draftItems.some(item => item.kind === "selection");
   const hasPage = draftItems.some(item => item.kind === "page");
-  const promptPlaceholder = hasQuote ? "就所选文字提问…" : hasPage ? "就网页内容提问…" : "想问些什么？";
+  const promptPlaceholder = hasQuote ? "就所选文字提问…" : turns.length ? "继续追问…" :
+    attachments.length ? "就附件提问…" : hasPage ? "就网页内容提问…" : "想问些什么？";
+  const setup = !restoring && !notice && !turns.length && !session && ready && active && inExtension && !apiConnection;
+  const chatTitle = session?.title || "Page2Models";
+  // A saved failure has a persistent explanation and recovery action in its own reply.
+  const banner = noticeTurn && turns.some(turn => turn.id === noticeTurn && turn.errorCode) ? "" : notice;
+
+  function fillPrompt(text: string) {
+    if (!editing || draft.trim()) return;
+    updateDraft({ text });
+    promptInput.current?.focus({ preventScroll: true });
+  }
 
   function openHandoff(turnId?: string) {
     setHandoffTurnId(turnId);
@@ -1060,6 +1094,9 @@ function App() {
 
   /** Navigate within the execution document and optionally reset connection-detail navigation. */
   function openSettings(page: SettingsPage = "home", resetConnection = true) {
+    if (view !== "settings") categoryToRestore.current = null;
+    else if (settingsPage === "home" && document.activeElement?.tagName === "BUTTON")
+      categoryToRestore.current = document.activeElement as HTMLButtonElement;
     if (page === "connections" && resetConnection) setFocusConnection(current => ({ id: "", request: (current?.request ?? 0) + 1 }));
     setSettingsPage(page); setView("settings");
     settingsScroll.current?.scrollTo?.({ top: 0 });
@@ -1080,57 +1117,61 @@ function App() {
   }
   // Panels remain mounted; hiding settings or chat must not terminate the active request.
   return <main className="app-shell" onKeyDown={event => {
-    if (event.key === "Escape" && view !== "chat") { event.preventDefault(); if (view === "settings" && settingsPage !== "home") openSettings(); else setView("chat"); }
+    if (event.key !== "Escape" || event.nativeEvent.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
+    if (view === "settings" && settingsPage !== "home") openSettings();
+    else if (view !== "chat") setView("chat");
+    else if (running && !sendRequest && !event.repeat) stopTurn();
+    else return;
+    event.preventDefault();
   }}>
-    {sendRequest && <SendConfirmation request={sendRequest} current={sendTarget} onCancel={() => setSendRequest(undefined)} />}
-    <section className="chat-view" hidden={view !== "chat"} aria-label="对话">
+    {sendRequest && <SendConfirmation request={sendRequest} current={sendTarget} onCancel={() => {
+      setSendRequest(undefined); focusRestoredDraft.current = true;
+    }} />}
+    <section className="chat-view" hidden={view !== "chat"} inert={view !== "chat"} aria-label="对话">
       <header className="app-header">
-        <div className="wordmark">
+        <div className="wordmark" title={[chatTitle, buildVersion && `v${buildVersion}`].filter(Boolean).join(" · ")}>
           <img className="sidebar-brand-icon" src="icons/page-48.png" alt="" />
-          <div>
-            <h1>Page2Models</h1>
-            {buildVersion && <small className="build-version" title="插件版本 · 构建哈希前 8 位">v{buildVersion}</small>}
-          </div>
+          <h1 key={chatTitle}>{chatTitle}</h1>
         </div>
-        <ChatMenu sessions={conversations} runningSessions={runningSessions} currentId={sessionId} canSwitch={ready && !pending && !pageBusy}
-          triggerRef={settingsButton} onSession={openSession} onHistory={() => setView("history")} onMaterials={() => setView("materials")}
-          onSettings={() => openSettings()} onHandoff={ready ? () => openHandoff() : undefined} onNewChat={canOpenConversation ? () => openSession() : undefined} />
+        <div className="chat-header-actions">
+          <button className="icon-button" aria-label="历史对话" title="历史对话" onClick={() => setView("history")}><Icon name="history" /></button>
+          <button className="icon-button" aria-label="新建对话" title="新建对话" disabled={!canOpenConversation} onClick={() => openSession()}><Icon name="compose" /></button>
+          <ChatMenu sessions={conversations} runningSessions={runningSessions} currentId={sessionId} canSwitch={ready && !pending && !pageBusy}
+            triggerRef={settingsButton} onSession={openSession} onHistory={() => setView("history")} onMaterials={() => setView("materials")}
+            onSettings={() => openSettings()} onHandoff={ready ? () => openHandoff() : undefined} onNewChat={canOpenConversation ? () => openSession() : undefined} />
+        </div>
       </header>
-      {(connectionHint || notice) && <div className="connection-notice" role="status">
-        <span className="status-dot" aria-hidden="true" /><span>{notice || connectionHint}</span>
-        {noticeTarget ? <button className="text-button" onClick={() => openRecovery(noticeTarget)}>去配置</button> : notice ? <button className="text-button" onClick={() => setNotice("")}>关闭</button> : ready && active && !connectionReady && <button className="text-button" onClick={() => openConnection()}>配置连接</button>}
+      {!setup && !restoring && (connectionHint || banner) && <div className="connection-notice" role="status">
+        <span className="status-dot" aria-hidden="true" /><span>{banner || connectionHint}</span>
+        {banner && noticeTarget ? <button className="text-button" onClick={() => openRecovery(noticeTarget)}>去配置</button> : banner ? <button className="text-button" onClick={() => setNotice("")}>关闭</button> : ready && active && !connectionReady && <button className="text-button" onClick={() => openConnection()}>配置连接</button>}
       </div>}
       <div className="message-stage">
-        <div className="messages-scroll" ref={messageScroll} tabIndex={0} aria-label="对话消息" onScroll={event => {
-          const element = event.currentTarget;
-          const nearBottom = element.scrollHeight - element.scrollTop - element.clientHeight < 64;
-          followLatest.current = nearBottom; setShowLatest(!nearBottom);
-        }}>
-          <div className="messages-content">
-            {!turns.length && <div className="empty-state">
-              <img className="empty-symbol" src="icons/page-48.png" width="42" height="42" alt="" />
-              <h2>{ready ? "有什么想了解的？" : "正在准备对话"}</h2>
-            </div>}
+        <div className="messages-scroll" ref={scroll.viewport} tabIndex={0} aria-label="对话消息">
+          <div className="messages-content" key={sessionId}>
+            {!turns.length && <Welcome loading={restoring ? (session ? "正在恢复对话…" : "正在准备对话…") : undefined}>
+              {setup && <div className="connection-notice setup-notice" role="status">
+                <span>{connectionHint}</span>
+                <button onClick={() => openConnection()}><Icon name="models" />配置连接<Icon name="next" /></button>
+              </div>}
+            </Welcome>}
             {turns.map(turn => {
-              const state = agentStates.find(state => state.turnId === turn.id);
-              return <article className="turn" key={turn.id} aria-label="问答">
-              <div className="user-message"><span className="sr-only">你：</span><div className="prompt">{turn.prompt}</div></div>
+              const streaming = turn.status === "running" || turn.status === "queued";
+              return <article className="turn" key={turn.id} aria-label="问答" data-streaming={streaming}>
+              <Question text={turn.prompt} editing={editing} hasDraft={!!draft.trim()} onReuse={fillPrompt} />
               <div className="assistant-message" data-status={turn.status}>
-                <div className="assistant-label"><span className="assistant-symbol" aria-hidden="true">✳</span>Page2Models <span className="mode-badge">{turn.mode === "think" ? "Think" : "Fast"}{turn.reasoningEffort && ` · 思考强度 ${effortLabels[turn.reasoningEffort]}`}</span></div>
-                <ToolEvidence state={state} states={agentStates} />
-                {turn.output ? <AnswerWithSources text={turn.output} transcript={state?.transcript}
-                  materials={turn.materialIds.map(id => savedMaterials.find(material => material.id === id))}
-                  attachments={(turn.attachments ?? []).map((ref, index) => attachmentItem(ref, index))} sourceReferences={sourceReferences(state, agentStates, savedMaterials, turn.materialIds)} /> : <p className="answer-placeholder">{
-                  turn.status === "running" ? "正在等待回复…" : turn.status === "queued" ? "问题已保存，等待回答…" : "本轮没有回答内容。"
-                }{(turn.status === "running" || turn.status === "queued") && <span className="answer-skeleton" aria-hidden="true"><i /><i /><i /></span>}</p>}
-                <TurnMaterials ids={turn.materialIds} materials={savedMaterials} />
-                <TurnAttachments refs={turn.attachments} describe={attachmentItem} />
-                <div className="answer-actions">
-                  <span className={`turn-status ${turn.status}`} role="status">{turnText[turn.status]}</span>
-                  {turn.status === "completed" && <button className="text-button" onClick={() => openHandoff(turn.id)}>交接给 Agent</button>}
-                  {!!turn.output && <CopyButton text={turn.output} label="复制回答" />}
+                <div className="assistant-label">
+                  <PageMark busy={streaming} />
+                  <span className="assistant-name">{streaming && !turn.output ?
+                    turn.status === "queued" ? "等待回答" : turn.mode === "think" ? "正在思考" : "正在等待回复" : "Page2Models"}</span>
+                  <span className="mode-badge">{turn.mode === "think" ? "Think" : "Fast"}{turn.reasoningEffort && ` · 思考强度 ${effortLabels[turn.reasoningEffort]}`}</span>
                 </div>
-                {turn.errorCode && <p className="turn-error">{message(turn.errorCode)} {!readOnlyConnection && settingsForError(turn.errorCode) && <button className="text-button" onClick={() => openRecovery(settingsForError(turn.errorCode!)!)}>去配置</button>}</p>}
+                <AnswerBody turn={turn} states={agentStates} materials={savedMaterials} describe={attachmentItem} />
+                <div className="answer-actions">
+                  <span className={`turn-status ${turn.status}${streaming && !turn.output ? " sr-only" : ""}`} role="status">{streaming && <i aria-hidden="true" />}{turnText[turn.status]}</span>
+                  {!!turn.output && <CopyButton text={turn.output} label="复制回答" />}
+                  {turn.status === "completed" && <button className="handoff-button" onClick={() => openHandoff(turn.id)}><Icon name="handoff" />交接给 Agent</button>}
+                </div>
+                {turn.errorCode && <p className="turn-error" role="status">{message(turn.errorCode)} {!readOnlyConnection && settingsForError(turn.errorCode) && <button className="text-button" onClick={() => openRecovery(settingsForError(turn.errorCode!)!)}>去配置</button>}</p>}
                 {["failed", "interrupted", "cancelled"].includes(turn.status) && <button className="text-button restore-prompt"
                   disabled={!editing || hasDraft}
                   title={draft.trim() ? "请先处理当前草稿，以免覆盖。" : "将问题放回输入框，由你决定是否再次发送"}
@@ -1140,20 +1181,18 @@ function App() {
             })}
           </div>
         </div>
-        {showLatest && <button className="jump-latest" onClick={scrollToLatest}>↓ 回到最新消息</button>}
+        {scroll.showLatest && <button className="jump-latest" onClick={scroll.jump} aria-label="回到最新消息" title="回到最新消息"><Icon name="down" /></button>}
       </div>
       <footer className="composer-dock">
-        {!turns.length && !draft.trim() && (hasQuote || hasPage) && <div className="composer-suggestions">
-          <button type="button" className="empty-suggestion" disabled={!editing} onClick={() => {
-            updateDraft({ text: hasQuote ? "请结合上下文解释所选内容。" : "请总结所选网页的要点。" });
-            promptInput.current?.focus();
-          }}>{hasQuote ? "解释所选内容" : "总结所选网页"}</button>
+        {!turns.length && editing && !restoring && <div className="suggestions-slot" inert={!!draft.trim()}>
+          <Suggestions context={hasQuote ? "selection" : attachments.length ? "files" : selectedPages.length > 1 ? "pages" : hasPage ? "page" : "blank"}
+            onPick={fillPrompt} />
         </div>}
         {!turns.length && showContinuationBar && (primarySession || previousPageCandidate) &&
           <ContinuationBar primary={primarySession} others={otherSessions} previous={previousPageCandidate}
             runningSessions={runningSessions} disabled={!editing} onContinue={continueSession}
             onInclude={() => previousPageCandidate && includePreviousPage(previousPageCandidate)} onDismiss={() => setShowContinuationBar(false)} />}
-        <form className="composer" data-running={running} onSubmit={event => { event.preventDefault(); if (canSend) void send(); }}>
+        <form className="composer" data-running={running} data-preparing={preparing} onSubmit={event => { event.preventDefault(); if (canSend) void send(); }}>
           {pageHint && <p className="page-hint" id="composer-page">{pageHint}</p>}
           {canEditDraft && pendingSelection && <div className="selection-consent" role="status">
             <span>引用来自 {pendingSelection.title || pendingSelection.origin}，需允许读取该文档。</span>
@@ -1165,13 +1204,13 @@ function App() {
           </div>}
           <ComposerContext key={sessionId} items={draftItems} />
           <div className="composer-toolbar">
+            <ComposerAddMenu tabs={tabs.map(tab => ({ id: tab.identity.tabId, title: tab.title, url: tab.identity.url, iconUrl: tab.cachedIconUrl,
+              current: !!currentPage && sameDocument(tab.identity, currentPage.identity),
+              selected: selectedPages.some(page => sameDocument(page.identity, tab.identity)) }))}
+              canCapture={!!currentPage} canNewChat={canOpenConversation} disabled={!canOpenConversation} canEditContext={editing}
+              onOpen={() => void refreshPage()} onToggleTab={toggleTab} onCapture={() => void selectScreen()}
+              onFiles={files => void addFiles(files)} onNewChat={() => openSession()} />
             <div className="composer-input">
-              <ComposerAddMenu tabs={tabs.map(tab => ({ id: tab.identity.tabId, title: tab.title, url: tab.identity.url, iconUrl: tab.cachedIconUrl,
-                current: !!currentPage && sameDocument(tab.identity, currentPage.identity),
-                selected: selectedPages.some(page => sameDocument(page.identity, tab.identity)) }))}
-                canCapture={!!currentPage} canNewChat={canOpenConversation} disabled={!canOpenConversation} canEditContext={editing}
-                onOpen={() => void refreshPage()} onToggleTab={toggleTab} onCapture={() => void selectScreen()}
-                onFiles={files => void addFiles(files)} onNewChat={() => openSession()} />
               <label className="sr-only" htmlFor="prompt">输入问题</label>
               <textarea ref={promptInput} id="prompt" rows={1} value={draft} maxLength={50_000} onFocus={() => sidebar.current?.finishScreenshot()}
                 disabled={!canEditDraft || pending} onChange={event => updateDraft({ text: event.target.value })}
@@ -1185,20 +1224,22 @@ function App() {
               <div className="mode-selector" role="group" aria-label="本轮回答模式">
                 {(["fast", "think"] as const).map(value => <button key={value} type="button" aria-pressed={mode === value}
                   disabled={!canEditDraft || pending || running}
-                  title={value === "fast" ? "结合问题、Quote、当前页和已保存资料直接回答" : thinkSearchHint}
+                  title={value === "fast" ? "结合问题、引用与所选材料直接回答" : thinkSearchHint}
                   onClick={() => updateDraft({ mode: value })}>{value === "fast" ? "Fast" : "Think"}</button>)}
               </div>
               <ReasoningPicker key={sessionId} value={reasoningEffort}
                 disabled={view !== "chat" || !canEditDraft || pending || running}
                 onChange={value => updateDraft({ reasoningEffort: value })} />
             </div>
-            {running ? <button ref={stopButton} className="send-button stop-button" type="button" aria-label="停止生成" title="停止生成" onClick={stopTurn}>
+            {running ? <button ref={stopButton} className="send-button stop-button" type="button" aria-label="停止生成" title="停止生成 (Esc)" aria-keyshortcuts="Escape" onClick={stopTurn}>
               <svg key="stop" viewBox="0 0 20 20" aria-hidden="true"><rect x="5" y="5" width="10" height="10" rx="2" fill="currentColor" /></svg>
-            </button> : <button className="send-button" type="submit" aria-label="发送消息" title="发送消息" disabled={!canSend || !draft.trim()}>
-              <svg key="send" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M10 15V5m-5 5 5-5 5 5" /></svg>
+            </button> : <button className="send-button" type="submit" aria-label="发送消息" title="发送消息 (Enter)" aria-busy={preparing} disabled={!canSend || preparing || !draft.trim()}>
+              {preparing ? <span className="spinner" aria-hidden="true" /> : <svg key="send" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M10 15V5m-5 5 5-5 5 5" /></svg>}
             </button>}
           </div>
-          {composerHint && <p className="composer-hint" id="composer-hint">{composerHint}</p>}
+          <div className="composer-hints">
+            <p className={running ? "sr-only" : "composer-hint"} role="status" id="composer-hint">{composerHint}</p>
+          </div>
         </form>
       </footer>
     </section>
@@ -1208,42 +1249,49 @@ function App() {
       draftAttachments={draftState.sessionId === sessionId ? attachments : EMPTY_ATTACHMENTS} loadAttachmentDataUrl={loadAttachmentDataUrl}
       savedMaterials={historySession === sessionId ? savedMaterials : []} turns={historySession === sessionId ? turns : []}
       agentStates={historySession === sessionId ? agentStates : []} focusTurnId={handoffTurnId} onBack={() => setView("chat")} />}
-    <section className="settings-view" hidden={view !== "settings"} aria-label="设置">
+    <section className="settings-view" data-page={settingsPage} hidden={view !== "settings"} inert={view !== "settings"} aria-label="设置">
       <header className="app-header settings-header">
-        <button className="back-button" onClick={() => settingsPage === "home" ? setView("chat") : openSettings()}><span aria-hidden="true">←</span> {settingsPage === "home" ? "返回对话" : "全部设置"}</button>
+        <button className="back-button" onClick={() => settingsPage === "home" ? setView("chat") : openSettings()}><Icon name="back" /> {settingsPage === "home" ? "返回对话" : "全部设置"}</button>
         {settingsPage !== "home" && <button className="text-button" onClick={() => setView("chat")}>返回对话</button>}
       </header>
       <div className="settings-scroll" ref={settingsScroll}>
         <div className="settings-content">
-          <h1 ref={settingsTitle} tabIndex={-1}>{settingsPages[settingsPage].title}</h1>
+          <h1 key={settingsPage} ref={settingsTitle} tabIndex={-1}>{settingsPages[settingsPage].title}</h1>
           <p className="settings-intro">{settingsPages[settingsPage].description}</p>
-          {anyRunning && <div className="notice running-notice" role="status"><span>{running ? "回答仍在继续，随时可以返回查看。" : "后台仍有对话正在生成回答。"}</span>{running && <button className="text-button" onClick={stopTurn}>停止生成</button>}</div>}
+          {anyRunning && <div className="notice running-notice" role="status"><PageMark busy /><span>{running ? "回答仍在继续，随时可以返回查看。" : "后台仍有对话正在生成回答。"}</span>{running && <button className="text-button" onClick={stopTurn}>停止生成</button>}</div>}
           {notice && <div className="notice" role="status"><span>{notice}</span><button className="text-button" aria-label="关闭操作提示" onClick={() => setNotice("")}>关闭</button></div>}
           {!inExtension && <p className="notice">此页面仅作界面预览，请加载扩展后使用。</p>}
           {inExtension && !active && ready && <div className="notice"><p>后台执行服务暂不可用。</p><button onClick={() => void connectWorker()}>重新检查连接</button></div>}
           <div hidden={settingsPage !== "home"}>
-            <div className="settings-overview"><span className="overview-icon" aria-hidden="true">✳</span><div><small>新对话默认连接</small><strong>{defaultConnectionName}</strong><span>{defaultConnection?.modelId || "添加或恢复连接"}</span></div><button className="text-button" onClick={() => openConnection(connectionId)}>管理</button></div>
+            <div className="settings-overview"><span className="overview-icon"><Icon name="connection" /></span><div><small>新对话默认连接</small><strong>{defaultConnectionName}</strong><span>{defaultConnection?.modelId || "添加或恢复连接"}</span></div><button className="text-button" onClick={() => openConnection(connectionId)}>管理</button></div>
             <nav className="settings-categories" aria-label="设置分类">
-              <button className="settings-category" onClick={() => openSettings("connections")}><span className="category-icon" aria-hidden="true">◇</span><span><strong>连接与模型</strong><small>API Key、服务地址与默认模型</small></span><span aria-hidden="true">›</span></button>
-              <button className="settings-category" onClick={() => openSettings("permissions")}><span className="category-icon" aria-hidden="true">▧</span><span><strong>网页权限</strong><small>{sites.length ? `已记住 ${sites.length} 个站点` : "按需授权，管理已记住的站点"}</small></span><span aria-hidden="true">›</span></button>
-              <button className="settings-category" onClick={() => openSettings("help")}><span className="category-icon" aria-hidden="true">?</span><span><strong>帮助与高级</strong><small>使用说明、快捷键与故障排查</small></span><span aria-hidden="true">›</span></button>
+              <button className="settings-category" onClick={() => openSettings("connections")}><span className="category-icon"><Icon name="models" /></span><span><strong>连接与模型</strong><small>API Key、服务地址与默认模型</small></span><Icon name="next" /></button>
+              <button className="settings-category" onClick={() => openSettings("permissions")}><span className="category-icon"><Icon name="shield" /></span><span><strong>网页权限</strong><small>{autoReadOnOpen ? "打开插件时允许读取当前页" : "按需授权，管理已记住的站点"}</small></span><Icon name="next" /></button>
+              <button className="settings-category" onClick={() => openSettings("help")}><span className="category-icon"><Icon name="help" /></span><span><strong>帮助与高级</strong><small>使用说明、快捷键与故障排查</small></span><Icon name="next" /></button>
             </nav>
             <p className="settings-footnote">对话与草稿保存在本机。连接变更用于新对话。</p>
+            {buildVersion && <p className="build-version">Page2Models v{buildVersion}</p>}
           </div>
           <div hidden={settingsPage !== "connections"}>
+            <ConnectionsSettings connections={connections} selected={connectionId} currentConnectionId={session ? selectedConnectionId : undefined} focusConnection={focusConnection}
+              busy={view !== "settings" || settingsPage !== "connections" || pending || running || !active || !ready} onSelect={selectDefaultConnection} onNotice={setNotice}
+              onSaved={async () => { setConnections(await connectionStore.list()); notify(); }} />
             <CredentialSettings rememberDevice={rememberDevice} busy={pending || running || !active || !ready}
               onChange={value => action("storage", async () => {
                 await credentialVault.setRememberDevice(value); setRememberDevice(value);
                 if (!value) setNotice("已移除本机保存的凭据，本次浏览器会话仍可继续使用。");
               })} />
-            <ConnectionsSettings connections={connections} selected={connectionId} currentConnectionId={session ? selectedConnectionId : undefined} focusConnection={focusConnection}
-              busy={view !== "settings" || settingsPage !== "connections" || pending || running || !active || !ready} onSelect={selectDefaultConnection} onNotice={setNotice}
-              onSaved={async () => { setConnections(await connectionStore.list()); notify(); }} />
           </div>
           <div hidden={settingsPage !== "permissions"}>
           {hasPageBridge && <section className="settings-card" aria-labelledby="page-permissions-title">
             <h2 id="page-permissions-title">网页读取与授权</h2>
-            <p className="hint">确认发送时可允许读取当前文档。授权在刷新、关闭或导航离开后失效。选择「记住此站点」可将授权用于该站点的其他页面。</p>
+            <label className="check-label settings-switch"><input type="checkbox" checked={autoReadOnOpen} disabled={pending || running || pageBusy || !active}
+              aria-describedby="auto-read-hint" onChange={event => {
+                setPageBusy(true);
+                void setAutoReadOnOpen(event.target.checked).then(refreshPage).catch(error => reportError(safeError(error))).finally(() => setPageBusy(false));
+              }} />打开插件时允许读取当前页</label>
+            <p className="hint" id="auto-read-hint">点击插件图标、使用快捷键或右键引用即可授权。打开侧栏不会发送正文。首次确认后，本次浏览器会话内换网站也能直接向同一服务提问，限主动打开插件的当前页。关闭后恢复逐页确认。</p>
+            <p className="hint">临时授权在刷新、关闭或离开页面后失效。选择「记住此站点」后，在同源页面上无需再次点击插件图标。</p>
             {currentPage && <div className="site-permission">
               <p>{currentPage.title || currentPage.origin}<br /><small>{currentPage.origin}</small></p>
               <div className="row">
@@ -1269,6 +1317,7 @@ function App() {
               <p className="hint">也可以使用右键“引用到 Page2Models”。添加引用后，补充问题并手动发送。快捷键可在浏览器扩展快捷键设置中调整。</p>
               <div className="shortcut-row"><span>发送问题</span><kbd>Enter</kbd></div>
               <div className="shortcut-row"><span>输入换行</span><kbd>Shift + Enter</kbd></div>
+              <div className="shortcut-row"><span>返回上一级或停止回答</span><kbd>Esc</kbd></div>
             </section>
             <section className="settings-card help-card"><h2>Fast 与 Think</h2><p>Fast 使用网页与会话材料回答。Think 还允许模型服务在其服务器上搜索网页，服务需支持 Responses 网页搜索。</p></section>
             <section className="settings-card">
@@ -1305,29 +1354,20 @@ function App() {
         </div>
       </div>
     </section>
-    <section className="library-view" hidden={view !== "history" && view !== "materials"} aria-label={view === "materials" ? "本会话材料" : "历史对话"}>
-      <header className="app-header settings-header"><button className="back-button" onClick={() => setView("chat")}><span aria-hidden="true">←</span> 返回对话</button><span className="settings-caption">Page2Models</span></header>
-      <div className="settings-scroll"><div className="settings-content">
+    <section className="library-view" hidden={view !== "history" && view !== "materials"} inert={view !== "history" && view !== "materials"}
+      aria-label={view === "materials" ? "本会话材料" : "历史对话"}>
+      <header className="app-header settings-header">
+        <button className="back-button" onClick={() => setView("chat")}><Icon name="back" />返回对话</button>
+        {view === "history" && <button className="compact-button new-chat" disabled={!canOpenConversation} onClick={() => openSession()}><Icon name="compose" />新建对话</button>}
+      </header>
+      <div className="settings-scroll" ref={libraryScroll}><div className="settings-content">
         <h1 ref={auxiliaryTitle} tabIndex={-1}>{view === "materials" ? "本会话材料" : "历史对话"}</h1>
-        <p className="settings-intro">{view === "materials" ? "查看本轮及历史回答引用的页面与选区快照。" : "从之前的阅读和问题继续。"}</p>
-        <div hidden={view !== "history"}>
-          <section className="conversation-library" aria-labelledby="history-title">
-            <div className="section-heading"><h2 id="history-title">保存在此浏览器</h2><button className="compact-button" disabled={!canOpenConversation} title="开始一个新的上下文" onClick={() => openSession()}>＋ 新建对话</button></div>
-            {!conversations.length && <p className="hint">发送第一个问题后，对话会保存在这里。</p>}
-            <div className="history-list" aria-label="历史会话">
-              {conversations.map(item => <button className={`history-item ${item.id === sessionId ? "selected" : ""}`} key={item.id}
-                disabled={!ready || pending || pageBusy}
-                aria-current={item.id === sessionId ? "true" : undefined} onClick={() => openSession(item.id)}>
-                <span className="history-heading"><span className="history-title">{item.title}</span>{runningSessions.has(item.id) && <RunningIndicator />}</span>
-                <span className="history-meta">{item.binding?.modelId ?? "未发送草稿"}{item.updatedAt !== undefined && <span>{new Date(item.updatedAt).toLocaleDateString("zh-CN", { month: "short", day: "numeric" })}</span>}</span>
-              </button>)}
-            </div>
-          </section>
-
-        </div>
+        {view === "history" && <History items={conversations} selected={sessionId} running={runningSessions}
+          disabled={!ready || pending || pageBusy} onOpen={openSession} />}
         <div hidden={view !== "materials"}>
+          <p className="settings-intro">查看本次对话使用的页面、选区和附件。</p>
           {view === "materials" && turns.some(turn => turn.attachments?.length) && <ContextTray items={[...new Map(turns.flatMap(turn => turn.attachments ?? []).map(ref => [ref.id, ref])).values()].map(ref => attachmentItem(ref))} />}
-          {savedMaterials.length ? <div className="materials-library">{savedMaterials.map(material => <MaterialCard key={material.id} material={material} />)}</div> : !turns.some(turn => turn.attachments?.length) && <div className="library-empty"><span aria-hidden="true">▧</span><h2>还没有保存的材料</h2><p>发送问题后，本次使用的网页与引用会出现在这里。</p></div>}
+          {savedMaterials.length ? <div className="materials-library">{savedMaterials.map(material => <MaterialCard key={material.id} material={material} />)}</div> : !turns.some(turn => turn.attachments?.length) && <div className="library-empty"><Icon name="pages" /><h2>还没有保存的材料</h2><p>发送问题后，本次使用的网页与引用会出现在这里。</p></div>}
         </div>
       </div></div>
     </section>

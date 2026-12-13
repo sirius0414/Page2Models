@@ -82,6 +82,50 @@ async function sharedPageVisible(panel: Panel, letter: string) {
     "restored shared page " + letter);
 }
 
+test("opening the extension on another site reuses the service confirmation for a single page only", async t => {
+  const { h, fixture, fetch, openB } = await setup(t);
+  h.origins.add(endpoint + "/*");
+  const otherUrl = "https://second.example/article";
+  h.tabs.get(2).url = otherUrl;
+  h.frames.get(2)!.url = otherUrl;
+  h.api.action.onClicked.emit(h.tabs.get(1));
+  const a = await fixture.openPanel();
+  await sharedPageVisible(a, "A");
+  assert.equal(a.document.querySelector('[title="允许读取网页"]'), null);
+  await a.fill(chatA); a.submitted();
+  await until(() => !!a.button("同意并发送"), "the first share names its scope");
+  assert.match(a.document.querySelector(".send-disclosure")!.textContent!, /其他网站/);
+  assert.equal(fetch.mock.calls.length, 0);
+  assert.equal(h.injectionCalls, 0);
+  a.button("同意并发送").click();
+  await until(() => !!a.document.querySelector(".turn-status.completed") && !a.prompt().disabled, "first answer");
+  const b = await openB(a);
+  await sharedPageVisible(b, "B");
+  assert.equal(fetch.mock.calls.length, 1);
+  assert.equal(h.injectionCalls, 1);
+  await b.fill(chatB); b.submitted();
+  await until(() => !!b.document.querySelector(".turn-status.completed") && !b.prompt().disabled, "second site sends directly");
+  assert.equal(fixture.dialogs, 1);
+  assert.deepEqual(h.permissionRequests, []);
+  assert.equal(fetch.mock.calls.length, 2);
+  assert.ok(String((fetch.mock.calls[1].arguments[1] as RequestInit).body).includes(otherUrl));
+  b.button("Think").click();
+  await b.fill("First search"); b.submitted();
+  await until(() => !!b.button("同意并发送"), "Think still needs a separate confirmation");
+  assert.match(b.document.querySelector(".send-disclosure")!.textContent!, /搜索网页/);
+  b.button("取消").click();
+  b.button("Fast").click();
+  await b.menuAction("设置");
+  b.document.querySelectorAll<HTMLButtonElement>(".settings-category")[1].click();
+  const toggle = b.document.querySelector<HTMLInputElement>('[aria-describedby="auto-read-hint"]')!;
+  assert.equal(toggle.checked, true);
+  toggle.checked = false;
+  toggle.dispatchEvent(new window.Event("click", { bubbles: true }));
+  await until(() => h.local.autoReadOnOpen === false && !!b.button("允许当前文档"), "opt-out restores document controls");
+  assert.equal((await getPanelState()).autoReadOnOpen, false);
+  assert.equal(fetch.mock.calls.length, 2);
+});
+
 test("explicit toolbar open on B creates no draft and offers both ways back to A", async t => {
   const { fixture, h, repo, openB, draftIds } = await setup(t);
   const a = await fixture.openPanel();
@@ -539,4 +583,133 @@ test("Settings can retry worker initialization and restore the panel credentials
   assert.equal((await repo.getTurn(turn.id))?.status, "interrupted");
   panel.document.querySelector<HTMLButtonElement>(".settings-view .back-button")!.click();
   await panel.fill("Credentials restored");
+});
+
+function pressKey(target: Element, key: string, composing = false) {
+  const keyboard = Object.assign(new window.Event("keydown", { bubbles: true, cancelable: true }), { key, isComposing: composing });
+  target.dispatchEvent(keyboard);
+}
+
+test("suggestions and reusing question text only edit drafts, and never overwrite a follow-up", async t => {
+  const { fixture, fetch } = await setup(t);
+  const panel = await fixture.openPanel();
+  await sharedPageVisible(panel, "A");
+  panel.button("解释关键概念").click();
+  await until(() => panel.prompt().value.includes("关键概念") && panel.focused === panel.prompt(), "suggestion entered");
+  assert.equal(fixture.dialogs, 0);
+  assert.equal(fetch.mock.callCount(), 0);
+  await complete(panel, chatA);
+  const reuse = panel.document.querySelector<HTMLButtonElement>('button[aria-label="复用问题文字"]')!;
+  reuse.click();
+  await until(() => panel.prompt().value === chatA, "previous question became a draft");
+  await panel.fill("Keep this follow-up");
+  assert.equal(reuse.disabled, true);
+  reuse.click();
+  assert.equal(panel.prompt().value, "Keep this follow-up");
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.equal(panel.document.querySelectorAll(".turn").length, 1);
+});
+
+test("history search clears before closing, opens a result by keyboard and preserves the other draft", async t => {
+  const { fixture, fetch } = await setup(t);
+  const panel = await fixture.openPanel();
+  await complete(panel, chatA);
+  panel.document.querySelector<HTMLButtonElement>('.chat-header-actions [aria-label="新建对话"]')!.click();
+  await until(() => !panel.document.querySelector(".turn") && !panel.prompt().disabled, "new chat restored");
+  await panel.fill("Draft B");
+  panel.document.querySelector<HTMLButtonElement>('.chat-header-actions [aria-label="历史对话"]')!.click();
+  await until(() => panel.document.querySelectorAll(".history-item").length === 2, "draft and saved session listed");
+  const field = panel.document.querySelector<HTMLInputElement>(".history-search input")!;
+  assert.equal(panel.focused, field, "history is ready to search as soon as it opens");
+  function search(value: string) {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(field, value);
+    field.dispatchEvent(new window.Event("input", { bubbles: true }));
+  }
+  search("No results");
+  await until(() => !panel.document.querySelector(".history-item"), "no search results");
+  pressKey(field, "Escape");
+  await until(() => field.value === "" && panel.document.querySelectorAll(".history-item").length === 2, "search cleared");
+  search("QUESTION fixture-model");
+  await until(() => panel.document.querySelectorAll(".history-item").length === 1, "one title + model match");
+  pressKey(field, "Enter", true);
+  assert.ok(panel.document.querySelector(".chat-view[hidden]"));
+  pressKey(field, "Enter");
+  await until(() => panel.document.querySelector(".prompt")?.textContent === chatA && !panel.prompt().disabled, "result reopened");
+  await panel.menuAction("全部历史");
+  await until(() => !!panel.document.querySelector(".history-item"), "library reopened");
+  panel.document.querySelector<HTMLButtonElement>('.history-item[aria-current="true"]')!.click();
+  await until(() => panel.focused === panel.prompt() && !panel.prompt().disabled, "reselecting the current chat focuses the composer");
+  await panel.menuAction("全部历史");
+  panel.document.querySelector<HTMLButtonElement>(".history-item")!.click();
+  await until(() => panel.prompt().value === "Draft B", "preserved draft restored");
+  assert.equal(fetch.mock.callCount(), 1);
+});
+
+test("jumping to the latest message hides the button throughout scrolling and respects reader input", async t => {
+  const { fixture } = await setup(t);
+  const panel = await fixture.openPanel();
+  await complete(panel, chatA);
+  const viewport = panel.document.querySelector<HTMLElement>(".messages-scroll")!;
+  const latest = () => panel.document.querySelector<HTMLButtonElement>(".jump-latest");
+  // Linkedom has no layout engine. Drive a viewport through the same intermediate
+  // scroll events as Chrome and let the component handle the final position.
+  const oldMedia = Object.getOwnPropertyDescriptor(window, "matchMedia");
+  Object.defineProperty(window, "matchMedia", { configurable: true, value: () => ({ matches: false }) });
+  t.after(() => { if (oldMedia) Object.defineProperty(window, "matchMedia", oldMedia); else Reflect.deleteProperty(window, "matchMedia"); });
+  const moves: ScrollToOptions[] = [];
+  let offset = 0;
+  Object.defineProperties(viewport, {
+    scrollHeight: { value: 1400, writable: true }, clientHeight: { value: 400 }, onscrollend: { value: null },
+    scrollTop: { get: () => offset, set: (value: number) => { offset = Math.min(value, viewport.scrollHeight - viewport.clientHeight); } },
+    scrollTo: { value: (options: ScrollToOptions) => moves.push(options) },
+  });
+  function scroll(top: number) {
+    viewport.scrollTop = top;
+    viewport.dispatchEvent(new window.Event("scroll"));
+  }
+  scroll(120);
+  await until(() => !!latest(), "reader has scrolled away");
+  latest()!.click();
+  await until(() => !latest(), "jump begins");
+  assert.deepEqual(moves.at(-1), { top: 1000, behavior: "smooth" });
+  scroll(420);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(latest(), null);
+  viewport.dispatchEvent(new window.Event("wheel"));
+  await until(() => !!latest(), "wheel input interrupts the jump");
+  assert.deepEqual(moves.at(-1), { top: 420, behavior: "instant" });
+  latest()!.click();
+  await until(() => !latest(), "second jump begins");
+  scroll(1000);
+  Object.defineProperty(viewport, "scrollHeight", { value: 1460 });
+  viewport.dispatchEvent(new window.Event("scrollend"));
+  assert.equal(viewport.scrollTop, 1060, "new content during the jump is followed on completion");
+});
+
+test("Escape dismisses open controls and ignores composition before stopping a running answer", async t => {
+  const { fixture, fetch } = await setup(t);
+  fetch.mock.mockImplementation(async (_url: RequestInfo | URL, options?: RequestInit) =>
+    new Response(new ReadableStream({
+      start(controller) { options?.signal?.addEventListener("abort", () => controller.error(options.signal?.reason), { once: true }); },
+    }), { headers: { "content-type": "text/event-stream" } }));
+  const panel = await fixture.openPanel();
+  await submit(panel, chatA);
+  await until(() => !!panel.document.querySelector(".turn-status.running") && !panel.prompt().disabled, "running");
+  assert.ok(panel.document.querySelector(".answer-skeleton"));
+  const trigger = panel.document.querySelector<HTMLButtonElement>(".chat-menu-trigger")!;
+  trigger.click();
+  await until(() => trigger.getAttribute("aria-expanded") === "true", "menu opened");
+  pressKey(panel.button("设置"), "Escape");
+  await until(() => trigger.getAttribute("aria-expanded") === "false", "menu dismissed");
+  assert.equal(panel.focused, trigger);
+  pressKey(panel.prompt(), "Escape", true);
+  await panel.menuAction("设置");
+  await until(() => !!panel.document.querySelector(".running-notice"), "settings kept the turn alive");
+  pressKey(panel.document.querySelector(".settings-header .back-button")!, "Escape");
+  await until(() => !panel.document.querySelector(".chat-view[hidden]"), "back in chat");
+  assert.ok(panel.document.querySelector(".turn-status.running"));
+  pressKey(panel.prompt(), "Escape");
+  await until(() => !!panel.document.querySelector(".turn-status.cancelled"), "answer stopped");
+  assert.equal(panel.document.querySelector(".answer-skeleton"), null);
+  assert.equal(fetch.mock.callCount(), 1);
 });

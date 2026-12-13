@@ -328,7 +328,7 @@ test("with no configured model, controls update the exact preview, character cou
     field.dispatchEvent(escape);
   });
   assert.equal(backs, 1);
-  await ui.click("← 返回对话");
+  await ui.click("返回对话");
   assert.equal(backs, 2);
 });
 

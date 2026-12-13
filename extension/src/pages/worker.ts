@@ -6,7 +6,7 @@ import { createExecutionWorker, executionErrorCode } from "../execution/worker-e
 import { normalizePageUrl, pageBindingKey, removePageBinding, setPageBinding, type PageBindings, type SidebarMode, type TrackedPageRef } from "./page-binding";
 import { pageDocumentAction } from "./extract";
 import { cachedFavicon, documentKey, isKnownPublicDocument, isSiwcCallbackUrl, isTrustedPageSender, pageUrl, permissionPattern, permissionPatternCovers, sameDocument, type PageInfo } from "./policy";
-import { clearConsentForDocument, clearConsentForPermissions, clearConsentForSite, consentsForPage, hasSendConsent, recordSendConsent, type CaptureDisclosure, type SendConsentState } from "./send-consent";
+import { clearConsentForDocument, clearConsentForPermissions, clearConsentForSite, consentsForPage, hasSendConsent, isOpenedPage, recordSendConsent, type CaptureDisclosure, type SendConsentState } from "./send-consent";
 import type { SelectionInbox, SourceLocationResult } from "./bridge";
 
 // Bind asynchronous cleanup to the browser instance that issued the original grant.
@@ -39,6 +39,7 @@ const emptyState = (): PageState => ({
 let state = emptyState();
 let sites: string[] = [];
 let sidebarMode: SidebarMode = "per-page";
+let autoReadOnOpen = true;
 // Keep pre-approval selection hints in memory; only captured, authorized material is persisted.
 let pendingSelection: { identity: DocumentIdentity; text?: string } | undefined;
 let selectionError: string | undefined;
@@ -77,9 +78,10 @@ const ready = (async () => {
   await chrome.storage.session?.setAccessLevel?.({ accessLevel: "TRUSTED_CONTEXTS" });
   const [session, remembered, temporary, previous] = await Promise.all([
     chrome.storage.session?.get(SESSION_KEY) ?? {}, readOrigins(SITE_KEY, chrome.storage.local), readOrigins(TEMP_HOST_KEY, chrome.storage.local),
-    chrome.storage.local.get(["externalReadingEnabled", "sidebarMode"]),
+    chrome.storage.local.get(["externalReadingEnabled", "sidebarMode", "autoReadOnOpen"]),
   ]);
   sidebarMode = previous.sidebarMode === "global" ? "global" : "per-page";
+  autoReadOnOpen = previous.autoReadOnOpen !== false;
   await applySidebarModeOptions();
   // Previous versions explicitly requested this single blanket grant for external search.
   // Chrome may report individual origins as contained by a wildcard, so inspect the exact grant.
@@ -235,10 +237,13 @@ async function describePage(identity: DocumentIdentity): Promise<PageInfo> {
   const origin = pageUrl(identity.url)!.origin;
   const durable = await chrome.permissions.contains({ origins: [permissionPattern(origin)] });
   const gesture = state.gestures[String(identity.tabId)];
-  const browserPermission = durable || !!gesture && sameDocument(gesture, identity);
+  // Having host access (e.g. for the API) or listing a tab is never an invocation.
+  const invoked = !!gesture && sameDocument(gesture, identity);
+  const browserPermission = durable || invoked;
+  const autoRead = autoReadOnOpen && invoked;
   const grant = state.grants[String(identity.tabId)];
-  const permission = sites.includes(origin) && durable ? "site" : grant && sameDocument(grant, identity) ? "document" : isKnownPublicDocument(identity.url) ? "public" : "required";
-  const page: PageInfo = { identity, title: (tab.title ?? origin).slice(0, 2000), origin, permission, browserPermission,
+  const permission = sites.includes(origin) && durable ? "site" : autoRead || grant && sameDocument(grant, identity) ? "document" : isKnownPublicDocument(identity.url) ? "public" : "required";
+  const page: PageInfo = { identity, title: (tab.title ?? origin).slice(0, 2000), origin, permission, browserPermission, autoRead,
     cachedIconUrl: cachedFavicon(chrome.runtime, identity.url), tabActive: tab.active };
   return { ...page, sendConsents: consentsForPage(state.sendConsents, page) };
 }
@@ -277,10 +282,11 @@ async function capture(expected: DocumentIdentity, kind: "page" | "selection", e
     if (watched.some((value, index) => (permissionRevisions.get(value) ?? 0) !== revisions[index])) fail("page_permission_revoked");
   }
   async function checkAccess(confirming = false) {
-    const page = await readable(expected, activeOnly);
+    const page = await readable(expected, activeOnly || disclosure?.openedPage);
+    if (disclosure?.openedPage && !isOpenedPage(page)) fail("page_permission_revoked");
     if (disclosure && !await chrome.permissions.contains({ origins: [permissionPattern(disclosure.recipient)] })) fail("api_permission_required");
     assertPermissionRevision();
-    if (disclosure && !confirming && !hasSendConsent(state.sendConsents, page, disclosure.recipient, disclosure.mode)) fail("page_permission_revoked");
+    if (disclosure && !confirming && !hasSendConsent(state.sendConsents, page, disclosure.recipient, disclosure.mode, disclosure.openedPage)) fail("page_permission_revoked");
     return page;
   }
   const page = await checkAccess(disclosure?.confirmed);
@@ -288,11 +294,13 @@ async function capture(expected: DocumentIdentity, kind: "page" | "selection", e
     assertPermissionRevision();
     // A later site grant cannot broaden an earlier document-only disclosure.
     const scope = page.permission === "site" && !disclosure.rememberSite ? { ...page, permission: "document" as const } : page;
-    const granted = recordSendConsent(state.sendConsents, scope, disclosure.recipient, disclosure.mode);
+    const previous = state.sendConsents;
+    const granted = recordSendConsent(previous, scope, disclosure.recipient, disclosure.mode, disclosure.openedPage);
     state.sendConsents = granted;
     try { await save(); }
     catch (error) {
-      state.sendConsents = state.sendConsents.filter(entry => entry !== granted.at(-1));
+      // Drop only approvals created by this write, including the optional cross-page approval.
+      state.sendConsents = state.sendConsents.filter(entry => !granted.includes(entry) || previous.includes(entry));
       throw error;
     }
     changed();
@@ -438,8 +446,19 @@ async function handle(message: Record<string, unknown>): Promise<unknown> {
     case "get_panel_state": {
       const explicitOpen = validTabId(message.tabId) && Object.hasOwn(state.explicitOpenTabs, String(message.tabId));
       if (explicitOpen) { delete state.explicitOpenTabs[String(message.tabId)]; await save(); }
-      return { sidebarMode, tabBindings: { ...state.tabBindings }, lastMeaningfulSessionId: state.lastMeaningfulSessionId,
+      return { sidebarMode, autoReadOnOpen, tabBindings: { ...state.tabBindings }, lastMeaningfulSessionId: state.lastMeaningfulSessionId,
         previousPage: state.previousPage && { ...state.previousPage }, explicitOpen };
+    }
+    case "set_auto_read_on_open": {
+      if (typeof message.enabled !== "boolean") fail("page_invalid_message");
+      await chrome.storage.local.set({ autoReadOnOpen: message.enabled });
+      autoReadOnOpen = message.enabled;
+      if (!autoReadOnOpen) {
+        state.sendConsents = state.sendConsents.filter(entry => !entry.openedPages);
+        for (const origin of new Set(Object.values(state.gestures).map(item => new URL(item.url).origin))) bumpPermission(origin);
+        await save();
+      }
+      changed(); return;
     }
     case "bind_page_session": {
       if (!validSessionId(message.sessionId) || !Array.isArray(message.pages) || message.pages.length > 100) fail("page_invalid_message");
@@ -522,7 +541,8 @@ async function handle(message: Record<string, unknown>): Promise<unknown> {
       if (message.type === "capture_selected" && !disclosure) fail("page_invalid_message");
       if (disclosure !== undefined && (!disclosure || typeof disclosure.recipient !== "string" || pageUrl(disclosure.recipient)?.origin !== disclosure.recipient ||
           !["fast", "think"].includes(disclosure.mode) || typeof disclosure.confirmed !== "boolean" ||
-          typeof disclosure.rememberSite !== "boolean")) fail("page_invalid_message");
+          typeof disclosure.rememberSite !== "boolean" ||
+          (disclosure.openedPage !== undefined && typeof disclosure.openedPage !== "boolean"))) fail("page_invalid_message");
       return capture(expected(), "page", undefined, disclosure, message.type === "capture");
     }
     // Roll back newly added host access if navigation or validation defeats the grant.

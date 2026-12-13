@@ -243,6 +243,7 @@ for (const destination of ["connection list", "hidden settings panel"]) {
     await prepareModelLookup();
     await click("获取模型列表");
     assert.equal(permission.mock.callCount(), 1);
+    assert.match(container.textContent ?? "", /等待浏览器授权/);
     if (destination === "connection list") await click(/全部连接/);
     else await act(async () => root.render(React.createElement(ConnectionsSettings, { ...props(), busy: true })));
     await act(async () => { grant(true); });
@@ -250,6 +251,25 @@ for (const destination of ["connection list", "hidden settings panel"]) {
     assert.equal(storageWrites, 0);
   });
 }
+
+test("saving a connection distinguishes the permission prompt from storage and preserves a declined form", async t => {
+  let grant!: (allowed: boolean) => void;
+  const requested = new Promise<boolean>(resolve => { grant = resolve; });
+  t.mock.method(chrome.permissions, "request", () => requested);
+  await prepareModelLookup();
+  await fill("#api-label", "新服务");
+  await fill("#api-model", "manual-model");
+  await click("保存连接");
+  const pending = control("等待浏览器授权…");
+  assert.equal(pending.disabled, true);
+  assert.equal(pending.getAttribute("aria-busy"), "true");
+  assert.equal(storageWrites, 0);
+  await act(async () => { grant(false); });
+  assert.match(container.querySelector('[role="alert"]')?.textContent ?? "", /未授予/);
+  assert.equal(control("保存连接").disabled, false);
+  assert.equal(container.querySelector<HTMLInputElement>("#api-model")?.value, "manual-model");
+  assert.equal(storageWrites, 0);
+});
 
 test("a service without a model catalog keeps the manual ID and permits saving it", async t => {
   t.mock.method(globalThis, "fetch", async () => new Response("unsupported", { status: 404 }));
