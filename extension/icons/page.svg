@@ -1,24 +1,48 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <title>Page2Models</title>
+  <style>
+    /* Keep the fold and its opening distinct at toolbar scale. */
+    @media (max-width: 32px) {
+      .tile { stroke: #898989; stroke-width: 4px; }
+      .letter { transform-origin: center; transform: scale(1.09); }
+      .lip { stroke-width: 1.6px; }
+    }
+  </style>
   <defs>
-    <linearGradient id="graphite" x2=".6" y2="1">
-      <stop stop-color="#858585"/>
-      <stop offset=".38" stop-color="#363636"/>
-      <stop offset=".84" stop-color="#121212"/>
-      <stop offset="1" stop-color="#292929"/>
+    <linearGradient id="ink" x1=".18" y1="0" x2=".73" y2="1">
+      <stop stop-color="#252525"/>
+      <stop offset=".32" stop-color="#141414"/>
+      <stop offset=".7" stop-color="#080808"/>
+      <stop offset="1" stop-color="#171717"/>
     </linearGradient>
-    <linearGradient id="edge" x2=".25" y2="1">
-      <stop stop-color="#d6d6d6"/>
-      <stop offset=".45" stop-color="#727272"/>
-      <stop offset="1" stop-color="#999"/>
+    <linearGradient id="rim" x2=".38" y2="1">
+      <stop stop-color="#ccc"/>
+      <stop offset=".3" stop-color="#686868"/>
+      <stop offset=".68" stop-color="#383838"/>
+      <stop offset="1" stop-color="#777"/>
     </linearGradient>
-    <linearGradient id="paper" x2=".3" y2="1">
+    <linearGradient id="face" x1=".35" y1=".25" x2=".66" y2="1">
       <stop stop-color="#fff"/>
-      <stop offset="1" stop-color="#e3e3e3"/>
+      <stop offset=".6" stop-color="#e5e5e5"/>
+      <stop offset="1" stop-color="#b3b3b3"/>
     </linearGradient>
+    <linearGradient id="turn" x1=".4" y1="-.1" x2=".62" y2=".92">
+      <stop stop-color="#3c3c3c"/>
+      <stop offset=".61" stop-color="#fafafa"/>
+      <stop offset="1" stop-color="#fff"/>
+    </linearGradient>
+    <radialGradient id="gloss" cx=".35" cy="0" r=".97">
+      <stop stop-color="#fff" stop-opacity=".24"/>
+      <stop offset=".5" stop-color="#fff" stop-opacity=".03"/>
+      <stop offset=".85" stop-color="#fff" stop-opacity="0"/>
+      <stop offset="1" stop-color="#fff" stop-opacity=".08"/>
+    </radialGradient>
   </defs>
-  <rect x="13" y="13" width="102" height="102" rx="28" fill="url(#graphite)" stroke="url(#edge)" stroke-width="2"/>
-  <rect x="33" y="39" width="51" height="59" rx="8" fill="#989898"/>
-  <path d="M49 29h24l21 21v31q0 8-8 8H49q-8 0-8-8V37q0-8 8-8Z" fill="url(#paper)"/>
-  <path d="M73 29v14q0 7 7 7h14Z" fill="#aaa"/>
-  <path d="M54 61h25M54 74h15" stroke="#242424" stroke-width="6" stroke-linecap="round"/>
+  <path class="tile" fill="url(#ink)" stroke="url(#rim)" stroke-width="1.5" d="M64 7C89 7 101 7 111 17S121 39 121 64 121 101 111 111 89 121 64 121 27 121 17 111 7 89 7 64 7 27 17 17 39 7 64 7Z"/>
+  <path fill="url(#gloss)" d="M64 8C89 8 101 8 110 18S120 39 120 64 120 101 110 110 89 120 64 120 27 120 18 110 8 89 8 64 8 27 18 18 39 8 64 8Z"/>
+  <g class="letter">
+    <path fill="url(#face)" d="M32 74V53Q32 29 57 29H72A26 26 0 0 1 72 81H48L57 68L70 63A8 8 0 0 0 70 47C56 47 39 61 32 74Z"/>
+    <path fill="url(#turn)" d="M32 102V92C32 73 49 63 70 63C56 68 64 93 32 102Z"/>
+    <path class="lip" fill="none" stroke="#fff" stroke-opacity=".76" stroke-width=".8" d="M32.4 100V92C32.4 73 49 63.4 70 63.4"/>
+  </g>
 </svg>
