@@ -178,6 +178,10 @@ globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise
   const url = input instanceof Request ? input.url : String(input);
   const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
   signal?.throwIfAborted();
+  if (url === "https://models.fixture.test/v1/models" && init?.method === "GET") {
+    if (!new Headers(init.headers).has("Authorization")) return new Response(null, { status: 401 });
+    return Response.json({ data: [{ id: "fixture-model" }, { id: "fixture-alternate" }] });
+  }
   if (url === "https://models.fixture.test/v1/responses") {
     const body = JSON.parse(String(init?.body)) as { model: string; input: unknown[]; tools?: unknown[] };
     // Synthetic UI data only. Never retain headers or credentials; there is no

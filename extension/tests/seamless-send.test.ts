@@ -309,10 +309,11 @@ for (const connectionRevisionId of ["siwc", "siwc:old-account"]) test(`the sideb
 
   await panel.menuAction("设置");
   await until(() => !!panel.document.querySelector(".chat-view[hidden]"), "settings opened");
-  assert.match(panel.document.querySelector(".settings-overview")!.textContent!, /尚未设置/);
+  assert.equal(panel.document.querySelector(".settings-overview"), null);
   assert.match(panel.document.querySelector(".settings-categories")!.textContent!, /API Key、服务地址与默认模型/);
   panel.document.querySelector<HTMLButtonElement>(".settings-category")!.click();
   await until(() => !panel.document.querySelector(".connections-manager")!.closest("[hidden]"), "API connections available");
+  assert.equal(panel.document.querySelector(".connection-tag.default"), null, "legacy defaults must not select another API");
   const rememberDevice = panel.document.querySelector<HTMLInputElement>('.credential-settings input[type="checkbox"]');
   assert.ok(rememberDevice && !rememberDevice.disabled);
   assert.doesNotMatch(panel.document.querySelector(".settings-view")!.textContent!, /使用 ChatGPT 登录|账号授权|退出并撤销会话|令牌与续期/);

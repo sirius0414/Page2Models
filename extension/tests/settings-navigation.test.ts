@@ -168,6 +168,17 @@ async function saveModelSelection() {
   return revision;
 }
 
+async function chooseModel(id: string) {
+  const picker = container.querySelector<HTMLSelectElement>("select#api-model");
+  assert.ok(picker);
+  const choice = [...picker.options].find(option => option.value === id);
+  assert.ok(choice);
+  await act(async () => {
+    choice.selected = true;
+    picker.dispatchEvent(new window.Event("change", { bubbles: true }));
+  });
+}
+
 test("model lookup asks for host access, lists models before the connection has a name, and saves the chosen ID", async t => {
   const lookup = t.mock.method(globalThis, "fetch", async () =>
     Response.json({ data: [{ id: "small" }, { id: "large" }] }));
@@ -187,17 +198,73 @@ test("model lookup asks for host access, lists models before the connection has 
   const picker = container.querySelector<HTMLSelectElement>("select#api-model");
   assert.ok(picker);
   assert.equal(picker.value, "");
-  const choice = [...picker.options].find(option => option.value === "large");
-  assert.ok(choice);
-  await act(async () => {
-    choice.selected = true;
-    picker.dispatchEvent(new window.Event("change", { bubbles: true }));
-  });
+  await chooseModel("large");
   await fill("#api-label", "我的模型服务");
   const revision = await saveModelSelection();
   assert.equal(revision?.modelId, "large");
   assert.equal(revision.baseUrl, "https://models.example.test:8443/proxy/v1");
   assert.equal(credentials.get(revision.id), "synthetic-lookup-key");
+});
+
+test("editing a saved API can refresh and select a model without exposing or retyping its key", async t => {
+  const original = connection();
+  await connectionStore.save(original);
+  await credentials.save(original.id, "synthetic-existing-key");
+  const lookup = t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    assert.equal(new Headers(init.headers).get("Authorization"), "Bearer synthetic-existing-key");
+    return Response.json({ data: [{ id: "new-model" }] });
+  });
+  const choices: string[] = [];
+  await act(async () => root.render(React.createElement(ConnectionsSettings, {
+    ...props([original]), selected: original.id, onSelect: id => choices.push(id),
+  })));
+  await click("查看 工作 API 连接详情");
+  await click("修改并另存连接");
+  assert.equal(container.querySelector<HTMLInputElement>("#api-key")?.value, "");
+  assert.doesNotMatch(container.innerHTML, /synthetic-existing-key/);
+  assert.equal(lookup.mock.callCount(), 0);
+  await click("获取模型列表");
+  await click("刷新模型列表");
+  assert.deepEqual(lookup.mock.calls.map(call => call.arguments[0]), [original.baseUrl + "/models", original.baseUrl + "/models"]);
+  await chooseModel("new-model");
+  await act(async () => {
+    await click("保存为新连接");
+    await connectionStore.list();
+    await credentialVault.flush();
+  });
+  const [before, after] = await connectionStore.list();
+  assert.deepEqual(before, original);
+  assert.equal(after.modelId, "new-model");
+  assert.deepEqual(choices, [after.id]);
+  assert.equal(credentials.get(after.id), "synthetic-existing-key");
+  assert.doesNotMatch(JSON.stringify(saved), /synthetic-existing-key/);
+});
+
+test("a saved key never follows an edited API address, including another path or port", async t => {
+  const original = connection();
+  credentials.set(original.id, "synthetic-existing-key");
+  const lookup = t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    assert.equal(new Headers(init.headers).get("Authorization"), "Bearer synthetic-replacement-key");
+    return Response.json({ data: [{ id: "replacement-model" }] });
+  });
+  await act(async () => root.render(React.createElement(ConnectionsSettings, props([original]))));
+  await click("查看 工作 API 连接详情");
+  await click("修改并另存连接");
+  for (const url of ["https://other.example.test/v1", "https://models.example.test:8443/v1", original.baseUrl + "/other"]) {
+    await fill("#api-base", url);
+    assert.equal(control("获取模型列表").disabled, true);
+    await click("保存为新连接");
+    assert.ok(container.querySelector("#api-key-error"));
+  }
+  assert.equal(lookup.mock.callCount(), 0);
+  assert.deepEqual(permissionRequests, []);
+  assert.equal(storageWrites, 0);
+  await fill("#api-base", original.baseUrl + "/");
+  assert.equal(control("获取模型列表").disabled, false);
+  await fill("#api-key", "synthetic-replacement-key");
+  await click("获取模型列表");
+  assert.ok(container.querySelector('option[value="replacement-model"]'));
+  assert.equal(credentials.get(original.id), "synthetic-existing-key");
 });
 
 test("switching to manual entry accepts an unlisted model and keeps it when returning to the catalog", async t => {

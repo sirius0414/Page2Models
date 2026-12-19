@@ -1063,8 +1063,6 @@ function App() {
   }
 
   const canOpenConversation = ready && active && !pending && !pageBusy;
-  const defaultConnection = connections.find(item => item.id === connectionId && !item.deleted);
-  const defaultConnectionName = defaultConnection?.label ?? "尚未设置";
   const thinkSearchHint = "由所选模型服务托管网页搜索";
   const preparing = !running && (checkingSession === sessionId || pendingStage === "inference");
   const restoring = !notice && (!ready || historySession !== sessionId || draftSession !== sessionId);
@@ -1102,8 +1100,8 @@ function App() {
     settingsScroll.current?.scrollTo?.({ top: 0 });
   }
   /** Increment the request counter so reopening the same connection still resets its detail view. */
-  function openConnection(id = selectedConnectionId) {
-    setFocusConnection(current => ({ id, request: (current?.request ?? 0) + 1 }));
+  function openConnection() {
+    setFocusConnection(current => ({ id: selectedConnectionId, request: (current?.request ?? 0) + 1 }));
     openSettings("connections", false);
   }
   /** Route recovery to the relevant settings page and the original session-bound connection. */
@@ -1263,7 +1261,6 @@ function App() {
           {!inExtension && <p className="notice">此页面仅作界面预览，请加载扩展后使用。</p>}
           {inExtension && !active && ready && <div className="notice"><p>后台执行服务暂不可用。</p><button onClick={() => void connectWorker()}>重新检查连接</button></div>}
           <div hidden={settingsPage !== "home"}>
-            <div className="settings-overview"><span className="overview-icon"><Icon name="connection" /></span><div><small>新对话默认连接</small><strong>{defaultConnectionName}</strong><span>{defaultConnection?.modelId || "添加或恢复连接"}</span></div><button className="text-button" onClick={() => openConnection(connectionId)}>管理</button></div>
             <nav className="settings-categories" aria-label="设置分类">
               <button className="settings-category" onClick={() => openSettings("connections")}><span className="category-icon"><Icon name="models" /></span><span><strong>连接与模型</strong><small>API Key、服务地址与默认模型</small></span><Icon name="next" /></button>
               <button className="settings-category" onClick={() => openSettings("permissions")}><span className="category-icon"><Icon name="shield" /></span><span><strong>网页权限</strong><small>{autoReadOnOpen ? "打开插件时允许读取当前页" : "按需授权，管理已记住的站点"}</small></span><Icon name="next" /></button>

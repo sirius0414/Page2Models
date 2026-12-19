@@ -82,6 +82,48 @@ async function sharedPageVisible(panel: Panel, letter: string) {
     "restored shared page " + letter);
 }
 
+test("editing the default API model survives reopening and only changes requests from new chats", async t => {
+  const { h, fixture, fetch } = await setup(t);
+  const originalId = h.local.defaultConnectionId;
+  const panel = await fixture.openPanel();
+  await complete(panel, chatA);
+  await panel.menuAction("设置");
+  await until(() => !!panel.document.querySelector('.settings-view[data-page="home"]:not([hidden])'), "settings opened");
+  const category = panel.document.querySelector<HTMLButtonElement>(".settings-category")!;
+  assert.match(category.textContent!, /连接与模型/);
+  assert.doesNotMatch(category.closest("nav")!.parentElement!.textContent!, /Fixture|fixture-model|新对话默认连接/);
+  category.click();
+  const firstConnection = () => panel.document.querySelector<HTMLButtonElement>(".connection-list-item")!;
+  await until(() => !!firstConnection() && !firstConnection().closest("[hidden]"), "connections opened");
+  assert.match(firstConnection().textContent!, /fixture-model/);
+  assert.ok(firstConnection().querySelector(".connection-tag.default"));
+  firstConnection().click();
+  await until(() => !!panel.button("修改并另存连接"), "connection details");
+  panel.button("修改并另存连接").click();
+  await until(() => !!panel.button("保存为新连接"), "connection editor");
+  const model = panel.document.querySelector<HTMLInputElement>("#api-model")!;
+  model.type = "text";
+  Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(model, "updated-model");
+  model.dispatchEvent(new window.Event("input", { bubbles: true }));
+  model.closest("form")!.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+  await until(() => h.local.defaultConnectionId !== originalId &&
+    !!panel.document.querySelector(".connection-facts")?.textContent?.includes("updated-model"), "new model saved and selected");
+  panel.button("全部连接").click();
+  await until(() => !!firstConnection(), "connection list restored");
+  assert.match(firstConnection().textContent!, /updated-model/);
+  assert.ok(firstConnection().querySelector(".connection-tag.default"));
+  assert.equal(panel.document.querySelectorAll(".connection-list-item").length, 2);
+  panel.close();
+
+  const reopened = await fixture.openPanel();
+  await complete(reopened, "Follow up on the original model");
+  await reopened.menuAction("新建对话");
+  await until(() => !reopened.document.querySelector(".turn") && !reopened.prompt().disabled, "new chat ready");
+  await complete(reopened, "Use the updated model");
+  assert.deepEqual(fetch.mock.calls.map(call => JSON.parse(String((call.arguments[1] as RequestInit).body)).model),
+    ["fixture-model", "fixture-model", "updated-model"]);
+});
+
 test("opening the extension on another site reuses the service confirmation for a single page only", async t => {
   const { h, fixture, fetch, openB } = await setup(t);
   h.origins.add(endpoint + "/*");

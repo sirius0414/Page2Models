@@ -30,6 +30,12 @@ function keyError(value: string): string | undefined {
   try { normalizeApiKey(value); }
   catch { return "请填写有效密钥，不能包含换行或超过长度限制。"; }
 }
+/** Host permission alone is too broad for key reuse. Match the full API root, including port and path. */
+function canReuseKey(source: ConnectionRevision, baseUrl: string): boolean {
+  if (source.deleted || isReadOnlyConnection(source) || !credentials.has(source.id)) return false;
+  try { return normalizeBaseUrl(baseUrl) === source.baseUrl; }
+  catch { return false; }
+}
 function serviceErrors(baseUrl: string, key: string): FormErrors {
   const errors: FormErrors = {};
   try {
@@ -67,6 +73,11 @@ export function ConnectionsSettings({ connections, selected, busy, onSelect, onS
   const lookupRequest = useRef<AbortController | null>(null);
   const showModelList = lookup.ids.length > 0 && !lookup.manual;
   const [key, setKey] = useState("");
+  const reuseKey = !key && formSource && canReuseKey(formSource, baseUrl);
+  const keyHint = reuseKey ? "获取模型列表和保存时会使用原密钥。更改 API 根地址后需重新填写。"
+    : formSource && !key ? "请填写此 API 根地址对应的密钥，才能获取模型列表或保存连接。" : retentionHint;
+  // Resolve the secret only on a user action. The password field holds typed text only.
+  const formKey = () => reuseKey ? credentials.get(formSource.id) ?? "" : key;
   const [restoreKey, setRestoreKey] = useState("");
   const [toolsEnabled, setToolsEnabled] = useState(false);
   const [makeDefault, setMakeDefault] = useState(true);
@@ -80,7 +91,9 @@ export function ConnectionsSettings({ connections, selected, busy, onSelect, onS
   const previousScreen = useRef<ConnectionScreen["type"]>("list");
   const disabled = busy || saving;
   // Keep deleted bindings visible when the active conversation or default choice still refers to them.
-  const available = connections.filter(item => !item.deleted || item.id === currentConnectionId || item.id === selected);
+  const available = connections
+    .filter(item => !item.deleted || item.id === currentConnectionId || item.id === selected)
+    .sort((a, b) => Number(b.id === selected) - Number(a.id === selected));
   const current = screen.type === "detail" ? connections.find(item => item.id === screen.id) : undefined;
   const readOnly = current && isReadOnlyConnection(current);
   const missingId = [currentConnectionId, selected].find(id => id && !isLegacyAccountConnection(id) && !connections.some(item => item.id === id));
@@ -119,8 +132,13 @@ export function ConnectionsSettings({ connections, selected, busy, onSelect, onS
   function changeServiceField(field: "baseUrl" | "key", value: string) {
     if (showModelList && lookup.ids.includes(modelId)) setModelId("");
     resetLookup();
-    if (field === "baseUrl") setBaseUrl(value);
-    else setKey(value);
+    if (field === "baseUrl") {
+      setBaseUrl(value);
+      setFieldErrors(({ baseUrl: _, key: __, ...rest }) => rest);
+    } else {
+      setKey(value);
+      setFieldErrors(({ key: _, ...rest }) => rest);
+    }
   }
   function changeModel(value: string) {
     setModelId(value);
@@ -128,7 +146,8 @@ export function ConnectionsSettings({ connections, selected, busy, onSelect, onS
   }
   async function loadModels() {
     if (disabled || lookupRequest.current) return;
-    const errors = serviceErrors(baseUrl, key);
+    const apiKey = formKey();
+    const errors = serviceErrors(baseUrl, apiKey);
     setFieldErrors(errors); setError("");
     if (Object.keys(errors).length) return;
     const request = new AbortController();
@@ -144,7 +163,7 @@ export function ConnectionsSettings({ connections, selected, busy, onSelect, onS
       }
       setLookup(previous => ({ ...previous, message: "" }));
       timeout = AbortSignal.timeout(15_000);
-      const ids = await fetchModelIds(baseUrl, key, AbortSignal.any([request.signal, timeout]));
+      const ids = await fetchModelIds(baseUrl, apiKey, AbortSignal.any([request.signal, timeout]));
       if (request.signal.aborted) return;
       setLookup({ ...emptyLookup, ids, message: ids.length ? "" : "服务未返回可选模型，请手动填写模型 ID。" });
     } catch (cause) {
@@ -169,7 +188,8 @@ export function ConnectionsSettings({ connections, selected, busy, onSelect, onS
   function saveConnection(event: React.FormEvent) {
     event.preventDefault();
     if (disabled) return;
-    const errors = serviceErrors(baseUrl, key);
+    const apiKey = formKey();
+    const errors = serviceErrors(baseUrl, apiKey);
     if (!label.trim() || label.length > 100) errors.label = "请填写连接名称，最多 100 个字符。";
     if (!modelId.trim() || modelId.length > 200) errors.modelId = "请填写服务支持的模型 ID，最多 200 个字符。";
     setFieldErrors(errors); setError("");
@@ -186,12 +206,12 @@ export function ConnectionsSettings({ connections, selected, busy, onSelect, onS
       setOperation("save");
       // Persist the non-secret revision first; its new ID leaves historical bindings intact.
       await connectionStore.save(revision);
-      await credentials.save(revision.id, key.trim());
+      await credentials.save(revision.id, apiKey.trim());
       await onSaved(revision);
       if (makeDefault) onSelect(revision.id);
-      setLabel(""); setBaseUrl(""); setModelId(""); setKey(""); setToolsEnabled(false); setFormSource(undefined);
+      setLabel(""); setBaseUrl(""); setModelId(""); setKey(""); setToolsEnabled(false); setFormSource(undefined); setMakeDefault(true);
       navigate({ type: "detail", id: revision.id });
-      onNotice("连接已保存。可在新对话中试用此模型。");
+      onNotice(makeDefault ? "已设为新对话默认连接。已有对话继续使用原模型。" : "连接已保存。新对话的默认连接未更改。");
     }).catch(() => setError("连接保存或浏览器授权失败，请检查扩展权限与存储后重试。"))
       .finally(() => setOperation(undefined));
   }
@@ -265,16 +285,16 @@ export function ConnectionsSettings({ connections, selected, busy, onSelect, onS
       </> : <><h2 ref={titleRef} tabIndex={-1} className="connection-page-title">连接配置缺失</h2><p className="hint">原连接配置不在本机记录中。新连接可用于新对话，不会改写已有对话的绑定。</p></>)}
       {screen.type === "form" && <form className="settings-card connection-editor" onSubmit={saveConnection} noValidate>
         <h2 ref={titleRef} tabIndex={-1} className="connection-page-title">{formSource ? "修改并另存连接" : "添加 API 连接"}</h2>
-        <p className="connection-page-description">{formSource ? "原连接保留；请为新配置填写密钥。" : "使用 API Key 连接支持 Responses API 的模型服务。"}</p>
+        <p className="connection-page-description">{formSource ? "另存后，已有对话继续使用原连接和模型。" : "使用 API Key 连接支持 Responses API 的模型服务。"}</p>
         <label htmlFor="api-label">连接名称</label><input id="api-label" value={label} onChange={event => setLabel(event.target.value)} placeholder="例如：我的模型服务" disabled={disabled} maxLength={100} aria-invalid={!!fieldErrors.label} aria-describedby={fieldErrors.label ? "api-label-error" : undefined} />
         {fieldErrors.label && <p id="api-label-error" className="connection-field-error">{fieldErrors.label}</p>}
         <label htmlFor="api-base">API 根地址</label><input id="api-base" type="url" value={baseUrl} onChange={event => changeServiceField("baseUrl", event.target.value)} placeholder="https://api.example.com/v1" disabled={disabled} aria-invalid={!!fieldErrors.baseUrl} aria-describedby={fieldErrors.baseUrl ? "api-base-error" : "api-base-hint"} />
         {fieldErrors.baseUrl ? <p id="api-base-error" className="connection-field-error">{fieldErrors.baseUrl}</p> : <p id="api-base-hint" className="hint">包含服务要求的 /v1 等路径。</p>}
-        <label htmlFor="api-key">API Key</label><input id="api-key" type="password" autoComplete="off" value={key} onChange={event => changeServiceField("key", event.target.value)} disabled={disabled} aria-invalid={!!fieldErrors.key} aria-describedby={fieldErrors.key ? "api-key-error" : "api-key-hint"} />
-        {fieldErrors.key ? <p id="api-key-error" className="connection-field-error">{fieldErrors.key}</p> : <p id="api-key-hint" className="hint">{retentionHint}</p>}
+        <label htmlFor="api-key">API Key</label><input id="api-key" type="password" autoComplete="off" value={key} placeholder={reuseKey ? "留空沿用原密钥" : "请输入 API Key"} onChange={event => changeServiceField("key", event.target.value)} disabled={disabled} aria-invalid={!!fieldErrors.key} aria-describedby={fieldErrors.key ? "api-key-error" : "api-key-hint"} />
+        {fieldErrors.key ? <p id="api-key-error" className="connection-field-error">{fieldErrors.key}</p> : <p id="api-key-hint" className="hint">{keyHint}</p>}
         <div className="connection-model-heading">
           <label htmlFor="api-model">模型 ID</label>
-          <button className="text-button" type="button" aria-busy={lookup.loading} disabled={disabled || lookup.loading || !baseUrl.trim() || !key.trim()} onClick={() => void loadModels()}>
+          <button className="text-button" type="button" aria-busy={lookup.loading} disabled={disabled || lookup.loading || !baseUrl.trim() || (!reuseKey && !key.trim())} onClick={() => void loadModels()}>
             {lookup.loading ? "正在获取…" : lookup.ids.length ? "刷新模型列表" : "获取模型列表"}
           </button>
         </div>

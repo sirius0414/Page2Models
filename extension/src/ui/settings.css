@@ -11,7 +11,7 @@
 .settings-content > h1 { margin: 0 0 5px; }
 .settings-content > h1:focus, .handoff-panel h1:focus { outline: none; }
 .settings-intro { color: var(--muted); font-size: 13px; margin-bottom: 22px; }
-.settings-card, .settings-overview, .settings-categories, .history-list, .materials-library .material-card {
+.settings-card, .settings-categories, .history-list, .materials-library .material-card {
   border: 1px solid var(--rim); background: var(--glass); border-radius: 20px; box-shadow: var(--lens);
 }
 .settings-card { padding: 16px; margin-bottom: 14px; }
@@ -70,23 +70,11 @@ select { width: 100%; min-width: 0; border: 1px solid var(--border); border-radi
 .site-list li { display: flex; gap: 8px; align-items: baseline; border-bottom: 1px solid var(--border); padding: 8px 0; }
 .site-list li > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 
-.settings-overview { display: flex; align-items: center; gap: 12px; padding: 16px; margin-bottom: 18px; }
-.overview-icon, .category-icon {
+.category-icon {
   display: grid; place-items: center; width: 33px; height: 33px; flex-shrink: 0; border-radius: 10px;
   color: var(--text); background: linear-gradient(150deg, var(--card), var(--accent-soft));
   box-shadow: var(--lens); border: 1px solid var(--rim);
 }
-.overview-icon {
-  width: 45px; height: 45px; border-radius: 15px; color: white;
-  background: linear-gradient(145deg, #757575, #242424 48%, #101010 70%, #424242);
-  box-shadow: inset 0 1px 2px #fff6, 0 3px 8px #0002;
-}
-.overview-icon svg { width: 25px; height: 25px; }
-.settings-overview > div { display: flex; flex: 1; min-width: 0; flex-direction: column; }
-.settings-overview small { font-size: 11px; color: var(--muted); }
-.settings-overview strong { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
-.settings-overview div > span { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.settings-overview button { font-size: 13px; background: var(--accent-soft); border-radius: 20px; padding: 6px 13px; }
 .settings-categories { display: flex; flex-direction: column; padding: 5px; }
 .settings-category {
   position: relative; display: flex; align-items: center; gap: 11px; width: 100%; text-align: left;
@@ -147,5 +135,5 @@ kbd { font: 10px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(
 .history-meta, .history-item time { color: var(--muted); font-size: 11px; margin-top: 3px; font-variant-numeric: tabular-nums; }
 @media (max-width: 360px) {
   .settings-category { padding-inline: 8px; gap: 9px; }
-  .settings-card, .settings-overview { padding: 13px; }
+  .settings-card { padding: 13px; }
 }
