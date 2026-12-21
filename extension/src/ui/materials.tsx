@@ -20,24 +20,24 @@ export function MaterialCard({ material, label, onRemove }: {
       setStatus(result.message);
       if (result.status !== "located") setExpanded(true);
     } catch {
-      setStatus("无法返回或定位来源。保存摘录仍可查看；请从来源链接打开原文。");
+      setStatus("Could not locate the passage. Read the saved excerpt or open the source link.");
       setExpanded(true);
     } finally { setBusy(false); }
   }
   return <div className="material-card">
     <div className="material-heading">
       <button type="button" className="material-source" onClick={() => void locate()} disabled={busy}
-        title={`返回来源：${material.source.url}`}>
-        <span className="material-kind">{label ? `${label} · ` : ""}{material.kind === "selection" ? "选区" : "页面"}</span>
+        title={`Return to source · ${material.source.url}`}>
+        <span className="material-kind">{label ? `${label} · ` : ""}{material.kind === "selection" ? "Selection" : "Page"}</span>
         <span>{material.source.title || new URL(material.source.url).hostname}</span>
       </button>
-      {onRemove && <button className="text-button material-remove" type="button" aria-label={`移除引用 ${material.source.title}`} onClick={onRemove}>×</button>}
+      {onRemove && <button className="text-button material-remove" type="button" aria-label={`Remove quote from ${material.source.title}`} onClick={onRemove}>×</button>}
     </div>
-    {partial && <p className="material-status"><span className="material-scope-badge">部分可见正文</span> {material.scope.description}</p>}
-    <button type="button" className="text-button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? "收起摘录" : "查看保存摘录"}</button>
+    {partial && <p className="material-status"><span className="material-scope-badge">Partial page</span> {material.scope.description}</p>}
+    <button type="button" className="text-button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? "Hide excerpt" : "View saved excerpt"}</button>
     {expanded && <div className="material-detail">
-      <p>{!partial && `${material.scope.description} · `}{material.text.length.toLocaleString()} 字符<br />
-        {new Date(material.capturedAt).toLocaleString("zh-CN", { hour12: false })} · 版本 {material.contentHash.slice(0, 8)}</p>
+      <p>{!partial && `${material.scope.description} · `}{material.text.length.toLocaleString()} characters<br />
+        {new Date(material.capturedAt).toLocaleString("en-US", { hour12: false })} · Version {material.contentHash.slice(0, 8)}</p>
       <a href={material.source.url} target="_blank" rel="noopener noreferrer">{material.source.url}</a>
       <pre tabIndex={0}>{material.text}</pre>
     </div>}
@@ -49,11 +49,11 @@ export function MaterialCard({ material, label, onRemove }: {
 export function TurnMaterials({ ids, materials }: { ids: string[]; materials: MaterialSnapshot[] }) {
   if (!ids.length) return null;
   return <details className="turn-materials">
-    <summary>本轮已读取来源 · {ids.length}</summary>
+    <summary>Sources read · {ids.length}</summary>
     {ids.map((id, index) => {
       const material = materials.find(item => item.id === id);
       return material ? <MaterialCard key={id} material={material} label={`S${index + 1}`} />
-        : <p className="hint" key={id}>保存的来源暂不可用，不能核对原文。</p>;
+        : <p className="hint" key={id}>The saved source is unavailable for verification.</p>;
     })}
   </details>;
 }

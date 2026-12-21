@@ -54,7 +54,7 @@ const inExtension = typeof chrome !== "undefined" && !!chrome.runtime?.id;
 const buildVersion = inExtension ? chrome.runtime.getManifest?.().version_name : undefined;
 const hasPageBridge = inExtension && typeof chrome.runtime?.sendMessage === "function";
 const turnText: Record<TurnStatus, string> = {
-  queued: "已保存，等待执行", running: "正在回答", completed: "已完成", cancelled: "已停止", failed: "请求失败", interrupted: "执行已中断，未自动重发",
+  queued: "Saved and queued", running: "Answering", completed: "Complete", cancelled: "Stopped", failed: "Request failed", interrupted: "Interrupted. No automatic retry.",
 };
 /** Expose codes from typed application errors while redacting untyped exceptions. */
 function safeError(error: unknown): string {
@@ -64,107 +64,107 @@ function safeError(error: unknown): string {
 /** Map recoverable failures to guidance while keeping diagnostic codes available for unknown cases. */
 function message(code: string): string {
   const messages: Record<string, string> = {
-    attachment_type_unsupported: "文件格式或内容不匹配。请选择图片、UTF-8 文本、代码、CSV 或 PDF。",
-    attachment_size_invalid: "请选择非空且不超过 8 MiB 的文件。",
-    attachment_text_encoding: "文本文件须使用 UTF-8 编码。",
-    invalid_attachment: "附件无效或数量超过 100 个，请检查后重新选择。",
-    storage_quota_exceeded: "扩展存储空间不足，未能保存更改。请释放空间后重试。",
-    attachment_budget_exceeded: "本轮附件与相关历史文件超过 16 MiB，请移除部分附件或新建对话。",
-    attachment_not_found: "找不到已保存的附件，请重新添加。",
-    attachment_input_unsupported: "此模型服务拒绝了图片或文件输入。请将问题和附件放回输入框后调整。",
-    invalid_shared_pages: "选择的页面过多或已失效，请检查标签页列表。",
-    invalid_draft: "草稿无效或合并后超过 10 万字符，请精简内容后重试。",
-    credential_storage_failed: "凭据保存或恢复失败，请检查浏览器存储后重试。尚未确认保存成功。",
-    think_tools_unavailable: "此连接未启用工具能力。请配置支持工具的连接，或手动选择 Fast；草稿已保留。",
-    hosted_web_search_unavailable: "服务提示当前模型或工作区不支持托管网页搜索。可选择 Fast 继续提问，或在新对话中使用支持该工具的模型。",
-    reasoning_effort_unsupported: "当前服务不支持所选的思考强度。将问题放回输入框，改选「默认」或其他档位后重新发送。",
-    api_key_required: "原连接的 API Key 尚未恢复。请在设置中填写，历史和绑定模型保持不变。",
-    legacy_connection_read_only: "此旧连接仅支持查看历史。请添加 Responses API 连接并新建对话。",
-    connection_unavailable: "会话绑定的原连接不可用。请恢复该连接；不会自动改用其他服务。",
-    api_permission_required: "原模型地址的访问权限缺失。请在浏览器扩展设置中恢复该地址的权限。",
-    fast_tool_call_received: "Fast 收到意外工具调用，已停止且未执行工具。请检查服务协议，或在下一轮主动选择 Think。",
-    tool_protocol_error: "工具调用不符合所选协议，已停止；不会降级为 Fast。",
-    tool_round_budget_exceeded: "已达到 Think 的工具往返预算，保留已有内容与真实来源。",
-    tool_call_budget_exceeded: "已达到 Think 的工具调用预算，保留已有内容与真实来源。",
-    agent_round_budget_exceeded: "已达到 Think 的 6 轮工具往返预算，保留已有内容与真实来源。",
-    agent_tool_budget_exceeded: "已达到 Think 的 12 次工具调用预算，保留已有内容与真实来源。",
-    agent_input_budget_exceeded: "继续推理所需的材料与工具记录超过输入预算，本轮已停止。",
-    tool_output_budget_exceeded: "工具结果超过本轮文本预算，已停止继续推理；保存的读取范围仍可查看。",
-    api_key_missing: "原 API 连接缺少可用密钥，请在设置中恢复。",
-    response_empty_output: "服务返回完成事件，但没有回答或工具调用，本轮未标为成功。",
-    invalid_tool_call: "服务返回的工具调用不完整或不一致，本轮已停止。",
-    invalid_tool_arguments: "工具参数无法解析或不符合约束，未执行该工具。",
-    unsupported_tool_call: "模型请求了未开放的工具，已阻止执行。",
-    unpaired_tool_calls: "工具调用与结果无法完整配对，本轮已停止。",
-    invalid_provider_transcript: "服务的工具续传记录不兼容，本轮已停止。",
-    unsupported_provider_output: "服务返回不支持的响应类型，本轮已停止。",
-    page_permission_required: "读取当前网页需要访问权限。草稿已保留，可再次发送。",
-    page_permission_denied: "浏览器未授予网页访问权限。草稿已保留，可再次发送。",
-    page_permission_revoked: "网页访问权限已撤销。草稿已保留，可再次发送。",
-    page_document_changed: "当前网页已切换或重新加载。请核对页面后再次发送，草稿已保留。",
-    page_capture_gesture_required: "请在要截图的网页点击 Chrome 工具栏上的 Page2Models 图标，再从「＋」选择截图。",
-    page_capture_view_changed: "网页的滚动位置、缩放或视口已变化，请重新框选。",
-    page_capture_too_large: "裁图过大，请缩小选框后重试。",
-    page_loading: "页面仍在加载，请完成加载后再试；草稿已保留。",
-    page_unavailable: "来源标签已关闭或不可访问；草稿和保存摘录仍保留。",
-    selection_lost: "选区已消失，请回到原文重新选择。已有草稿未变。",
-    selection_changed: "选区已变化，未加入可能错误的引用。请重新选择。",
-    selection_unsupported: "该选区无法可靠采集，请在普通正文或代码块中重新选择。",
-    page_selection_changed: "原选区已变化，请回到原文重新选择。",
-    page_selection_queue_full: "待处理引用过多，请先处理草稿后再添加。",
-    page_budget_exceeded: "内容超过读取预算，未截断发送。请切换到篇幅较小的文档后重试。",
-    page_node_budget_exceeded: "页面结构超过安全读取预算，未发送。请切换到结构较简单的文档后重试。",
-    material_scope_incomplete: "材料读取范围不完整，本轮未发送。请明确选择较小范围后重试。",
-    material_document_mismatch: "材料与本轮文档身份不匹配，已阻止发送；草稿已保留。",
-    material_not_found: "本轮所需的历史材料不可用，已停止请求，未冒用其他来源。",
-    page_changed: "页面已切换，本轮未发送。请核对当前文档后重试，草稿已保留。",
-    document_changed: "文档身份已变化，本轮未发送。请重新确认当前文档，草稿已保留。",
-    page_unsupported: "当前页面不支持正文读取。请打开普通 HTML 技术文档；草稿已保留。",
-    page_incomplete: "页面包含尚未读取的区域，本轮已停止。请展开或加载完整内容后重试，或打开内容完整的 HTML 文档。",
-    page_too_large: "页面超过本轮读取预算，未截断发送。请切换到篇幅较小的文档后重试。",
-    page_empty: "没有取得可用正文，本轮未发送，草稿已保留。",
-    page_read_failed: "无法读取当前页面，请检查页面和浏览器访问权限；草稿已保留。",
-    page_bridge_unavailable: "网页读取服务暂不可用，请重新打开扩展；草稿已保留。",
-    material_incomplete: "材料读取范围不完整，本轮未发送。请明确选择较小范围后重试。",
-    material_storage_budget_exceeded: "引用材料超过本机单次保存预算，请移除部分引用；问题已保留。",
-    session_binding_mismatch: "连接或模型与此对话的绑定不同，请检查原连接或新建对话。",
-    execution_owner_lost: "后台执行服务暂不可用，请在设置中重新检查连接。",
-    stream_ended_without_response_completed: "响应流已结束，但未收到服务端的完成确认；本轮未完成。",
-    auth_required: "模型服务未接受此连接的凭据。",
-    usage_limited: "请求受到额度或频率限制，请在模型服务中查看用量后手动重试。",
-    provider_unavailable: "服务暂不可用或网络中断，请稍后手动重试。",
-    provider_rejected: "服务拒绝了当前请求，请检查 API Key 权限和模型能力。",
-    stream_incomplete: "本轮回复未完整结束；旧记录未区分具体原因。",
-    responses_unexpected_content_type: "服务返回的响应类型不符合流式协议，未能开始读取回答。请检查接口兼容性。",
-    invalid_sse_json: "回复事件包含无效 JSON，已停止解析；本轮未完成。",
-    invalid_sse_encoding: "回复流包含无效的 UTF-8 编码，已停止解析；本轮未完成。",
-    missing_response_stream: "服务未返回可读取的响应正文，本轮没有完成。",
-    response_failed: "服务端明确报告本次生成失败，本轮没有完成。",
-    response_error: "服务端返回了错误事件，本轮没有完成。",
-    response_incomplete: "服务端明确报告生成未完成，本轮未判定为成功。",
-    responses_stream_interrupted: "读取回复流时发生传输错误，本轮未完成。",
-    response_event_budget_exceeded: "单个回复事件超过本地处理上限，已停止解析。",
-    response_output_budget_exceeded: "回复文本超过本地接收上限，已停止接收。",
-    output_budget_exceeded: "回复文本超过本地历史保存上限，已停止接收。",
-    input_budget_exceeded: "问题、材料与历史合计超过 100,000 字符输入预算，本轮未发送且未截断。请精简问题、减少引用、切换到较短文档或新建会话；历史仍保留。",
-    model_unavailable: "会话绑定的模型不可用，请检查原连接或新建对话。",
-    request_timeout: "回答超时，已保留收到的内容。可以将问题放回输入框后重新发送。",
-    execution_context_lost: "上次回答因后台执行中断而停止，已保留收到的内容。",
-    turn_not_retryable: "这轮对话已更新，请重新查看历史。",
-    draft_in_use: "请先处理当前草稿，以免覆盖。",
-    history_unavailable: "无法打开本机历史存储，请检查浏览器的存储权限。",
-    history_write_failed: "历史保存失败，本轮已停止。请检查扩展存储空间。",
+    attachment_type_unsupported: "Choose an image, UTF-8 text, code, CSV or PDF. The file contents must match its format.",
+    attachment_size_invalid: "Choose a nonempty file up to 8 MiB.",
+    attachment_text_encoding: "Text files must use UTF-8.",
+    invalid_attachment: "Check your attachments and select up to 100 valid files.",
+    storage_quota_exceeded: "Changes could not be saved. Free up space in extension storage and try again.",
+    attachment_budget_exceeded: "Attachments in this request and its history exceed 16 MiB. Remove some files or start a new chat.",
+    attachment_not_found: "This saved attachment is missing. Add it again.",
+    attachment_input_unsupported: "The provider rejected an image or file. Restore the question to your draft and edit the attachments.",
+    invalid_shared_pages: "Some pages are unavailable or too many are selected. Check the tab list.",
+    invalid_draft: "The draft is invalid or would exceed 100,000 characters after merging. Shorten it and try again.",
+    credential_storage_failed: "Could not save or restore credentials. Check browser storage and try again.",
+    think_tools_unavailable: "This connection has tools disabled. Choose Fast or configure a connection with tools. Your draft is safe.",
+    hosted_web_search_unavailable: "The model or workspace does not support hosted web search. Switch to Fast or start a new chat with a compatible model.",
+    reasoning_effort_unsupported: "The provider does not support this reasoning effort. Restore your question, choose Default or another level and send again.",
+    api_key_required: "Restore the original API key in Settings. Your history and model are unchanged.",
+    legacy_connection_read_only: "This older connection is read-only. Add a Responses API connection and start a new chat.",
+    connection_unavailable: "Restore this chat’s original connection. Page2Models will not switch providers automatically.",
+    api_permission_required: "Restore access to the original API endpoint in your browser’s extension settings.",
+    fast_tool_call_received: "Fast stopped before running an unexpected tool call. Check the provider protocol or choose Think for the next message.",
+    tool_protocol_error: "The tool call did not match the selected protocol. The request stopped without switching to Fast.",
+    tool_round_budget_exceeded: "Think reached the tool round limit. The partial answer and sources are still available.",
+    tool_call_budget_exceeded: "Think reached the tool call limit. The partial answer and sources are still available.",
+    agent_round_budget_exceeded: "Think reached its limit of 6 tool rounds. The partial answer and sources are still available.",
+    agent_tool_budget_exceeded: "Think reached its limit of 12 tool calls. The partial answer and sources are still available.",
+    agent_input_budget_exceeded: "The request stopped because the materials and tool history exceeded the input limit.",
+    tool_output_budget_exceeded: "Tool results exceeded the text limit for this turn. You can still view the saved excerpts.",
+    api_key_missing: "Restore this connection’s API key in Settings.",
+    response_empty_output: "The provider finished without an answer or tool call. This turn is incomplete.",
+    invalid_tool_call: "The provider returned an incomplete or inconsistent tool call. This turn stopped.",
+    invalid_tool_arguments: "The tool arguments were invalid. The tool did not run.",
+    unsupported_tool_call: "The model requested a tool that is disabled. Page2Models blocked the call.",
+    unpaired_tool_calls: "Some tool calls could not be matched to their results. This turn stopped.",
+    invalid_provider_transcript: "The provider’s tool history is incompatible. This turn stopped.",
+    unsupported_provider_output: "The provider returned an unsupported response type. This turn stopped.",
+    page_permission_required: "Allow access to the current page, then send again. Your draft is safe.",
+    page_permission_denied: "The browser denied page access. Your draft is safe. You can try again.",
+    page_permission_revoked: "Page access was revoked. Your draft is safe. You can try again.",
+    page_document_changed: "The page changed or reloaded. Check it and send again. Your draft is safe.",
+    page_capture_gesture_required: "Click the Page2Models toolbar icon on the page, then choose Capture area from the + menu.",
+    page_capture_view_changed: "The page scrolled, zoomed or resized. Select the area again.",
+    page_capture_too_large: "The screenshot is too large. Select a smaller area.",
+    page_loading: "Wait for the page to finish loading and try again. Your draft is safe.",
+    page_unavailable: "The source tab is closed or inaccessible. Your draft and saved excerpts are still available.",
+    selection_lost: "The selection is gone. Select the text again on the original page. Your draft is unchanged.",
+    selection_changed: "The selection changed. Select the text again to add an accurate quote.",
+    selection_unsupported: "Could not capture this selection reliably. Select text in the body or a code block.",
+    page_selection_changed: "The original selection changed. Select the text again on the page.",
+    page_selection_queue_full: "Too many quotes are waiting. Finish your current draft before adding more.",
+    page_budget_exceeded: "The content exceeds the reading limit. Nothing was sent. Try a shorter document.",
+    page_node_budget_exceeded: "The page is too complex to read safely. Nothing was sent. Try a simpler document.",
+    material_scope_incomplete: "Part of the selected material is missing. Nothing was sent. Select a smaller section and try again.",
+    material_document_mismatch: "The material belongs to a different document. Sending was blocked. Your draft is safe.",
+    material_not_found: "This turn needs materials that are missing from history. The request stopped.",
+    page_changed: "The page changed. Check the current document and try again. Your draft is safe.",
+    document_changed: "The document changed. Confirm it again before sending. Your draft is safe.",
+    page_unsupported: "Open a standard HTML document to share its text. Your draft is safe.",
+    page_incomplete: "Some sections are unavailable. Expand them or wait for them to load, then try again.",
+    page_too_large: "The page exceeds the reading limit for this turn. Nothing was sent. Try a shorter document.",
+    page_empty: "No readable text was found. Nothing was sent. Your draft is safe.",
+    page_read_failed: "Could not read the page. Check the page and browser permissions. Your draft is safe.",
+    page_bridge_unavailable: "The page reader is unavailable. Reopen the extension. Your draft is safe.",
+    material_incomplete: "Part of the selected material is missing. Nothing was sent. Select a smaller section and try again.",
+    material_storage_budget_exceeded: "These quotes exceed the local storage limit for one update. Remove some quotes. Your question is safe.",
+    session_binding_mismatch: "This chat uses a different connection or model. Check the original connection or start a new chat.",
+    execution_owner_lost: "The background service is unavailable. Check the connection in Settings.",
+    stream_ended_without_response_completed: "The stream ended before the provider confirmed completion. This turn is incomplete.",
+    auth_required: "The provider rejected this connection’s credentials.",
+    usage_limited: "You reached a usage or rate limit. Check your usage with the provider and try again.",
+    provider_unavailable: "The provider or network is unavailable. Try again later.",
+    provider_rejected: "The provider rejected the request. Check API key permissions and model capabilities.",
+    stream_incomplete: "This reply is incomplete. Older records do not include the cause.",
+    responses_unexpected_content_type: "The provider returned an unexpected stream format. Check API compatibility.",
+    invalid_sse_json: "The response stream contained invalid JSON. This turn is incomplete.",
+    invalid_sse_encoding: "The response stream contained invalid UTF-8. This turn is incomplete.",
+    missing_response_stream: "The provider returned no readable response body. This turn is incomplete.",
+    response_failed: "The provider reported that generation failed.",
+    response_error: "The provider returned an error. This turn is incomplete.",
+    response_incomplete: "The provider marked this response as incomplete.",
+    responses_stream_interrupted: "The connection broke while receiving the answer. This turn is incomplete.",
+    response_event_budget_exceeded: "A response event exceeded the local processing limit. Reading stopped.",
+    response_output_budget_exceeded: "The answer reached the local text limit. Streaming stopped.",
+    output_budget_exceeded: "The answer reached the local history limit. Streaming stopped.",
+    input_budget_exceeded: "Your question, materials and history exceed 100,000 characters. Nothing was sent. Shorten the question, remove quotes, choose a shorter document or start a new chat. Your history is safe.",
+    model_unavailable: "This chat’s model is unavailable. Check the original connection or start a new chat.",
+    request_timeout: "The request timed out. The partial answer was saved. Restore your question to send it again.",
+    execution_context_lost: "The background service stopped. The partial answer was saved.",
+    turn_not_retryable: "This turn changed. Check your chat history.",
+    draft_in_use: "Finish or clear your current draft first.",
+    history_unavailable: "Could not open local history. Check your browser’s storage permissions.",
+    history_write_failed: "Could not save your history. This turn stopped. Check extension storage.",
   };
-  return messages[code] ?? `操作未完成（${code}）。`;
+  return messages[code] ?? `Could not complete the action (${code}).`;
 }
 function liveSelectionHint(code: string): string {
   const hints: Record<string, string> = {
-    selection_unsupported: "当前选区无法自动读取（可能跨受限区域），可重新划选正文或直接粘贴到输入框。",
-    selection_changed: "当前选区内容仍在变动，未能自动引用，请重新选择。",
-    page_budget_exceeded: "当前选区超过读取预算，未自动附带；请缩小选择范围。",
-    page_node_budget_exceeded: "页面结构超过安全读取预算，未能自动读取选区。",
+    selection_unsupported: "This selection may cross a restricted area. Select the text again or paste it into your message.",
+    selection_changed: "The selection is still changing. Select the text again to quote it.",
+    page_budget_exceeded: "The selection is too long to attach. Select a shorter passage.",
+    page_node_budget_exceeded: "The page is too complex to read the selection safely.",
   };
-  return hints[code] ?? "当前选区未能自动读取，可重新划选或直接粘贴到输入框。";
+  return hints[code] ?? "Could not read the selection. Select the text again or paste it into your message.";
 }
 function bindingKey(page: SharedPage | PageInfo) {
   return pageBindingKey(page.identity.tabId, page.identity.url);
@@ -299,12 +299,12 @@ function App() {
   const liveTarget = useRef(sendTarget);
   liveTarget.current = sendTarget;
   const recipient = apiConnection ? new URL(apiConnection.baseUrl).origin : "";
-  const connectionHint = !inExtension ? "当前为界面预览，请在扩展中使用。"
-    : !ready ? (notice ? "初始化未完成，请查看设置。" : "正在恢复会话…")
+  const connectionHint = !inExtension ? "Preview only. Open the extension to start a chat."
+    : !ready ? (notice ? "Could not start. Check Settings." : "Restoring chat…")
     : readOnlyConnection ? message("legacy_connection_read_only")
-    : !active ? "后台执行服务暂不可用，可在设置中重新检查连接。"
-    : !apiConnection ? (session ? message("connection_unavailable") : "请在设置中添加 Responses API 连接。")
-    : !connectionReady ? "请在设置中恢复原 API Key。"
+    : !active ? "The background service is unavailable. Check the connection in Settings."
+    : !apiConnection ? (session ? message("connection_unavailable") : "Add a Responses API connection in Settings.")
+    : !connectionReady ? "Restore the original API key in Settings."
     : !accountMatches ? message("session_binding_mismatch")
     : !modelAvailable ? message("model_unavailable") : "";
 
@@ -430,7 +430,7 @@ function App() {
     let cancelled = false;
     void Promise.all([repository.listSessions(), repository.listTurns(sessionId), repository.listMaterials(sessionId), repository.listAgentStates(sessionId)]).then(([history, messages, materials, agents]) => {
       if (!cancelled) { setSessions(history); setTurns(messages); setSavedMaterials(materials); setAgentStates(agents); setHistorySession(sessionId); }
-    }).catch(() => setNotice("无法读取历史，请检查扩展存储空间。"));
+    }).catch(() => setNotice("Could not load history. Check extension storage."));
     setRecords(diagnostics.records());
     return () => { cancelled = true; };
   }, [ready, revision, sessionId]);
@@ -450,13 +450,13 @@ function App() {
         value = { ...value, sharedPages: page ? [sharedPage(page)] : [] };
       }
       showDraft(value, sessionId); setDraftSession(sessionId);
-    }).catch(() => setNotice("无法恢复草稿，请检查扩展存储。"));
+    }).catch(() => setNotice("Could not restore your draft. Check extension storage."));
     return () => { cancelled = true; };
   }, [ready, sessionId, panelVisible]);
 
   function rememberOpenSession(id: string) {
     if (inExtension) return chrome.storage.local.set({ activeSessionId: id })
-      .catch(() => setNotice("最近会话尚未保存，扩展存储写入失败。"));
+      .catch(() => setNotice("Could not save your recent chat. Check extension storage."));
   }
 
   useEffect(() => {
@@ -494,7 +494,7 @@ function App() {
     if (!canEditDraft) return;
     const updated = { ...draftValue.current, ...changes };
     showDraft(updated, sessionId);
-    void persistDraft(updated).catch(() => setNotice("草稿尚未保存，扩展存储写入失败。"));
+    void persistDraft(updated).catch(() => setNotice("Could not save your draft. Check extension storage."));
   }
 
   /** Refresh page identity and permissions without capturing page contents. */
@@ -537,7 +537,7 @@ function App() {
       await persistDraft(updated, receivingSession);
       // Failed persistence leaves delivery pending; merging by material version ID makes a later retry safe.
       await acknowledgeSelections(inbox.items.map(item => item.deliveryId));
-      setNotice("选区已加入草稿，尚未发送。");
+      setNotice("Selection added to your draft. Nothing sent.");
     } catch (error) { reportError(safeError(error)); }
     finally { inboxBusy.current = false; }
   }
@@ -626,7 +626,7 @@ function App() {
       await refreshPage();
       if (remember) setSites(await listSites());
       await receiveSelections();
-      setNotice("已允许读取。授权本身不会发送问题。");
+      setNotice("Page access granted. Your question stays in your draft until you send it.");
     }).catch(error => reportError(safeError(error))).finally(() => setPageBusy(false));
   }
 
@@ -749,7 +749,7 @@ function App() {
 
   function includePreviousPage(tab: PageInfo) {
     if (!editing) return;
-    if (selectedPages.length >= 100) { setNotice("最多同时选择 100 个标签页。"); return; }
+    if (selectedPages.length >= 100) { setNotice("Select up to 100 tabs at a time."); return; }
     void action("navigation", async () => {
       updateDraft({ sharedPages: [...selectedPages, { ...sharedPage(tab), referenceOnly: true }] });
       await draftWrites.current;
@@ -804,7 +804,7 @@ function App() {
     const pages = draftValue.current.sharedPages ?? [];
     const included = pages.find(item => sameDocument(item.identity, tab.identity));
     if (included) return removeSharedPage(included);
-    if (pages.length >= 100) { setNotice("最多同时选择 100 个标签页。"); return; }
+    if (pages.length >= 100) { setNotice("Select up to 100 tabs at a time."); return; }
     updateDraft({ sharedPages: [...pages, sharedPage(tab)] });
     draftWrites.current = draftWrites.current.then(() => bindPageSession([tab.identity], sessionId, { temporary: true }));
     void draftWrites.current.catch(error => reportError(safeError(error)));
@@ -879,18 +879,18 @@ function App() {
     ...resolved.map(({ page, live, snapshot }): ComposerItem => ({
       id: "page:" + JSON.stringify(page.identity), kind: "page", title: live?.title || page.title || page.identity.url,
       identity: page.identity, iconUrl: live?.cachedIconUrl, url: page.identity.url, text: !live ? snapshot?.text : undefined,
-      detail: live ? hasSendConsent(live.sendConsents ?? [], live, recipient, mode, resolved.length === 1) ? "已授权 · 发送时读取" :
-        live.autoRead ? "可读取 · 发送前确认" : "发送时确认" :
-        snapshot ? "已存快照 · " + new Date(snapshot.capturedAt).toLocaleString("zh-CN") : "尚无快照",
+      detail: live ? hasSendConsent(live.sendConsents ?? [], live, recipient, mode, resolved.length === 1) ? "Allowed · Read on send" :
+        live.autoRead ? "Ready · Confirm before sending" : "Confirm on send" :
+        snapshot ? "Snapshot · " + new Date(snapshot.capturedAt).toLocaleString("en-US") : "No snapshot",
       onRemove: editing ? () => removeSharedPage(page) : undefined,
-      refreshLabel: live ? "允许读取网页" : undefined,
+      refreshLabel: live ? "Allow page access" : undefined,
       onRefresh: !editing ? undefined : !live ? () => void refreshSource(page) :
         !live.browserPermission || live.permission === "required" ? () => void authorizePage(live) : undefined,
     })),
     ...draftMaterials.map((material): ComposerItem => ({
       id: material.id, kind: material.kind, title: material.source.title || material.source.url, url: material.source.url, text: material.text,
       identity: material.source, iconUrl: tabs.find(tab => sameDocument(tab.identity, material.source))?.cachedIconUrl,
-      detail: material.kind === "page" ? "本机网页快照" : "已固定",
+      detail: material.kind === "page" ? "Local page snapshot" : "Pinned",
       onRemove: editing ? () => {
         dismissedSelection.current = material.id;
         if (selection?.id === material.id) setSelection(null);
@@ -899,11 +899,11 @@ function App() {
     })),
     ...(liveSelection ? [{ id: liveSelection.id, kind: "selection" as const, title: liveSelection.source.title || liveSelection.source.url,
       identity: liveSelection.source, iconUrl: tabs.find(tab => sameDocument(tab.identity, liveSelection.source))?.cachedIconUrl,
-      url: liveSelection.source.url, text: liveSelection.text, detail: "当前选区",
+      url: liveSelection.source.url, text: liveSelection.text, detail: "Current selection",
       onPin: editing ? () => { updateDraft({ materials: [...draftValue.current.materials, liveSelection] }); setSelection(null); } : undefined,
       onRemove: editing ? () => { dismissedSelection.current = liveSelection.id; setSelection(null); } : undefined }] : []),
     ...attachments.map(ref => ({ ...attachmentItem(ref), onRemove: editing ? () => void removeAttachment(ref.id) : undefined })),
-    ...(screenPreview ? [{ id: "screen-preview", kind: "image" as const, title: "框选预览", detail: "调整选框或点击输入框完成",
+    ...(screenPreview ? [{ id: "screen-preview", kind: "image" as const, title: "Screenshot preview", detail: "Adjust the area or click the message box to finish",
       previewUrl: screenPreview.dataUrl }] : []),
   ];
   useEffect(() => {
@@ -934,7 +934,7 @@ function App() {
     const historyAttachments = attachmentTurns
       .flatMap(turn => (turn.attachments ?? []).map(file => file.name));
     const missing = resolved.find(item => !item.live && !item.snapshot);
-    if (missing) { setNotice(`「${missing.page.title}」尚无快照。请重新打开并更新，或从本轮移除。`); return; }
+    if (missing) { setNotice(`No snapshot for “${missing.page.title}”. Reopen and refresh the page or remove it from this message.`); return; }
     const intentIsCurrent = (target: SendTarget) => sameSendTarget(liveTarget.current, target) &&
       draftValue.current === draftAtSend && !closing && !actionInFlight;
     checkingSend.current = true; setCheckingSession(sessionId);
@@ -954,7 +954,7 @@ function App() {
       // Comparing only the initial and final rendered previews misses that change.
       if (lastSelectionEvent.current !== eventAtSend &&
           lastSelectionEvent.current?.id !== (sampled ? sampled.material?.id : selection?.id)) {
-        setNotice("选区已变化，请核对后重新发送。");
+        setNotice("The selection changed. Check it and send again.");
         return;
       }
       if (sampled) {
@@ -986,19 +986,19 @@ function App() {
           sources: [
             ...pages.map(({ live, snapshot }) => {
               if (!live) return { name: snapshot!.source.title, url: snapshot!.source.url,
-                detail: "本机网页快照 · " + new Date(snapshot!.capturedAt).toLocaleString("zh-CN") };
-              if (openedPage && needsConsent(live)) return { name: live.title, url: live.identity.url, detail: "当前页的可见正文" };
-              const scope = live.permission === "site" ? "此站点" : "此文档";
+                detail: "Local page snapshot · " + new Date(snapshot!.capturedAt).toLocaleString("en-US") };
+              if (openedPage && needsConsent(live)) return { name: live.title, url: live.identity.url, detail: "Visible text on the current page" };
+              const scope = live.permission === "site" ? "this site" : "this document";
               return { name: live.title, url: live.identity.url,
-                detail: needsConsent(live) ? "可见正文 · 本次会话记住" + scope : "可见正文 · 沿用发送授权" };
+                detail: needsConsent(live) ? `Visible text · Allow ${scope} for this browser session` : "Visible text · Already approved" };
             }),
             ...draftSources.map(item => ({ name: item.source.title, url: item.source.url,
-              detail: item.kind === "page" ? "本机网页快照" : "重点引用 · " + item.text.slice(0, 120) })),
-            ...files.map(item => ({ name: item.name, url: item.source?.url, detail: "重点附件 · " + item.mimeType })),
+              detail: item.kind === "page" ? "Local page snapshot" : "Quote · " + item.text.slice(0, 120) })),
+            ...files.map(item => ({ name: item.name, url: item.source?.url, detail: "Attachment · " + item.mimeType })),
           ],
           confirm() {
             setSendRequest(undefined);
-            if (!intentIsCurrent(target)) { setNotice("对话或草稿已更新，请核对后再次发送。"); return; }
+            if (!intentIsCurrent(target)) { setNotice("The chat or draft changed. Review it and send again."); return; }
             void submit(pages, newPages, !apiGranted, openedPage);
           },
         });
@@ -1025,7 +1025,7 @@ function App() {
             skipped.push(live.title);
           }
         }
-        if (skipped.length) setNotice(`以下网页正文超过预算，本轮仅发送所附引用、其他已选材料和相关历史：${skipped.join("、")}。`);
+        if (skipped.length) setNotice(`Skipped page text over the limit (${skipped.join(", ")}). Sent only the quotes, other selected materials and relevant history.`);
         const materials = [...new Map([...includedDraftSources, ...captures].map(item => [item.id, item])).values()];
         const pageIdentities = materials.filter(item => item.kind === "page").map(item => item.source);
         await draftWrites.current;
@@ -1063,17 +1063,17 @@ function App() {
   }
 
   const canOpenConversation = ready && active && !pending && !pageBusy;
-  const thinkSearchHint = "由所选模型服务托管网页搜索";
+  const thinkSearchHint = "Web search runs on your provider’s servers";
   const preparing = !running && (checkingSession === sessionId || pendingStage === "inference");
   const restoring = !notice && (!ready || historySession !== sessionId || draftSession !== sessionId);
-  const composerHint = running ? "正在回答，按 Esc 停止" : preparing ? "正在准备发送…" :
-    pendingStage === "draft" ? "正在添加附件…" : pageBusy ? "正在更新网页…" : mode === "think" ? thinkSearchHint : "";
+  const composerHint = running ? "Answering. Press Esc to stop." : preparing ? "Preparing to send…" :
+    pendingStage === "draft" ? "Adding attachments…" : pageBusy ? "Updating pages…" : mode === "think" ? thinkSearchHint : "";
   const pageHint = pageError;
   const promptDescription = [pageHint && "composer-page", composerHint && "composer-hint"].filter(Boolean).join(" ");
   const hasQuote = draftItems.some(item => item.kind === "selection");
   const hasPage = draftItems.some(item => item.kind === "page");
-  const promptPlaceholder = hasQuote ? "就所选文字提问…" : turns.length ? "继续追问…" :
-    attachments.length ? "就附件提问…" : hasPage ? "就网页内容提问…" : "想问些什么？";
+  const promptPlaceholder = hasQuote ? "Ask about the selection…" : turns.length ? "Ask a follow-up…" :
+    attachments.length ? "Ask about the attachments…" : hasPage ? "Ask about this page…" : "What would you like to ask?";
   const setup = !restoring && !notice && !turns.length && !session && ready && active && inExtension && !apiConnection;
   const chatTitle = session?.title || "Page2Models";
   // A saved failure has a persistent explanation and recovery action in its own reply.
@@ -1111,7 +1111,7 @@ function App() {
   /** Persist a connection choice for future sessions without changing existing bindings. */
   function selectDefaultConnection(id: string) {
     setConnectionId(id);
-    if (inExtension) void chrome.storage.local.set({ defaultConnectionId: id }).catch(() => setNotice("本次默认连接已更新，但未能保存到浏览器。"));
+    if (inExtension) void chrome.storage.local.set({ defaultConnectionId: id }).catch(() => setNotice("Default connection updated for now. The browser could not save it."));
   }
   // Panels remain mounted; hiding settings or chat must not terminate the active request.
   return <main className="app-shell" onKeyDown={event => {
@@ -1125,15 +1125,15 @@ function App() {
     {sendRequest && <SendConfirmation request={sendRequest} current={sendTarget} onCancel={() => {
       setSendRequest(undefined); focusRestoredDraft.current = true;
     }} />}
-    <section className="chat-view" hidden={view !== "chat"} inert={view !== "chat"} aria-label="对话">
+    <section className="chat-view" hidden={view !== "chat"} inert={view !== "chat"} aria-label="Chat">
       <header className="app-header">
         <div className="wordmark" title={[chatTitle, buildVersion && `v${buildVersion}`].filter(Boolean).join(" · ")}>
           <img className="sidebar-brand-icon" src="icons/page-48.png" alt="" />
           <h1 key={chatTitle}>{chatTitle}</h1>
         </div>
         <div className="chat-header-actions">
-          <button className="icon-button" aria-label="历史对话" title="历史对话" onClick={() => setView("history")}><Icon name="history" /></button>
-          <button className="icon-button" aria-label="新建对话" title="新建对话" disabled={!canOpenConversation} onClick={() => openSession()}><Icon name="compose" /></button>
+          <button className="icon-button" aria-label="Chat history" title="Chat history" onClick={() => setView("history")}><Icon name="history" /></button>
+          <button className="icon-button" aria-label="New chat" title="New chat" disabled={!canOpenConversation} onClick={() => openSession()}><Icon name="compose" /></button>
           <ChatMenu sessions={conversations} runningSessions={runningSessions} currentId={sessionId} canSwitch={ready && !pending && !pageBusy}
             triggerRef={settingsButton} onSession={openSession} onHistory={() => setView("history")} onMaterials={() => setView("materials")}
             onSettings={() => openSettings()} onHandoff={ready ? () => openHandoff() : undefined} onNewChat={canOpenConversation ? () => openSession() : undefined} />
@@ -1141,45 +1141,45 @@ function App() {
       </header>
       {!setup && !restoring && (connectionHint || banner) && <div className="connection-notice" role="status">
         <span className="status-dot" aria-hidden="true" /><span>{banner || connectionHint}</span>
-        {banner && noticeTarget ? <button className="text-button" onClick={() => openRecovery(noticeTarget)}>去配置</button> : banner ? <button className="text-button" onClick={() => setNotice("")}>关闭</button> : ready && active && !connectionReady && <button className="text-button" onClick={() => openConnection()}>配置连接</button>}
+        {banner && noticeTarget ? <button className="text-button" onClick={() => openRecovery(noticeTarget)}>Open settings</button> : banner ? <button className="text-button" onClick={() => setNotice("")}>Close</button> : ready && active && !connectionReady && <button className="text-button" onClick={() => openConnection()}>Set up connection</button>}
       </div>}
       <div className="message-stage">
-        <div className="messages-scroll" ref={scroll.viewport} tabIndex={0} aria-label="对话消息">
+        <div className="messages-scroll" ref={scroll.viewport} tabIndex={0} aria-label="Messages">
           <div className="messages-content" key={sessionId}>
-            {!turns.length && <Welcome loading={restoring ? (session ? "正在恢复对话…" : "正在准备对话…") : undefined}>
+            {!turns.length && <Welcome loading={restoring ? (session ? "Restoring chat…" : "Starting chat…") : undefined}>
               {setup && <div className="connection-notice setup-notice" role="status">
                 <span>{connectionHint}</span>
-                <button onClick={() => openConnection()}><Icon name="models" />配置连接<Icon name="next" /></button>
+                <button onClick={() => openConnection()}><Icon name="models" />Set up connection<Icon name="next" /></button>
               </div>}
             </Welcome>}
             {turns.map(turn => {
               const streaming = turn.status === "running" || turn.status === "queued";
-              return <article className="turn" key={turn.id} aria-label="问答" data-streaming={streaming}>
+              return <article className="turn" key={turn.id} aria-label="Question and answer" data-streaming={streaming}>
               <Question text={turn.prompt} editing={editing} hasDraft={!!draft.trim()} onReuse={fillPrompt} />
               <div className="assistant-message" data-status={turn.status}>
                 <div className="assistant-label">
                   <PageMark busy={streaming} />
                   <span className="assistant-name">{streaming && !turn.output ?
-                    turn.status === "queued" ? "等待回答" : turn.mode === "think" ? "正在思考" : "正在等待回复" : "Page2Models"}</span>
-                  <span className="mode-badge">{turn.mode === "think" ? "Think" : "Fast"}{turn.reasoningEffort && ` · 思考强度 ${effortLabels[turn.reasoningEffort]}`}</span>
+                    turn.status === "queued" ? "Queued" : turn.mode === "think" ? "Thinking" : "Waiting for reply" : "Page2Models"}</span>
+                  <span className="mode-badge">{turn.mode === "think" ? "Think" : "Fast"}{turn.reasoningEffort && ` · Reasoning effort ${effortLabels[turn.reasoningEffort]}`}</span>
                 </div>
                 <AnswerBody turn={turn} states={agentStates} materials={savedMaterials} describe={attachmentItem} />
                 <div className="answer-actions">
                   <span className={`turn-status ${turn.status}${streaming && !turn.output ? " sr-only" : ""}`} role="status">{streaming && <i aria-hidden="true" />}{turnText[turn.status]}</span>
-                  {!!turn.output && <CopyButton text={turn.output} label="复制回答" />}
-                  {turn.status === "completed" && <button className="handoff-button" onClick={() => openHandoff(turn.id)}><Icon name="handoff" />交接给 Agent</button>}
+                  {!!turn.output && <CopyButton text={turn.output} label="Copy answer" />}
+                  {turn.status === "completed" && <button className="handoff-button" onClick={() => openHandoff(turn.id)}><Icon name="handoff" />Hand off to agent</button>}
                 </div>
-                {turn.errorCode && <p className="turn-error" role="status">{message(turn.errorCode)} {!readOnlyConnection && settingsForError(turn.errorCode) && <button className="text-button" onClick={() => openRecovery(settingsForError(turn.errorCode!)!)}>去配置</button>}</p>}
+                {turn.errorCode && <p className="turn-error" role="status">{message(turn.errorCode)} {!readOnlyConnection && settingsForError(turn.errorCode) && <button className="text-button" onClick={() => openRecovery(settingsForError(turn.errorCode!)!)}>Open settings</button>}</p>}
                 {["failed", "interrupted", "cancelled"].includes(turn.status) && <button className="text-button restore-prompt"
                   disabled={!editing || hasDraft}
-                  title={draft.trim() ? "请先处理当前草稿，以免覆盖。" : "将问题放回输入框，由你决定是否再次发送"}
-                  onClick={() => void restorePrompt(turn)}>将问题放回输入框</button>}
+                  title={draft.trim() ? "Finish or clear your current draft first." : "Restore this question to your draft to edit or send again"}
+                  onClick={() => void restorePrompt(turn)}>Restore question</button>}
               </div>
             </article>;
             })}
           </div>
         </div>
-        {scroll.showLatest && <button className="jump-latest" onClick={scroll.jump} aria-label="回到最新消息" title="回到最新消息"><Icon name="down" /></button>}
+        {scroll.showLatest && <button className="jump-latest" onClick={scroll.jump} aria-label="Jump to latest" title="Jump to latest"><Icon name="down" /></button>}
       </div>
       <footer className="composer-dock">
         {!turns.length && editing && !restoring && <div className="suggestions-slot" inert={!!draft.trim()}>
@@ -1193,9 +1193,9 @@ function App() {
         <form className="composer" data-running={running} data-preparing={preparing} onSubmit={event => { event.preventDefault(); if (canSend) void send(); }}>
           {pageHint && <p className="page-hint" id="composer-page">{pageHint}</p>}
           {canEditDraft && pendingSelection && <div className="selection-consent" role="status">
-            <span>引用来自 {pendingSelection.title || pendingSelection.origin}，需允许读取该文档。</span>
-            <div className="row"><button type="button" className="text-button" disabled={pageBusy || pending || running || !active} onClick={() => authorizePage(pendingSelection)}>允许加入选区</button>
-              <button type="button" className="text-button" disabled={pageBusy} onClick={() => void discardPendingSelection().then(() => setPendingSelection(null)).catch(error => reportError(safeError(error)))}>拒绝</button></div>
+            <span>Allow access to {pendingSelection.title || pendingSelection.origin} to quote this selection.</span>
+            <div className="row"><button type="button" className="text-button" disabled={pageBusy || pending || running || !active} onClick={() => authorizePage(pendingSelection)}>Allow and add quote</button>
+              <button type="button" className="text-button" disabled={pageBusy} onClick={() => void discardPendingSelection().then(() => setPendingSelection(null)).catch(error => reportError(safeError(error)))}>Deny</button></div>
           </div>}
           {canEditDraft && !pendingSelection && !liveSelection && liveSelectionError && <div className="selection-consent" role="status">
             <span>{liveSelectionHint(liveSelectionError)}</span>
@@ -1209,7 +1209,7 @@ function App() {
               onOpen={() => void refreshPage()} onToggleTab={toggleTab} onCapture={() => void selectScreen()}
               onFiles={files => void addFiles(files)} onNewChat={() => openSession()} />
             <div className="composer-input">
-              <label className="sr-only" htmlFor="prompt">输入问题</label>
+              <label className="sr-only" htmlFor="prompt">Message</label>
               <textarea ref={promptInput} id="prompt" rows={1} value={draft} maxLength={50_000} onFocus={() => sidebar.current?.finishScreenshot()}
                 disabled={!canEditDraft || pending} onChange={event => updateDraft({ text: event.target.value })}
                 placeholder={promptPlaceholder} aria-describedby={promptDescription || undefined} onKeyDown={event => {
@@ -1219,19 +1219,19 @@ function App() {
                 }} />
             </div>
             <div className="composer-options">
-              <div className="mode-selector" role="group" aria-label="本轮回答模式">
+              <div className="mode-selector" role="group" aria-label="Answer mode">
                 {(["fast", "think"] as const).map(value => <button key={value} type="button" aria-pressed={mode === value}
                   disabled={!canEditDraft || pending || running}
-                  title={value === "fast" ? "结合问题、引用与所选材料直接回答" : thinkSearchHint}
+                  title={value === "fast" ? "Answer directly using your question, quotes and selected materials" : thinkSearchHint}
                   onClick={() => updateDraft({ mode: value })}>{value === "fast" ? "Fast" : "Think"}</button>)}
               </div>
               <ReasoningPicker key={sessionId} value={reasoningEffort}
                 disabled={view !== "chat" || !canEditDraft || pending || running}
                 onChange={value => updateDraft({ reasoningEffort: value })} />
             </div>
-            {running ? <button ref={stopButton} className="send-button stop-button" type="button" aria-label="停止生成" title="停止生成 (Esc)" aria-keyshortcuts="Escape" onClick={stopTurn}>
+            {running ? <button ref={stopButton} className="send-button stop-button" type="button" aria-label="Stop generating" title="Stop generating (Esc)" aria-keyshortcuts="Escape" onClick={stopTurn}>
               <svg key="stop" viewBox="0 0 20 20" aria-hidden="true"><rect x="5" y="5" width="10" height="10" rx="2" fill="currentColor" /></svg>
-            </button> : <button className="send-button" type="submit" aria-label="发送消息" title="发送消息 (Enter)" aria-busy={preparing} disabled={!canSend || preparing || !draft.trim()}>
+            </button> : <button className="send-button" type="submit" aria-label="Send message" title="Send message (Enter)" aria-busy={preparing} disabled={!canSend || preparing || !draft.trim()}>
               {preparing ? <span className="spinner" aria-hidden="true" /> : <svg key="send" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M10 15V5m-5 5 5-5 5 5" /></svg>}
             </button>}
           </div>
@@ -1247,26 +1247,26 @@ function App() {
       draftAttachments={draftState.sessionId === sessionId ? attachments : EMPTY_ATTACHMENTS} loadAttachmentDataUrl={loadAttachmentDataUrl}
       savedMaterials={historySession === sessionId ? savedMaterials : []} turns={historySession === sessionId ? turns : []}
       agentStates={historySession === sessionId ? agentStates : []} focusTurnId={handoffTurnId} onBack={() => setView("chat")} />}
-    <section className="settings-view" data-page={settingsPage} hidden={view !== "settings"} inert={view !== "settings"} aria-label="设置">
+    <section className="settings-view" data-page={settingsPage} hidden={view !== "settings"} inert={view !== "settings"} aria-label="Settings">
       <header className="app-header settings-header">
-        <button className="back-button" onClick={() => settingsPage === "home" ? setView("chat") : openSettings()}><Icon name="back" /> {settingsPage === "home" ? "返回对话" : "全部设置"}</button>
-        {settingsPage !== "home" && <button className="text-button" onClick={() => setView("chat")}>返回对话</button>}
+        <button className="back-button" onClick={() => settingsPage === "home" ? setView("chat") : openSettings()}><Icon name="back" /> {settingsPage === "home" ? "Back to chat" : "All settings"}</button>
+        {settingsPage !== "home" && <button className="text-button" onClick={() => setView("chat")}>Back to chat</button>}
       </header>
       <div className="settings-scroll" ref={settingsScroll}>
         <div className="settings-content">
           <h1 key={settingsPage} ref={settingsTitle} tabIndex={-1}>{settingsPages[settingsPage].title}</h1>
           <p className="settings-intro">{settingsPages[settingsPage].description}</p>
-          {anyRunning && <div className="notice running-notice" role="status"><PageMark busy /><span>{running ? "回答仍在继续，随时可以返回查看。" : "后台仍有对话正在生成回答。"}</span>{running && <button className="text-button" onClick={stopTurn}>停止生成</button>}</div>}
-          {notice && <div className="notice" role="status"><span>{notice}</span><button className="text-button" aria-label="关闭操作提示" onClick={() => setNotice("")}>关闭</button></div>}
-          {!inExtension && <p className="notice">此页面仅作界面预览，请加载扩展后使用。</p>}
-          {inExtension && !active && ready && <div className="notice"><p>后台执行服务暂不可用。</p><button onClick={() => void connectWorker()}>重新检查连接</button></div>}
+          {anyRunning && <div className="notice running-notice" role="status"><PageMark busy /><span>{running ? "Your answer is still in progress. Return to chat to view it." : "Another chat is still generating an answer."}</span>{running && <button className="text-button" onClick={stopTurn}>Stop generating</button>}</div>}
+          {notice && <div className="notice" role="status"><span>{notice}</span><button className="text-button" aria-label="Dismiss notification" onClick={() => setNotice("")}>Close</button></div>}
+          {!inExtension && <p className="notice">Preview only. Load the extension to use Page2Models.</p>}
+          {inExtension && !active && ready && <div className="notice"><p>The background service is unavailable.</p><button onClick={() => void connectWorker()}>Check connection</button></div>}
           <div hidden={settingsPage !== "home"}>
-            <nav className="settings-categories" aria-label="设置分类">
-              <button className="settings-category" onClick={() => openSettings("connections")}><span className="category-icon"><Icon name="models" /></span><span><strong>连接与模型</strong><small>API Key、服务地址与默认模型</small></span><Icon name="next" /></button>
-              <button className="settings-category" onClick={() => openSettings("permissions")}><span className="category-icon"><Icon name="shield" /></span><span><strong>网页权限</strong><small>{autoReadOnOpen ? "打开插件时允许读取当前页" : "按需授权，管理已记住的站点"}</small></span><Icon name="next" /></button>
-              <button className="settings-category" onClick={() => openSettings("help")}><span className="category-icon"><Icon name="help" /></span><span><strong>帮助与高级</strong><small>使用说明、快捷键与故障排查</small></span><Icon name="next" /></button>
+            <nav className="settings-categories" aria-label="Settings categories">
+              <button className="settings-category" onClick={() => openSettings("connections")}><span className="category-icon"><Icon name="models" /></span><span><strong>Connections and models</strong><small>API keys, endpoints and default model</small></span><Icon name="next" /></button>
+              <button className="settings-category" onClick={() => openSettings("permissions")}><span className="category-icon"><Icon name="shield" /></span><span><strong>Page access</strong><small>{autoReadOnOpen ? "Read the current page when I open the extension" : "Grant access and manage saved sites"}</small></span><Icon name="next" /></button>
+              <button className="settings-category" onClick={() => openSettings("help")}><span className="category-icon"><Icon name="help" /></span><span><strong>Help and advanced</strong><small>Tips, shortcuts and troubleshooting</small></span><Icon name="next" /></button>
             </nav>
-            <p className="settings-footnote">对话与草稿保存在本机。连接变更用于新对话。</p>
+            <p className="settings-footnote">Chats and drafts stay on this device. Connection changes apply to new chats.</p>
             {buildVersion && <p className="build-version">Page2Models v{buildVersion}</p>}
           </div>
           <div hidden={settingsPage !== "connections"}>
@@ -1276,57 +1276,57 @@ function App() {
             <CredentialSettings rememberDevice={rememberDevice} busy={pending || running || !active || !ready}
               onChange={value => action("storage", async () => {
                 await credentialVault.setRememberDevice(value); setRememberDevice(value);
-                if (!value) setNotice("已移除本机保存的凭据，本次浏览器会话仍可继续使用。");
+                if (!value) setNotice("Saved credentials removed from this device. You can still use them for this browser session.");
               })} />
           </div>
           <div hidden={settingsPage !== "permissions"}>
           {hasPageBridge && <section className="settings-card" aria-labelledby="page-permissions-title">
-            <h2 id="page-permissions-title">网页读取与授权</h2>
+            <h2 id="page-permissions-title">Page reading permissions</h2>
             <label className="check-label settings-switch"><input type="checkbox" checked={autoReadOnOpen} disabled={pending || running || pageBusy || !active}
               aria-describedby="auto-read-hint" onChange={event => {
                 setPageBusy(true);
                 void setAutoReadOnOpen(event.target.checked).then(refreshPage).catch(error => reportError(safeError(error))).finally(() => setPageBusy(false));
-              }} />打开插件时允许读取当前页</label>
-            <p className="hint" id="auto-read-hint">点击插件图标、使用快捷键或右键引用即可授权。打开侧栏不会发送正文。首次确认后，本次浏览器会话内换网站也能直接向同一服务提问，限主动打开插件的当前页。关闭后恢复逐页确认。</p>
-            <p className="hint">临时授权在刷新、关闭或离开页面后失效。选择「记住此站点」后，在同源页面上无需再次点击插件图标。</p>
+              }} />Read the current page when I open the extension</label>
+            <p className="hint" id="auto-read-hint">Use the toolbar icon, a shortcut or the context menu to grant access. Opening the sidebar sends nothing. After you confirm once, you can share just the current page with the same provider on other sites where you open the extension during this browser session. Turn this off to confirm each page.</p>
+            <p className="hint">Temporary access ends when you reload, close or leave the page. Choose “Remember this site” to allow pages on the same origin without clicking the icon again.</p>
             {currentPage && <div className="site-permission">
               <p>{currentPage.title || currentPage.origin}<br /><small>{currentPage.origin}</small></p>
               <div className="row">
-                {(currentPage.permission === "required" || !currentPage.browserPermission) && <button className="primary" disabled={pending || running || pageBusy || !active} onClick={() => authorizePage(currentPage)}>允许当前文档</button>}
-                <button disabled={pending || running || pageBusy || !active} onClick={() => authorizePage(currentPage, true)}>记住此站点</button>
-                {currentPage.permission === "document" && <button disabled={pending || running || pageBusy || !active} onClick={() => void revokeDocument(currentPage.identity).then(refreshPage).catch(error => reportError(safeError(error)))}>撤销当前文档</button>}</div>
+                {(currentPage.permission === "required" || !currentPage.browserPermission) && <button className="primary" disabled={pending || running || pageBusy || !active} onClick={() => authorizePage(currentPage)}>Allow this document</button>}
+                <button disabled={pending || running || pageBusy || !active} onClick={() => authorizePage(currentPage, true)}>Remember this site</button>
+                {currentPage.permission === "document" && <button disabled={pending || running || pageBusy || !active} onClick={() => void revokeDocument(currentPage.identity).then(refreshPage).catch(error => reportError(safeError(error)))}>Revoke document access</button>}</div>
             </div>}
-            <h2 className="permissions-list-title">已记住的站点</h2>
-            {!sites.length && <p className="hint">还没有记住任何站点。</p>}
+            <h2 className="permissions-list-title">Remembered sites</h2>
+            {!sites.length && <p className="hint">No sites saved yet.</p>}
             {sites.length > 0 && <ul className="site-list">{sites.map(origin => <li key={origin}><span>{origin}</span><button className="text-button" disabled={pageBusy || !active} onClick={() => {
               setPageBusy(true); void revokeSite(origin).then(async () => { setSites(await listSites()); await refreshPage(); }).catch(error => reportError(safeError(error))).finally(() => setPageBusy(false));
-            }}>撤销</button></li>)}</ul>}
-            <p className="hint">记住站点仅适用于上列具体来源，持续到撤销；不会后台读取。撤销影响后续读取，已保存摘录仍保留。</p>
+            }}>Revoke</button></li>)}</ul>}
+            <p className="hint">Access applies only to the listed origins until revoked. Page2Models does not read pages in the background. Revoking access keeps saved excerpts.</p>
           </section>}
 
-            {!hasPageBridge && <p className="hint">请在浏览器扩展中管理网页授权。</p>}
+            {!hasPageBridge && <p className="hint">Open the extension to manage page access.</p>}
           </div>
           <div hidden={settingsPage !== "help"}>
             <section className="settings-card help-card">
-              <h2>围绕网页提问</h2><p>发送问题时自动结合当前网页。选中文字或代码，可以把它作为提问重点。</p>
-              <div className="shortcut-row"><span>打开侧栏并聚焦输入框</span><kbd>Alt / ⌥ + Shift + E</kbd></div>
-              <div className="shortcut-row"><span>引用选中内容</span><kbd>Alt / ⌥ + Shift + Q</kbd></div>
-              <p className="hint">也可以使用右键“引用到 Page2Models”。添加引用后，补充问题并手动发送。快捷键可在浏览器扩展快捷键设置中调整。</p>
-              <div className="shortcut-row"><span>发送问题</span><kbd>Enter</kbd></div>
-              <div className="shortcut-row"><span>输入换行</span><kbd>Shift + Enter</kbd></div>
-              <div className="shortcut-row"><span>返回上一级或停止回答</span><kbd>Esc</kbd></div>
+              <h2>Ask about a page</h2><p>The current page gives your question context. Select text or code to focus on a passage.</p>
+              <div className="shortcut-row"><span>Open sidebar and focus message box</span><kbd>Alt / ⌥ + Shift + E</kbd></div>
+              <div className="shortcut-row"><span>Quote selection</span><kbd>Alt / ⌥ + Shift + Q</kbd></div>
+              <p className="hint">You can also right-click and choose “Quote in Page2Models”. Add your question, then send it. Change shortcuts in your browser’s extension settings.</p>
+              <div className="shortcut-row"><span>Send question</span><kbd>Enter</kbd></div>
+              <div className="shortcut-row"><span>New line</span><kbd>Shift + Enter</kbd></div>
+              <div className="shortcut-row"><span>Go back or stop generating</span><kbd>Esc</kbd></div>
             </section>
-            <section className="settings-card help-card"><h2>Fast 与 Think</h2><p>Fast 使用网页与会话材料回答。Think 还允许模型服务在其服务器上搜索网页，服务需支持 Responses 网页搜索。</p></section>
+            <section className="settings-card help-card"><h2>Fast and Think</h2><p>Fast answers from your pages and chat materials. Think also lets the provider search the web on its servers. It requires Responses web search support.</p></section>
             <section className="settings-card">
-              <a href={privacyPolicyUrl} target="_blank" rel="noopener noreferrer">隐私政策</a>
-              {" · "}<a href={feedbackUrl} target="_blank" rel="noopener noreferrer">问题反馈</a>
-              {" · "}<a href="./privacy.html" target="_blank" rel="noopener noreferrer">离线隐私说明</a>
+              <a href={privacyPolicyUrl} target="_blank" rel="noopener noreferrer">Privacy policy</a>
+              {" · "}<a href={feedbackUrl} target="_blank" rel="noopener noreferrer">Send feedback</a>
+              {" · "}<a href="./privacy.html" target="_blank" rel="noopener noreferrer">Offline privacy policy</a>
             </section>
             <section className="settings-card sidebar-mode-card" aria-labelledby="sidebar-mode-title">
-              <h2 id="sidebar-mode-title">侧栏切页行为</h2>
+              <h2 id="sidebar-mode-title">Switching tabs</h2>
               {([
-                ["per-page", "按页面独立（默认）", "未打开过侧栏的标签页默认收起；唤出后自动恢复该页绑定的对话或新建空白对话，并提供续接提示。"],
-                ["global", "全局常驻（切页保持当前对话）", "侧栏跨标签页保持展开，切换标签页时不自动切换当前对话。"],
+                ["per-page", "Per page (default)", "The sidebar starts closed on new tabs. Open it to restore the page’s chat or start a new one with the option to continue a recent chat."],
+                ["global", "Keep chat across tabs", "Keep the sidebar open and stay in the same chat when switching tabs."],
               ] as const).map(([value, title, hint]) => <label key={value}>
                 <input type="radio" name="sidebarMode" value={value} checked={sidebarMode === value}
                   disabled={!hasPageBridge || !active || !ready || pending} onChange={() => void action("settings", async () => {
@@ -1338,12 +1338,12 @@ function App() {
               </label>)}
             </section>
           <details className="settings-card advanced-settings">
-            <summary>高级诊断</summary>
+            <summary>Advanced diagnostics</summary>
             <div className="advanced-content">
-              <h2 className="diagnostics-title">阶段日志</h2>
-              <pre className="log" tabIndex={0}>{records.map(record => `${record.at} ${record.stage} ${record.result} ${record.code ?? ""}`).join("\n") || "尚无记录"}</pre>
-              <button onClick={exportDiagnostics}>导出脱敏阶段记录</button>
-              <p className="hint">日志仅记录阶段、时间和错误分类。关闭侧栏后仍可在后台回答。后台执行中断后会保留已保存的内容。</p>
+              <h2 className="diagnostics-title">Activity log</h2>
+              <pre className="log" tabIndex={0}>{records.map(record => `${record.at} ${record.stage} ${record.result} ${record.code ?? ""}`).join("\n") || "No entries yet"}</pre>
+              <button onClick={exportDiagnostics}>Export redacted log</button>
+              <p className="hint">Logs contain only stages, times and error categories. Answers can continue after you close the sidebar. An interruption preserves any content already saved.</p>
               {buildVersion && <p className="build-info">Page2Models v{buildVersion}</p>}
             </div>
           </details>
@@ -1352,19 +1352,19 @@ function App() {
       </div>
     </section>
     <section className="library-view" hidden={view !== "history" && view !== "materials"} inert={view !== "history" && view !== "materials"}
-      aria-label={view === "materials" ? "本会话材料" : "历史对话"}>
+      aria-label={view === "materials" ? "Chat materials" : "Chat history"}>
       <header className="app-header settings-header">
-        <button className="back-button" onClick={() => setView("chat")}><Icon name="back" />返回对话</button>
-        {view === "history" && <button className="compact-button new-chat" disabled={!canOpenConversation} onClick={() => openSession()}><Icon name="compose" />新建对话</button>}
+        <button className="back-button" onClick={() => setView("chat")}><Icon name="back" />Back to chat</button>
+        {view === "history" && <button className="compact-button new-chat" disabled={!canOpenConversation} onClick={() => openSession()}><Icon name="compose" />New chat</button>}
       </header>
       <div className="settings-scroll" ref={libraryScroll}><div className="settings-content">
-        <h1 ref={auxiliaryTitle} tabIndex={-1}>{view === "materials" ? "本会话材料" : "历史对话"}</h1>
+        <h1 ref={auxiliaryTitle} tabIndex={-1}>{view === "materials" ? "Chat materials" : "Chat history"}</h1>
         {view === "history" && <History items={conversations} selected={sessionId} running={runningSessions}
           disabled={!ready || pending || pageBusy} onOpen={openSession} />}
         <div hidden={view !== "materials"}>
-          <p className="settings-intro">查看本次对话使用的页面、选区和附件。</p>
+          <p className="settings-intro">Review pages, selections and attachments used in this chat.</p>
           {view === "materials" && turns.some(turn => turn.attachments?.length) && <ContextTray items={[...new Map(turns.flatMap(turn => turn.attachments ?? []).map(ref => [ref.id, ref])).values()].map(ref => attachmentItem(ref))} />}
-          {savedMaterials.length ? <div className="materials-library">{savedMaterials.map(material => <MaterialCard key={material.id} material={material} />)}</div> : !turns.some(turn => turn.attachments?.length) && <div className="library-empty"><Icon name="pages" /><h2>还没有保存的材料</h2><p>发送问题后，本次使用的网页与引用会出现在这里。</p></div>}
+          {savedMaterials.length ? <div className="materials-library">{savedMaterials.map(material => <MaterialCard key={material.id} material={material} />)}</div> : !turns.some(turn => turn.attachments?.length) && <div className="library-empty"><Icon name="pages" /><h2>No saved materials yet</h2><p>Pages and quotes appear here after you send a question.</p></div>}
         </div>
       </div></div>
     </section>

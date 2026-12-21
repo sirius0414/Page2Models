@@ -28,7 +28,7 @@ export function Welcome({ loading, children }: { loading?: string; children?: Re
   return <div className={loading ? "empty-state restoring" : "empty-state"}>
     <PageMark busy={!!loading} />
     {loading ? <p role="status">{loading}</p> : <>
-      <h2>有什么想了解的？</h2>
+      <h2>What would you like to know?</h2>
       {children}
     </>}
   </div>;
@@ -36,34 +36,34 @@ export function Welcome({ loading, children }: { loading?: string; children?: Re
 
 const prompts = {
   selection: [
-    ["quote", "解释所选内容", "请结合上下文解释所选内容。"],
-    ["list", "提炼关键点", "请提炼所选内容的关键点，并说明它们之间的关系。"],
-    ["idea", "举个例子", "请用一个具体的例子解释所选内容。"],
+    ["quote", "Explain selection", "Explain the selected passage in context."],
+    ["list", "Find key points", "What are the main points of this selection, and how do they relate?"],
+    ["idea", "Give an example", "Explain the selection with a concrete example."],
   ],
   pages: [
-    ["compare", "对比这些网页", "请对比所选网页的主要观点，列出共识和分歧。"],
-    ["list", "整理共同要点", "请整理所选网页的共同要点，并注明对应来源。"],
-    ["idea", "梳理阅读顺序", "请为所选网页建议一个阅读顺序，并简要说明原因。"],
+    ["compare", "Compare pages", "Compare the main points of these pages. Where do they agree or disagree?"],
+    ["list", "Find common ground", "Summarize the points these pages have in common and cite each source."],
+    ["idea", "Suggest a reading order", "In what order should I read these pages, and why?"],
   ],
   page: [
-    ["list", "总结所选网页", "请总结所选网页的要点。"],
-    ["idea", "解释关键概念", "请用通俗的语言解释这页的关键概念，并举例说明。"],
-    ["outline", "梳理阅读提纲", "请按文章结构梳理阅读提纲，标出每部分值得细读的内容。"],
+    ["list", "Summarize page", "Summarize the main points of this page."],
+    ["idea", "Explain key ideas", "Explain this page’s key ideas in plain language with examples."],
+    ["outline", "Outline page", "Outline this page by section and flag the passages worth reading closely."],
   ],
   files: [
-    ["attach", "概括附件内容", "请概括所附文件的主要内容。"],
-    ["list", "提取重点信息", "请提取附件中的重点信息，并注明出处。"],
+    ["attach", "Summarize files", "Summarize the attached files."],
+    ["list", "Find key details", "List the key details from the attachments and cite where you found them."],
   ],
   blank: [
-    ["idea", "解释一个概念", "请用通俗的语言和一个例子解释 "],
-    ["outline", "制定学习计划", "请帮我制定一份学习计划，我想学 "],
+    ["idea", "Explain a concept", "Use plain language and an example to explain "],
+    ["outline", "Make a study plan", "Help me make a study plan for "],
   ],
 } as const;
 
 export function Suggestions({ context, onPick }: {
   context: keyof typeof prompts; onPick: (text: string) => void;
 }) {
-  return <div className="composer-suggestions" role="group" aria-label="提问建议">
+  return <div className="composer-suggestions" role="group" aria-label="Suggested questions">
     {prompts[context].map(([icon, label, text]) =>
       <button key={label} type="button" className="empty-suggestion" onClick={() => onPick(text)}>
         <Icon name={icon} />{label}

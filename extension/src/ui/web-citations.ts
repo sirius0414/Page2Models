@@ -5,7 +5,7 @@ import type { CitationLink } from "../execution/verified-sources";
 function citationAnchor(citation: CitationLink): Element {
   const host = new URL(citation.url).hostname;
   return { type: "element", tagName: "a",
-    properties: { href: citation.url, title: citation.title, className: ["web-citation"], ariaLabel: `网页引用：${citation.title || host}` },
+    properties: { href: citation.url, title: citation.title, className: ["web-citation"], ariaLabel: `Web citation · ${citation.title || host}` },
     children: [{ type: "text", value: host }] };
 }
 

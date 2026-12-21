@@ -386,22 +386,22 @@ async function locate(raw: MaterialSnapshot): Promise<SourceLocationResult> {
   if (tab?.url !== material.source.url) tab = (await chrome.tabs.query({})).find(item => item.url === material.source.url);
   if (tab?.id === undefined) {
     await chrome.tabs.create({ url: material.source.url });
-    return fallback("opened", "已打开保存的来源链接。原标签已关闭；请核对网页，保存摘录仍可查看，尚未定位。");
+    return fallback("opened", "Opened the saved link because the original tab was closed. Check the page against the saved excerpt.");
   }
   await chrome.tabs.update(tab.id, { active: true });
   if (tab.windowId !== undefined) await chrome.windows.update(tab.windowId, { focused: true });
   const current = await identityFor(tab.id);
-  if (!sameDocument(material.source, current)) return fallback("changed", "来源文档已重新加载或导航，已打开链接；未在新的文档上猜测高亮。请查看保存摘录。");
+  if (!sameDocument(material.source, current)) return fallback("changed", "The source changed or reloaded. Opened the link without highlighting. Check the saved excerpt.");
   try { await readable(current); }
-  catch { return fallback("permission_required", "来源读取授权已失效。请在来源页重新授权；保存摘录仍可查看。"); }
+  catch { return fallback("permission_required", "Access to the source expired. Grant access on the source page or check the saved excerpt."); }
   const results = await chrome.scripting.executeScript({ target: { tabId: tab.id, documentIds: [current.documentId] }, world: "ISOLATED", func: pageDocumentAction,
     args: [{ action: "locate", expectedUrl: current.url, text: material.text, scope: material.scope, ...(material.anchor ? { anchor: material.anchor } : {}) }],
   });
   await readable(current);
   const value = results[0];
-  if (results.length !== 1 || value.documentId !== current.documentId || !value.result?.ok || !("status" in value.result)) return fallback("not_found", "无法可靠定位，未高亮猜测位置。请查看保存摘录。");
+  if (results.length !== 1 || value.documentId !== current.documentId || !value.result?.ok || !("status" in value.result)) return fallback("not_found", "Could not locate the passage reliably. Check the saved excerpt.");
   const status = value.result.status;
-  const messages = { located: "已回到来源并高亮原文。", changed: "原文已变化，未高亮。请查看保存摘录。", ambiguous: "原文有多个匹配位置，未猜测高亮。请查看保存摘录。", not_found: "未找到原文，未猜测高亮。请查看保存摘录。", unsupported: "该页面不支持定位。请查看保存摘录。" };
+  const messages = { located: "Highlighted the original passage on the source page.", changed: "The text changed. Check the saved excerpt.", ambiguous: "Several passages match. Check the saved excerpt.", not_found: "Could not find the passage. Check the saved excerpt.", unsupported: "This page does not support highlighting. Check the saved excerpt." };
   return fallback(status, messages[status]);
 }
 
@@ -747,7 +747,7 @@ export function installPageWorker(): void {
   });
   const createMenu = () => chrome.contextMenus.removeAll(() => {
     void chrome.runtime.lastError;
-    chrome.contextMenus.create({ id: MENU, title: "引用到 Page2Models", contexts: ["selection"], documentUrlPatterns: ["https://*/*", "http://*/*"] }, () => { void chrome.runtime.lastError; });
+    chrome.contextMenus.create({ id: MENU, title: "Quote in Page2Models", contexts: ["selection"], documentUrlPatterns: ["https://*/*", "http://*/*"] }, () => { void chrome.runtime.lastError; });
   });
   chrome.runtime.onInstalled.addListener(() => { createMenu(); void ready.then(applySidebarModeOptions).catch(() => {}); });
   // Startup resets document consent while retaining explicitly remembered sites.

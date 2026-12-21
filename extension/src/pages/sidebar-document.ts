@@ -188,7 +188,7 @@ export function installSidebarDocument(identity: DocumentIdentity, token: string
     surface.className = "surface empty";
     surface.tabIndex = 0;
     surface.setAttribute("role", "dialog");
-    surface.setAttribute("aria-label", "框选截图");
+    surface.setAttribute("aria-label", "Capture area");
     const box = document.createElement("div");
     box.className = "box";
     box.hidden = true;
@@ -204,12 +204,12 @@ export function installSidebarDocument(identity: DocumentIdentity, token: string
     const bar = document.createElement("div");
     bar.className = "toolbar";
     const hint = document.createElement("span");
-    hint.textContent = "拖动框选网页区域";
+    hint.textContent = "Drag to select an area";
     const done = document.createElement("button");
-    done.textContent = "完成";
+    done.textContent = "Done";
     done.disabled = true;
     const cancel = document.createElement("button");
-    cancel.textContent = "取消";
+    cancel.textContent = "Cancel";
     bar.append(hint, done, cancel);
     surface.append(box, bar);
     shadow.append(sheet, surface);
@@ -290,7 +290,7 @@ export function installSidebarDocument(identity: DocumentIdentity, token: string
       if (!event.isTrusted || !drag || drag.id !== event.pointerId) return;
       drag = undefined;
       if (valid()) {
-        hint.textContent = "拖动或调整边框";
+        hint.textContent = "Drag to move or resize";
         post({ type: "crop_preview", id, rect, viewport: startViewport });
       }
     });

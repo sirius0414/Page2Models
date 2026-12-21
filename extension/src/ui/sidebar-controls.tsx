@@ -121,8 +121,8 @@ export function ComposerAddMenu({ tabs, disabled, canEditContext = true, canCapt
   function back() { returning.current = true; setAllTabs(false); }
   function execute(action: () => void) { menu.dismiss(); action(); }
   return <div className="sidebar-menu-anchor add-menu-anchor" ref={menu.root} onBlur={menu.onBlur}>
-    <button type="button" className="sidebar-add-button" ref={menu.trigger} aria-label="添加上下文"
-      title="添加上下文" aria-haspopup="menu" aria-expanded={menu.open} aria-controls={menu.open ? menu.id : undefined}
+    <button type="button" className="sidebar-add-button" ref={menu.trigger} aria-label="Add context"
+      title="Add context" aria-haspopup="menu" aria-expanded={menu.open} aria-controls={menu.open ? menu.id : undefined}
       disabled={disabled} onClick={() => menu.open ? menu.dismiss() : show()}
       onKeyDown={event => { if (event.key === "ArrowUp" && !menu.open) { event.preventDefault(); show(); } else menu.onTriggerKey(event); }}>
       <Icon name="plus" />
@@ -130,16 +130,16 @@ export function ComposerAddMenu({ tabs, disabled, canEditContext = true, canCapt
     <input type="file" accept={ATTACHMENT_ACCEPT} hidden multiple ref={files}
       onChange={event => { const picked = Array.from(event.currentTarget.files ?? []); event.currentTarget.value = ""; if (picked.length) onFiles(picked); }} />
     <div id={menu.id} ref={menu.panel} className="sidebar-menu add-menu" role={allTabs ? "dialog" : "menu"}
-      hidden={!menu.open} inert={!menu.open} aria-label={allTabs ? "添加更多标签页" : "添加上下文"} onKeyDown={event => {
+      hidden={!menu.open} inert={!menu.open} aria-label={allTabs ? "Add more tabs" : "Add context"} onKeyDown={event => {
         if (allTabs && event.key === "Escape" && !event.nativeEvent.isComposing && event.keyCode !== 229) {
           event.preventDefault(); event.stopPropagation();
           if (filter) { setFilter(""); search.current?.focus(); } else back();
         } else menu.onKeyDown(event);
       }}>
       {allTabs && <div className="sidebar-menu-search">
-        <button type="button" className="sidebar-small-button" aria-label="返回添加菜单" onClick={back}><Icon name="back" /></button>
-        <label><Icon name="search" /><input ref={search} type="search" autoComplete="off" placeholder="搜索打开的标签页"
-          aria-label="搜索打开的标签页" value={filter} onChange={event => setFilter(event.target.value)}
+        <button type="button" className="sidebar-small-button" aria-label="Back to add menu" onClick={back}><Icon name="back" /></button>
+        <label><Icon name="search" /><input ref={search} type="search" autoComplete="off" placeholder="Search open tabs"
+          aria-label="Search open tabs" value={filter} onChange={event => setFilter(event.target.value)}
           onKeyDown={event => {
             if (event.key === "Enter" && !event.nativeEvent.isComposing && event.keyCode !== 229) {
               event.preventDefault();
@@ -148,21 +148,21 @@ export function ComposerAddMenu({ tabs, disabled, canEditContext = true, canCapt
             }
           }} /></label>
       </div>}
-      <div role={allTabs ? "menu" : "group"} aria-label="打开的标签页" className="sidebar-tab-list">
+      <div role={allTabs ? "menu" : "group"} aria-label="Open tabs" className="sidebar-tab-list">
         {shown.map(tab => <MenuRow key={tab.id} icon={<TabIcon src={tab.iconUrl} />}
           checked={tab.selected} title={tab.url} disabled={!canEditContext || tab.disabled} onClick={() => onToggleTab(tab.id)}>
-          <span className="sidebar-row-title">{tab.title || tab.url}</span>{tab.current && <small>当前标签页</small>}
+          <span className="sidebar-row-title">{tab.title || tab.url}</span>{tab.current && <small>Current tab</small>}
         </MenuRow>)}
-        {allTabs && !shown.length && <p className="sidebar-menu-empty" role="status">{tabs.length ? "没有匹配的标签页" : "没有可添加的网页"}</p>}
+        {allTabs && !shown.length && <p className="sidebar-menu-empty" role="status">{tabs.length ? "No matching tabs" : "No pages to add"}</p>}
       </div>
       {!allTabs && <>
         <button ref={more} type="button" className="sidebar-menu-row" role="menuitem" aria-haspopup="dialog"
-          onClick={() => setAllTabs(true)}><Icon name="more" /><span className="sidebar-row-label">添加更多标签页</span><Icon name="next" /></button>
+          onClick={() => setAllTabs(true)}><Icon name="more" /><span className="sidebar-row-label">Add more tabs</span><Icon name="next" /></button>
         <hr />
-        <MenuRow icon="capture" disabled={!canEditContext || !canCapture} onClick={() => execute(onCapture)}>从屏幕选择</MenuRow>
-        <MenuRow icon="attach" disabled={!canEditContext} onClick={() => execute(() => files.current?.click())}>上传文件</MenuRow>
+        <MenuRow icon="capture" disabled={!canEditContext || !canCapture} onClick={() => execute(onCapture)}>Capture area</MenuRow>
+        <MenuRow icon="attach" disabled={!canEditContext} onClick={() => execute(() => files.current?.click())}>Upload files</MenuRow>
         <hr />
-        <MenuRow icon="compose" disabled={!canNewChat} onClick={() => execute(onNewChat)}>新建对话</MenuRow>
+        <MenuRow icon="compose" disabled={!canNewChat} onClick={() => execute(onNewChat)}>New chat</MenuRow>
       </>}
     </div>
   </div>;
@@ -177,30 +177,30 @@ export function ChatMenu({ sessions, runningSessions, currentId, canSwitch, onSe
   useImperativeHandle(triggerRef, () => menu.trigger.current!, [menu.trigger]);
   function execute(action: () => void) { menu.dismiss(); action(); }
   return <div className="sidebar-menu-anchor chat-menu-anchor" ref={menu.root} onBlur={menu.onBlur}>
-    <button type="button" className="icon-button chat-menu-trigger" ref={menu.trigger} aria-label="更多对话选项" title="更多对话选项"
+    <button type="button" className="icon-button chat-menu-trigger" ref={menu.trigger} aria-label="More chat options" title="More chat options"
       aria-haspopup="menu" aria-controls={menu.open ? menu.id : undefined} aria-expanded={menu.open}
       onClick={() => menu.setOpen(!menu.open)}
       onKeyDown={menu.onTriggerKey}><Icon name="more" /></button>
-    <div className="sidebar-menu chat-menu" id={menu.id} ref={menu.panel} role="menu" aria-label="对话选项"
+    <div className="sidebar-menu chat-menu" id={menu.id} ref={menu.panel} role="menu" aria-label="Chat options"
       hidden={!menu.open} inert={!menu.open} onKeyDown={menu.onKeyDown}>
-      {!!sessions.length && <><div className="sidebar-menu-label">最近对话</div>
+      {!!sessions.length && <><div className="sidebar-menu-label">Recent chats</div>
         {sessions.slice(0, 5).map(session => <MenuRow key={session.id} icon="chat"
           checked={currentId === session.id} disabled={!canSwitch && currentId !== session.id}
           onClick={() => execute(() => onSession(session.id))}><span className="sidebar-row-title">{session.title}</span>{runningSessions?.has(session.id) && <RunningIndicator />}</MenuRow>)}
       </>}
-      <MenuRow icon="history" end={<Icon name="next" />} onClick={() => execute(onHistory)}>全部历史</MenuRow>
+      <MenuRow icon="history" end={<Icon name="next" />} onClick={() => execute(onHistory)}>All history</MenuRow>
       <hr />
-      <MenuRow icon="compose" disabled={!onNewChat} onClick={() => onNewChat && execute(onNewChat)}>新建对话</MenuRow>
-      <MenuRow icon="pages" end={<Icon name="next" />} onClick={() => execute(onMaterials)}>会话材料</MenuRow>
-      <MenuRow icon="handoff" end={<Icon name="next" />} disabled={!onHandoff} onClick={() => onHandoff && execute(onHandoff)}>交接给 Agent</MenuRow>
+      <MenuRow icon="compose" disabled={!onNewChat} onClick={() => onNewChat && execute(onNewChat)}>New chat</MenuRow>
+      <MenuRow icon="pages" end={<Icon name="next" />} onClick={() => execute(onMaterials)}>Chat materials</MenuRow>
+      <MenuRow icon="handoff" end={<Icon name="next" />} disabled={!onHandoff} onClick={() => onHandoff && execute(onHandoff)}>Hand off to agent</MenuRow>
       <hr />
-      <MenuRow icon="settings" end={<Icon name="next" />} onClick={() => execute(onSettings)}>设置</MenuRow>
+      <MenuRow icon="settings" end={<Icon name="next" />} onClick={() => execute(onSettings)}>Settings</MenuRow>
     </div>
   </div>;
 }
 
 export function RunningIndicator() {
-  return <span className="session-running" role="img" aria-label="正在回答" title="正在回答" />;
+  return <span className="session-running" role="img" aria-label="Answering" title="Answering" />;
 }
 
 interface ConversationChoice { id: string; title: string }
@@ -212,22 +212,22 @@ export function ContinuationBar({ primary, others, previous, runningSessions, di
   onContinue: (id: string) => void; onInclude: () => void; onDismiss: () => void;
 }) {
   const menu = usePanelMenu("above");
-  return <div className="continuation-bar" role="group" aria-label="续接对话">
+  return <div className="continuation-bar" role="group" aria-label="Continue a chat">
     <div className="continuation-actions">
       {primary && <div className="continuation-session" ref={menu.root} onBlur={menu.onBlur}>
-        <button className="continuation-action" type="button" title={`继续对话「${primary.title}」并加入当前网页`}
+        <button className="continuation-action" type="button" title={`Continue “${primary.title}” with this page`}
           disabled={disabled} onClick={() => onContinue(primary.id)}>
-          <Icon name="chat" /><span>继续「{primary.title}」</span>
+          <Icon name="chat" /><span>Continue “{primary.title}”</span>
           {runningSessions.has(primary.id) && <RunningIndicator />}
         </button>
         {!!others.length && <button ref={menu.trigger} className="sidebar-small-button" type="button"
-          disabled={disabled} aria-label="选择其他历史对话" aria-haspopup="menu" aria-expanded={menu.open}
+          disabled={disabled} aria-label="Choose another chat" aria-haspopup="menu" aria-expanded={menu.open}
           aria-controls={menu.open ? menu.id : undefined} onClick={() => menu.setOpen(!menu.open)}
           onKeyDown={menu.onTriggerKey}>
           <Icon name="chevron" />
         </button>}
         <div ref={menu.panel} id={menu.id} className="sidebar-menu continuation-menu" role="menu" hidden={!menu.open} inert={!menu.open}
-          aria-label="其他历史对话" onKeyDown={menu.onKeyDown}>
+          aria-label="Other chats" onKeyDown={menu.onKeyDown}>
           {others.map(item => <MenuRow key={item.id} icon="chat" title={item.title} disabled={disabled}
             onClick={() => { menu.dismiss(); onContinue(item.id); }}>
             <span className="sidebar-row-title">{item.title}</span>{runningSessions.has(item.id) && <RunningIndicator />}
@@ -235,11 +235,11 @@ export function ContinuationBar({ primary, others, previous, runningSessions, di
         </div>
       </div>}
       {previous && <button className="continuation-action" type="button" disabled={disabled}
-        title={`引入上页「${previous.title}」 · ${previous.identity.url}`} onClick={onInclude}>
-        <TabIcon src={previous.cachedIconUrl} /><span>引入上页「{previous.title}」</span>
+        title={`Add previous page “${previous.title}” · ${previous.identity.url}`} onClick={onInclude}>
+        <TabIcon src={previous.cachedIconUrl} /><span>Add previous page “{previous.title}”</span>
       </button>}
     </div>
-    <button className="sidebar-small-button" type="button" aria-label="关闭续接提示" onClick={onDismiss}><Icon name="close" /></button>
+    <button className="sidebar-small-button" type="button" aria-label="Dismiss suggestion" onClick={onDismiss}><Icon name="close" /></button>
   </div>;
 }
 
@@ -262,7 +262,7 @@ export interface ContextItem {
 type DocumentItem = ContextItem & { kind: "page" | "selection"; identity: DocumentIdentity; iconUrl?: string };
 export type ComposerItem = DocumentItem | (ContextItem & { kind: "image" | "pdf" | "text" });
 
-const kindNames = { page: "网页", selection: "选区", image: "图片", pdf: "PDF", text: "文本" } as const;
+const kindNames = { page: "page", selection: "selection", image: "image", pdf: "PDF", text: "text" } as const;
 const kindIcons: Record<ContextItem["kind"], SymbolName> = { page: "globe", selection: "quote", image: "image", pdf: "document", text: "document" };
 
 function decodeFile(value: string): Blob {
@@ -322,7 +322,7 @@ function ContextCard({ item }: { item: ContextItem }) {
   const caption = item.detail || kindNames[item.kind];
   return <div className={"context-card context-" + item.kind} data-selecting={item.id === "screen-preview" || undefined}>
     <button type="button" className="context-card-body" ref={trigger} aria-haspopup="dialog"
-      aria-label={"预览" + kindNames[item.kind] + " " + item.title} onClick={() => setExpanded(true)}>
+      aria-label={"Preview " + kindNames[item.kind] + " " + item.title} onClick={() => setExpanded(true)}>
       {item.kind === "image" && imageUrl ? <img className="context-thumb" alt="" src={imageUrl} /> :
         <span className="context-file-icon"><Icon name={kindIcons[item.kind]} /></span>}
       <span className="context-card-copy"><strong>{item.title}</strong>
@@ -353,7 +353,7 @@ export function ContextPreview({ item, imageUrl, onClose }: { item: ContextItem;
     if (!item.onLocate || locating) return;
     setLocating(true);
     try { setStatus(await item.onLocate()); }
-    catch { setStatus("无法定位原文，可查看保存的摘录。"); }
+    catch { setStatus("Could not locate the passage. Check the saved excerpt."); }
     finally { setLocating(false); }
   }
   return <dialog className="context-preview" ref={dialog} aria-labelledby={titleId}
@@ -364,22 +364,22 @@ export function ContextPreview({ item, imageUrl, onClose }: { item: ContextItem;
         if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) close();
       } }}>
       <header><div><small>{item.detail || kindNames[item.kind]}</small><h2 id={titleId}>{item.title}</h2></div>
-        <button type="button" className="sidebar-small-button" aria-label="关闭预览" autoFocus onClick={close}><Icon name="close" /></button></header>
+        <button type="button" className="sidebar-small-button" aria-label="Close preview" autoFocus onClick={close}><Icon name="close" /></button></header>
       {reference && <a className="context-source-link" href={reference} target="_blank" rel="noopener noreferrer">{reference}</a>}
-      {item.onLocate && <button type="button" className="text-button" disabled={locating} onClick={() => void locate()}>返回原文</button>}
+      {item.onLocate && <button type="button" className="text-button" disabled={locating} onClick={() => void locate()}>Go to passage</button>}
       {status && <p role="status">{status}</p>}
       {item.kind === "image" && image && <img className="context-full-image" src={image} alt={item.title} />}
-      {item.kind === "pdf" && preview?.src && <a className="context-pdf-link" href={preview.src} target="_blank" rel="noopener noreferrer">在新标签页预览 PDF ↗</a>}
+      {item.kind === "pdf" && preview?.src && <a className="context-pdf-link" href={preview.src} target="_blank" rel="noopener noreferrer">Preview PDF in new tab ↗</a>}
       {fullText && <pre tabIndex={0}>{fullText}</pre>}
-      {preview?.error && <p role="alert">无法载入保存的附件。</p>}
-      {item.loadDataUrl && !preview && !image && <p role="status">正在读取附件…</p>}
+      {preview?.error && <p role="alert">Could not load the saved attachment.</p>}
+      {item.loadDataUrl && !preview && !image && <p role="status">Loading attachment…</p>}
     </dialog>;
 }
 
 function RemoveContextItem({ item }: { item: ContextItem }) {
   if (!item.onRemove) return null;
-  return <button type="button" className="sidebar-small-button" title="移除"
-    aria-label={`移除${kindNames[item.kind]} ${item.title}`} onClick={item.onRemove}><Icon name="close" /></button>;
+  return <button type="button" className="sidebar-small-button" title="Remove"
+    aria-label={`Remove ${kindNames[item.kind]} ${item.title}`} onClick={item.onRemove}><Icon name="close" /></button>;
 }
 
 /** A tab may contribute several independent quotes, even when its full page is deselected. */
@@ -405,38 +405,38 @@ export function ComposerContext({ items }: { items: ComposerItem[] }) {
     opener.current = button;
     setPreviewId(item.id);
   }
-  return <div className="composer-context" role="group" aria-label="本轮上下文">
+  return <div className="composer-context" role="group" aria-label="Message context">
     {disclosure && <button type="button" className="sharing-summary" aria-expanded={expanded}
       aria-controls={expanded ? listId : undefined} onClick={() => setExpanded(!expanded)}>
       <span className="sharing-icons" aria-hidden="true">{sources.slice(0, 3).map(({ first }) =>
         <span key={first.id}><TabIcon src={first.iconUrl} /></span>)}</span>
-      <span>{sources.every(group => group.pages.length) ? "共享" : "引用自"} {sources.length} 个页面</span>
+      <span>{sources.every(group => group.pages.length) ? "Sharing" : "Quoting"} {sources.length} {sources.length === 1 ? "page" : "pages"}</span>
       <Icon name="chevron" />
     </button>}
     {!!sources.length && (!disclosure || expanded) && <div className="sharing-sources" id={listId}>
       {sources.flatMap(({ first, pages }) => (pages.length ? pages : [first]).map(item => {
         const wholePage = item.kind === "page";
-        const title = disclosure ? item.title : `${wholePage ? "共享" : "引用自"}「${item.title}」`;
-        const detail = wholePage ? item.detail : "仅引用选区";
+        const title = disclosure ? item.title : `${wholePage ? "Sharing" : "Quoting"} “${item.title}”`;
+        const detail = wholePage ? item.detail : "Selection only";
         return <div className={"sharing-source" + (wholePage ? " context-page" : "")} key={item.id}>
           <button type="button" className="source-preview" aria-haspopup="dialog" title={`${item.title} · ${detail}`}
-            aria-label={`预览${kindNames[item.kind]} ${item.title}`} onClick={event => open(item, event.currentTarget)}>
+            aria-label={`Preview ${kindNames[item.kind]} ${item.title}`} onClick={event => open(item, event.currentTarget)}>
             <TabIcon src={item.iconUrl} /><span className="source-copy"><span>{title}</span>
               <small className={!disclosure && !item.onRefresh ? "sr-only" : undefined}>{detail}</small></span>
           </button>
           {wholePage && <RemoveContextItem item={item} />}
           {item.onRefresh && <button type="button" className="context-refresh" onClick={item.onRefresh}>
-            <Icon name="restore" />{item.refreshLabel || "重新打开并更新"}</button>}
+            <Icon name="restore" />{item.refreshLabel || "Reopen and refresh"}</button>}
         </div>;
       }))}
     </div>}
     {quotes.map(item => <div className="context-selection" key={item.id}>
       <blockquote><button type="button" className="quote-preview" aria-haspopup="dialog" title={`${item.detail} · ${item.title}`}
-        aria-label={`预览选区 ${item.title}：${item.text?.slice(0, 80)}`} onClick={event => open(item, event.currentTarget)}>
+        aria-label={`Preview selection from ${item.title} · ${item.text?.slice(0, 80)}`} onClick={event => open(item, event.currentTarget)}>
         <span className="context-excerpt">“{item.text && item.text.length > 360 ? item.text.slice(0, 360) + "…" : item.text}”</span>
         {sources.length > 1 && <cite>{item.title}</cite>}
       </button></blockquote>
-      {item.onPin && <button type="button" className="sidebar-small-button" aria-label="固定选区" title="固定选区" onClick={item.onPin}><Icon name="pin" /></button>}
+      {item.onPin && <button type="button" className="sidebar-small-button" aria-label="Pin selection" title="Pin selection" onClick={item.onPin}><Icon name="pin" /></button>}
       <RemoveContextItem item={item} />
     </div>)}
     <ContextTray items={files} />
@@ -449,7 +449,7 @@ export function ComposerContext({ items }: { items: ComposerItem[] }) {
 /** File attachments in the draft and history share the same preview controls. */
 export function ContextTray({ items }: { items: ContextItem[] }) {
   if (!items.length) return null;
-  return <div className="context-tray" role="group" aria-label="附件">
+  return <div className="context-tray" role="group" aria-label="Attachments">
     {items.map(item => <ContextCard key={item.id} item={item} />)}
   </div>;
 }

@@ -102,7 +102,7 @@ async function setChecked(label: string, checked: boolean) {
   });
 }
 /** Create a synthetic immutable connection without real credentials or reachable service URLs. */
-function connection(label = "工作 API"): ConnectionRevision {
+function connection(label = "Work API"): ConnectionRevision {
   return createConnectionRevision({ label, protocol: "responses", baseUrl: "https://models.example.test/v1", modelId: "original-model", toolsEnabled: true });
 }
 /** Supply inert parent callbacks; individual cases replace only the behavior they need to observe. */
@@ -120,29 +120,29 @@ test("repair links target the setting responsible for the failure without routin
   assert.equal(settingsForError("hosted_web_search_unavailable"), "connections");
   assert.equal(settingsForError("page_permission_denied"), null, "Send can request current-page access again from the composer");
   assert.equal(settingsForError("request_timeout"), null);
-  assert.equal(settingsForError("未知的新错误码"), null);
+  assert.equal(settingsForError("unknown_error_code"), null);
 });
 
 test("the connection overview lists only configured APIs and opens the key form directly", async () => {
   const original = connection();
   await act(async () => root.render(React.createElement(ConnectionsSettings, props([original]))));
-  assert.ok(control("查看 工作 API 连接详情"));
+  assert.ok(control("View connection details for Work API"));
   assert.equal(container.querySelector("#api-key"), null);
-  assert.doesNotMatch(container.textContent ?? "", /ChatGPT|订阅|账号授权/);
-  await click("添加连接");
+  assert.doesNotMatch(container.textContent ?? "", /ChatGPT|Subscription|Account authorization/);
+  await click("Add connection");
   assert.ok(container.querySelector("#api-key"));
 });
 
 test("returning from an API form preserves its draft and does not persist credentials", async () => {
   await act(async () => root.render(React.createElement(ConnectionsSettings, props())));
-  await click("添加连接");
-  await fill("#api-label", "稍后完成的连接");
+  await click("Add connection");
+  await fill("#api-label", "Finish later");
   await fill("#api-base", "https://models.example.test/v1");
   await fill("#api-model", "draft-model");
   await fill("#api-key", "synthetic-draft-key");
-  await click(/全部连接/);
-  await click("添加连接");
-  assert.equal(container.querySelector<HTMLInputElement>("#api-label")?.value, "稍后完成的连接");
+  await click(/All connections/);
+  await click("Add connection");
+  assert.equal(container.querySelector<HTMLInputElement>("#api-label")?.value, "Finish later");
   assert.equal(container.querySelector<HTMLInputElement>("#api-base")?.value, "https://models.example.test/v1");
   assert.equal(container.querySelector<HTMLInputElement>("#api-model")?.value, "draft-model");
   assert.equal(container.querySelector("#api-protocol"), null);
@@ -153,14 +153,14 @@ test("returning from an API form preserves its draft and does not persist creden
 
 async function prepareModelLookup() {
   await act(async () => root.render(React.createElement(ConnectionsSettings, props())));
-  await click("添加连接");
+  await click("Add connection");
   await fill("#api-base", "https://models.example.test:8443/proxy/v1/");
   await fill("#api-key", "synthetic-lookup-key");
 }
 
 async function saveModelSelection() {
   await act(async () => {
-    await click("保存连接");
+    await click("Save connection");
     await connectionStore.list();
     await credentialVault.flush();
   });
@@ -185,13 +185,13 @@ test("model lookup asks for host access, lists models before the connection has 
   await prepareModelLookup();
   assert.equal(lookup.mock.callCount(), 0);
   allowPermission = false;
-  await click("获取模型列表");
+  await click("Load models");
   assert.equal(lookup.mock.callCount(), 0);
   assert.deepEqual(permissionRequests[0]?.origins, ["https://models.example.test/*"]);
-  assert.match(container.textContent ?? "", /权限/);
+  assert.match(container.textContent ?? "", /denied/);
 
   allowPermission = true;
-  await click("获取模型列表");
+  await click("Load models");
   assert.equal(lookup.mock.callCount(), 1);
   assert.equal(storageWrites, 0);
   assert.deepEqual(credentialVault.entries(), []);
@@ -199,7 +199,7 @@ test("model lookup asks for host access, lists models before the connection has 
   assert.ok(picker);
   assert.equal(picker.value, "");
   await chooseModel("large");
-  await fill("#api-label", "我的模型服务");
+  await fill("#api-label", "My model provider");
   const revision = await saveModelSelection();
   assert.equal(revision?.modelId, "large");
   assert.equal(revision.baseUrl, "https://models.example.test:8443/proxy/v1");
@@ -218,17 +218,17 @@ test("editing a saved API can refresh and select a model without exposing or ret
   await act(async () => root.render(React.createElement(ConnectionsSettings, {
     ...props([original]), selected: original.id, onSelect: id => choices.push(id),
   })));
-  await click("查看 工作 API 连接详情");
-  await click("修改并另存连接");
+  await click("View connection details for Work API");
+  await click("Edit as copy");
   assert.equal(container.querySelector<HTMLInputElement>("#api-key")?.value, "");
   assert.doesNotMatch(container.innerHTML, /synthetic-existing-key/);
   assert.equal(lookup.mock.callCount(), 0);
-  await click("获取模型列表");
-  await click("刷新模型列表");
+  await click("Load models");
+  await click("Refresh models");
   assert.deepEqual(lookup.mock.calls.map(call => call.arguments[0]), [original.baseUrl + "/models", original.baseUrl + "/models"]);
   await chooseModel("new-model");
   await act(async () => {
-    await click("保存为新连接");
+    await click("Save as new connection");
     await connectionStore.list();
     await credentialVault.flush();
   });
@@ -248,21 +248,21 @@ test("a saved key never follows an edited API address, including another path or
     return Response.json({ data: [{ id: "replacement-model" }] });
   });
   await act(async () => root.render(React.createElement(ConnectionsSettings, props([original]))));
-  await click("查看 工作 API 连接详情");
-  await click("修改并另存连接");
+  await click("View connection details for Work API");
+  await click("Edit as copy");
   for (const url of ["https://other.example.test/v1", "https://models.example.test:8443/v1", original.baseUrl + "/other"]) {
     await fill("#api-base", url);
-    assert.equal(control("获取模型列表").disabled, true);
-    await click("保存为新连接");
+    assert.equal(control("Load models").disabled, true);
+    await click("Save as new connection");
     assert.ok(container.querySelector("#api-key-error"));
   }
   assert.equal(lookup.mock.callCount(), 0);
   assert.deepEqual(permissionRequests, []);
   assert.equal(storageWrites, 0);
   await fill("#api-base", original.baseUrl + "/");
-  assert.equal(control("获取模型列表").disabled, false);
+  assert.equal(control("Load models").disabled, false);
   await fill("#api-key", "synthetic-replacement-key");
-  await click("获取模型列表");
+  await click("Load models");
   assert.ok(container.querySelector('option[value="replacement-model"]'));
   assert.equal(credentials.get(original.id), "synthetic-existing-key");
 });
@@ -270,14 +270,14 @@ test("a saved key never follows an edited API address, including another path or
 test("switching to manual entry accepts an unlisted model and keeps it when returning to the catalog", async t => {
   const lookup = t.mock.method(globalThis, "fetch", async () => Response.json({ data: [{ id: "listed" }] }));
   await prepareModelLookup();
-  await click("获取模型列表");
-  await click("手动填写");
+  await click("Load models");
+  await click("Enter manually");
   await fill("#api-model", "unlisted");
-  await click("从列表选择");
+  await click("Choose from list");
   assert.equal(container.querySelector<HTMLSelectElement>("select#api-model")?.value, "unlisted");
   assert.ok(container.querySelector('option[value="listed"]'));
   assert.equal(lookup.mock.callCount(), 1);
-  await fill("#api-label", "自定义模型");
+  await fill("#api-label", "Custom model");
   assert.equal((await saveModelSelection())?.modelId, "unlisted");
 });
 
@@ -288,10 +288,10 @@ test("changing the key during model lookup prevents a late result from replacing
     Response.json({ data: [{ id: "new-key-model" }] }));
   lookup.mock.mockImplementationOnce(() => pending);
   await prepareModelLookup();
-  await click("获取模型列表");
+  await click("Load models");
   assert.equal(lookup.mock.callCount(), 1);
   await fill("#api-key", "synthetic-new-key");
-  await click("获取模型列表");
+  await click("Load models");
   assert.ok(container.querySelector('select#api-model option[value="new-key-model"]'));
   await act(async () => { finishFirst(Response.json({ data: [{ id: "old-key-model" }] })); });
   assert.ok(container.querySelector('select#api-model option[value="new-key-model"]'));
@@ -308,10 +308,10 @@ for (const destination of ["connection list", "hidden settings panel"]) {
     const permission = t.mock.method(chrome.permissions, "request", () => requested);
     const lookup = t.mock.method(globalThis, "fetch");
     await prepareModelLookup();
-    await click("获取模型列表");
+    await click("Load models");
     assert.equal(permission.mock.callCount(), 1);
-    assert.match(container.textContent ?? "", /等待浏览器授权/);
-    if (destination === "connection list") await click(/全部连接/);
+    assert.match(container.textContent ?? "", /Waiting for permission/);
+    if (destination === "connection list") await click(/All connections/);
     else await act(async () => root.render(React.createElement(ConnectionsSettings, { ...props(), busy: true })));
     await act(async () => { grant(true); });
     assert.equal(lookup.mock.callCount(), 0);
@@ -324,16 +324,16 @@ test("saving a connection distinguishes the permission prompt from storage and p
   const requested = new Promise<boolean>(resolve => { grant = resolve; });
   t.mock.method(chrome.permissions, "request", () => requested);
   await prepareModelLookup();
-  await fill("#api-label", "新服务");
+  await fill("#api-label", "New provider");
   await fill("#api-model", "manual-model");
-  await click("保存连接");
-  const pending = control("等待浏览器授权…");
+  await click("Save connection");
+  const pending = control("Waiting for permission…");
   assert.equal(pending.disabled, true);
   assert.equal(pending.getAttribute("aria-busy"), "true");
   assert.equal(storageWrites, 0);
   await act(async () => { grant(false); });
-  assert.match(container.querySelector('[role="alert"]')?.textContent ?? "", /未授予/);
-  assert.equal(control("保存连接").disabled, false);
+  assert.match(container.querySelector('[role="alert"]')?.textContent ?? "", /was denied/);
+  assert.equal(control("Save connection").disabled, false);
   assert.equal(container.querySelector<HTMLInputElement>("#api-model")?.value, "manual-model");
   assert.equal(storageWrites, 0);
 });
@@ -342,10 +342,10 @@ test("a service without a model catalog keeps the manual ID and permits saving i
   t.mock.method(globalThis, "fetch", async () => new Response("unsupported", { status: 404 }));
   await prepareModelLookup();
   await fill("#api-model", "private-model");
-  await click("获取模型列表");
+  await click("Load models");
   assert.equal(container.querySelector<HTMLInputElement>("input#api-model")?.value, "private-model");
-  assert.match(container.textContent ?? "", /手动/);
-  await fill("#api-label", "手动配置");
+  assert.match(container.textContent ?? "", /manually/);
+  await fill("#api-label", "Manual setup");
   const revision = await saveModelSelection();
   assert.equal(revision?.modelId, "private-model");
 });
@@ -369,22 +369,22 @@ test("denied API permission keeps the draft; retry saves a new revision without 
     });
   }
   await act(async () => root.render(React.createElement(Manager)));
-  await click("查看 工作 API 连接详情");
-  await click("修改并另存连接");
+  await click("View connection details for Work API");
+  await click("Edit as copy");
   assert.equal(container.querySelector<HTMLInputElement>("#api-model")?.value, "original-model");
-  await fill("#api-label", "备用 API");
+  await fill("#api-label", "Backup API");
   await fill("#api-base", "https://second.example.test/v1");
   await fill("#api-model", "new-model");
   await fill("#api-key", "synthetic-new-key");
-  await setChecked("设为新对话默认连接", false);
+  await setChecked("Use by default for new chats", false);
   allowPermission = false;
-  await click("保存为新连接");
+  await click("Save as new connection");
   assert.equal((await connectionStore.list()).length, 1);
   assert.equal(created.length, 0);
-  assert.equal(container.querySelector<HTMLInputElement>("#api-label")?.value, "备用 API");
-  assert.match(container.textContent ?? "", /未授予|拒绝|权限/);
+  assert.equal(container.querySelector<HTMLInputElement>("#api-label")?.value, "Backup API");
+  assert.match(container.textContent ?? "", /Access to the API endpoint was denied/);
   allowPermission = true;
-  await click("保存为新连接");
+  await click("Save as new connection");
   await act(async () => completedSave);
   assert.equal(created.length, 1);
   assert.notEqual(created[0]!.id, original.id);
@@ -397,7 +397,7 @@ test("denied API permission keeps the draft; retry saves a new revision without 
   assert.deepEqual(permissionRequests.map(request => request.origins), [
     ["https://second.example.test/*"], ["https://second.example.test/*"],
   ]);
-  assert.doesNotMatch(container.textContent ?? "", /测试通过/);
+  assert.doesNotMatch(container.textContent ?? "", /Test passed/);
 });
 
 test("repair navigation targets the bound connection and the category entry returns to its list", async () => {
@@ -407,13 +407,13 @@ test("repair navigation targets the bound connection and the category entry retu
     ...base, focusConnection: { id: original.id, request: 1 },
   })));
   assert.ok(container.querySelector("#restore-api-key"));
-  assert.match(container.textContent ?? "", /当前对话/);
+  assert.match(container.textContent ?? "", /Current chat/);
   await act(async () => root.render(React.createElement(ConnectionsSettings, {
     ...base, focusConnection: { id: "", request: 2 },
   })));
   assert.equal(container.querySelector("#restore-api-key"), null);
-  assert.ok(control("查看 工作 API 连接详情"));
-  assert.doesNotMatch(container.textContent ?? "", /连接配置缺失/);
+  assert.ok(control("View connection details for Work API"));
+  assert.doesNotMatch(container.textContent ?? "", /Missing connection/);
 });
 
 test("restoring a key requires permission and preserves the original connection and model", async () => {
@@ -427,12 +427,12 @@ test("restoring a key requires permission and preserves the original connection 
   })));
   await fill("#restore-api-key", "synthetic-replacement-key");
   allowPermission = false;
-  await click("保存密钥并恢复权限");
+  await click("Save key and restore access");
   assert.equal(credentials.get(original.id), "synthetic-existing-key");
   assert.equal(refreshes, 0);
   assert.equal(container.querySelector<HTMLInputElement>("#restore-api-key")?.value, "synthetic-replacement-key");
   allowPermission = true;
-  await click("保存密钥并恢复权限");
+  await click("Save key and restore access");
   assert.equal(credentials.get(original.id), "synthetic-replacement-key");
   assert.equal(refreshes, 1);
   assert.deepEqual(await connectionStore.list(), [original]);
@@ -443,12 +443,12 @@ test("restoring a key requires permission and preserves the original connection 
 test("the API form adds a Responses connection directly and keeps old Chat Completions bindings read-only", async () => {
   const legacy: ConnectionRevision = { ...connection(), protocol: "chat-completions" };
   await act(async () => root.render(React.createElement(ConnectionsSettings, { ...props([legacy]), selected: "" })));
-  assert.doesNotMatch(container.textContent ?? "", /ChatGPT|订阅|记住这台设备/);
-  await click("查看 工作 API 连接详情");
+  assert.doesNotMatch(container.textContent ?? "", /ChatGPT|Subscription|Remember this device/);
+  await click("View connection details for Work API");
   assert.equal(container.querySelector("#restore-api-key"), null);
-  assert.equal(control("设为新对话默认").disabled, true);
-  await click(/全部连接/);
-  await click("添加连接");
+  assert.equal(control("Make default").disabled, true);
+  await click(/All connections/);
+  await click("Add connection");
   assert.ok(container.querySelector("#api-key"));
   assert.doesNotMatch(container.textContent ?? "", /Chat Completions/);
   assert.match(container.textContent ?? "", /Responses API/);
@@ -458,14 +458,14 @@ test("the API form adds a Responses connection directly and keeps old Chat Compl
 test("old IPv6 HTTP bindings can be copied and the form explains how to correct the address", async () => {
   const legacy = { ...connection(), baseUrl: "http://[::1]:11434/v1" };
   await act(async () => root.render(React.createElement(ConnectionsSettings, props([legacy]))));
-  await click("查看 工作 API 连接详情");
-  assert.equal(control("设为新对话默认").disabled, true);
+  await click("View connection details for Work API");
+  assert.equal(control("Make default").disabled, true);
   assert.equal(container.querySelector("#restore-api-key"), null);
-  await click("修改并另存连接");
+  await click("Edit as copy");
   await fill("#api-key", "test-key");
-  await click("保存为新连接");
+  await click("Save as new connection");
   assert.equal(container.querySelector("#api-base-error")?.textContent,
-    "本机 HTTP 服务请使用 http://127.0.0.1 或 http://localhost（浏览器扩展 CSP 不支持 IPv6 字面量）。");
+    "For local HTTP, use http://127.0.0.1 or http://localhost. The extension’s content security policy does not support IPv6 literals.");
   assert.deepEqual(permissionRequests, []);
   assert.equal(storageWrites, 0);
 });
@@ -474,8 +474,8 @@ test("opening an old subscription binding offers only API connections", async ()
   await act(async () => root.render(React.createElement(ConnectionsSettings, {
     ...props(), selected: "", currentConnectionId: "siwc", focusConnection: { id: "siwc", request: 1 },
   })));
-  assert.doesNotMatch(container.textContent ?? "", /ChatGPT|订阅|账号授权/);
-  await click("添加连接");
+  assert.doesNotMatch(container.textContent ?? "", /ChatGPT|Subscription|Account authorization/);
+  await click("Add connection");
   assert.ok(container.querySelector("#api-base"));
   assert.equal(permissionRequests.length, 0);
 });
@@ -490,14 +490,14 @@ test("the per-send disclosure shows the destination and page before either decis
     let cancelled = 0;
     const page = { tabId: 1, frameId: 0 as const, documentId: "doc", navigationEpoch: 2, documentKey: "doc", url: "https://docs.example.test/guide?q=one" };
     const target = { contextKey: JSON.stringify([page]), connectionId: "api:one", accountId: "account", modelId: "model", sessionId: "session" };
-    const request = { target, historyAttachments: ["notes.pdf"], sources: [{ name: "API 文档", url: page.url, detail: "读取网页正文" }], recipient: "https://model.example.test",
+    const request = { target, historyAttachments: ["notes.pdf"], sources: [{ name: "API docs", url: page.url, detail: "Visible page text" }], recipient: "https://model.example.test",
       mode: "think" as const, confirm: () => { approved++; } };
     await act(async () => root.render(React.createElement(SendConfirmation, { request, current: target, onCancel: () => { cancelled++; } })));
     const dialog = container.querySelector("dialog[open]")!;
     assert.ok(dialog.textContent?.includes(page.url));
     assert.ok(dialog.textContent?.includes(request.recipient));
-    assert.match(dialog.textContent!, /历史上下文还包含 1 个已发送的附件/);
-    assert.match(dialog.textContent!, /搜索网页/);
+    assert.match(dialog.textContent!, /Previous attachments included \(1\)/);
+    assert.match(dialog.textContent!, /search the web/);
     assert.equal(approved, 0);
     // A native Escape raises cancel on the dialog.
     await act(async () => { dialog.dispatchEvent(new window.Event("cancel", { bubbles: false, cancelable: true })); });
@@ -505,15 +505,15 @@ test("the per-send disclosure shows the destination and page before either decis
     assert.equal(approved, 0);
     for (const current of [{ ...target, connectionId: "api:other" }, { ...target, contextKey: JSON.stringify([{ ...page, navigationEpoch: 3 }]) }]) {
       await act(async () => root.render(React.createElement(SendConfirmation, { request, current, onCancel: () => { cancelled++; } })));
-      assert.equal(control("同意并发送").disabled, true);
+      assert.equal(control("Allow and send").disabled, true);
       assert.ok(dialog.querySelector('[role="alert"]'));
       assert.equal(approved, 0);
     }
-    await click("取消");
+    await click("Cancel");
     assert.equal(cancelled, 2);
     await act(async () => root.render(React.createElement(SendConfirmation, { request, current: target, onCancel: () => { cancelled++; } })));
     assert.equal(approved, 0);
-    await click("同意并发送");
+    await click("Allow and send");
     assert.equal(approved, 1);
   } finally {
     if (original) dialogPrototype.showModal = original; else delete dialogPrototype.showModal;
@@ -533,13 +533,13 @@ test("remember-device control migrates current credentials and removing an API k
   }
   await act(async () => root.render(React.createElement(Manager)));
   assert.equal(JSON.stringify(saved).includes("synthetic-retained-key"), false);
-  await act(async () => { await setChecked("记住这台设备", true); await credentialVault.flush(); });
+  await act(async () => { await setChecked("Remember this device", true); await credentialVault.flush(); });
   assert.equal(credentialVault.rememberDevice, true);
   assert.equal(JSON.stringify(saved).includes("synthetic-retained-key"), false);
-  await act(async () => { await setChecked("记住这台设备", false); await credentialVault.flush(); });
+  await act(async () => { await setChecked("Remember this device", false); await credentialVault.flush(); });
   assert.equal(JSON.stringify(saved).includes("synthetic-retained-key"), false);
   assert.equal(credentials.has(original.id), true);
-  await click("清除此连接密钥");
+  await click("Clear API key");
   credentials.clear(); await credentialVault.open(); credentials.restore();
   assert.equal(credentials.has(original.id), false);
   assert.equal((await connectionStore.list())[0]!.id, original.id);
@@ -553,9 +553,9 @@ test("credential storage failure leaves the connection key form available and do
   })));
   await fill("#restore-api-key", "synthetic-unsaved-key");
   sessionStorage.failWrites = true;
-  await click("保存密钥并恢复权限");
+  await click("Save key and restore access");
   assert.equal(credentials.has(original.id), false);
   assert.equal(notices.length, 0);
   assert.equal(container.querySelector<HTMLInputElement>("#restore-api-key")?.value, "synthetic-unsaved-key");
-  assert.match(container.textContent ?? "", /失败/);
+  assert.match(container.textContent ?? "", /Could not restore the key/);
 });

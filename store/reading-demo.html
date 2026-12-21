@@ -1,25 +1,25 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>理解 HTTP 缓存 · 阅读示例</title>
+<title>How HTTP caching works · Reading demo</title>
 <style>
-*{box-sizing:border-box}html{background:#fbfaf6;color:#252d33;font:16px/1.72 system-ui,-apple-system,"PingFang SC",sans-serif}body{margin:0}
+*{box-sizing:border-box}html{background:#fbfaf6;color:#252d33;font:16px/1.72 system-ui,-apple-system,sans-serif}body{margin:0}
 header{display:flex;align-items:center;gap:12px;border-bottom:1px solid #dadcd7;height:70px;padding:0 clamp(26px,6vw,80px);font-size:16px;font-weight:650;color:#163f3c}
 .mark{display:inline-grid;place-content:center;gap:3px;width:25px;height:29px;border:2px solid #296359;border-radius:4px;transform:rotate(-4deg)}.mark:before,.mark:after{content:"";width:11px;height:2px;background:#296359}
 main{max-width:850px;margin:0 auto;padding:clamp(30px,5.5vw,63px) clamp(28px,6vw,80px)}h1{font-size:clamp(32px,4.8vw,56px);letter-spacing:-.055em;line-height:1.15;margin:0 0 20px}h2{font-size:23px;letter-spacing:-.035em;margin:28px 0 9px}p{margin:0 0 14px}.intro{font-size:19px;color:#485b58;padding-bottom:26px;border-bottom:1px solid #d3d9d3}.code{background:#213638;color:#f6f1e0;border-radius:8px;padding:17px 20px;font:15px/1.65 ui-monospace,monospace;overflow-wrap:anywhere;white-space:pre-wrap;margin:14px 0 18px}code{font-family:ui-monospace,monospace}a{color:#1f665c;text-underline-offset:3px}
 </style>
-<header><span class="mark" aria-hidden="true"></span>Page2Models 阅读示例</header>
+<header><span class="mark" aria-hidden="true"></span>Page2Models reading demo</header>
 <main><article>
-<h1>理解 HTTP 缓存</h1>
-<p class="intro">浏览器怎样决定复用一份文档，或者向服务器确认它是否发生了变化？</p>
-<h2>先判断副本是否新鲜</h2>
-<p>服务器用响应头说明一个副本可以直接复用多久。下面的文档允许浏览器在 60 秒内复用已保存的响应，并用一个标签标识当前版本。</p>
+<h1>How HTTP caching works</h1>
+<p class="intro">When can a browser reuse a cached page without contacting the server?</p>
+<h2>Check how long the copy stays fresh</h2>
+<p>Response headers tell the browser how long it can reuse a cached response. Here the copy stays fresh for 60 seconds. The ETag identifies the current version.</p>
 <pre class="code"><code>Cache-Control: max-age=60
 ETag: "guide-v3"</code></pre>
-<h2>过期后再验证</h2>
-<p>副本过期后，浏览器可以在请求里带上 <code>If-None-Match: "guide-v3"</code>。服务器会把这个标签与资源的当前版本对照。</p>
-<p>标签仍匹配时，服务器返回 <code>304 Not Modified</code>，浏览器继续使用已有正文。资源有更新时，服务器返回 <code>200 OK</code> 和新正文，浏览器保存新的版本。</p>
-<p><a href="https://developer.mozilla.org/zh-CN/docs/Web/HTTP/Guides/Caching">延伸阅读 · MDN HTTP 缓存指南</a></p>
+<h2>Revalidate a stale copy</h2>
+<p>Once the copy expires, the browser can send <code>If-None-Match: "guide-v3"</code>. The server compares this tag with the current version of the resource.</p>
+<p>If the tags match, the server returns <code>304 Not Modified</code> and the browser reuses the cached body. If the resource has changed, the server returns <code>200 OK</code> with the new body. The browser saves the new version.</p>
+<p><a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Caching">Further reading · MDN guide to HTTP caching</a></p>
 </article></main>
 </html>

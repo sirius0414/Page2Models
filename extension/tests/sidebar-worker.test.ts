@@ -185,7 +185,7 @@ test("flushSelection probes the active document immediately and settles cleanly 
   const injections: any[] = [];
   const quote = await createMaterialSnapshot({
     kind: "selection", source: { ...identity, title: "Title" }, capturedAt: 1, text: "Selected formula 𝒒",
-    scope: { kind: "selection", complete: true, description: "选区" },
+    scope: { kind: "selection", complete: true, description: "selection" },
   });
   const workerApi = {
     runtime: { id: "ours", getURL: (path: string) => "chrome-extension://ours/" + path, onConnect: connected },

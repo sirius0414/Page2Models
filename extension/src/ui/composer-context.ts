@@ -26,5 +26,5 @@ export function screenshotFile(dataUrl: string, capturedAt: number) {
   if (!match) throw new Error("Invalid screen capture");
   const bytes = Uint8Array.from(atob(match[2]!), char => char.charCodeAt(0));
   const date = new Date(capturedAt).toISOString().replace(/[:.]/g, "-");
-  return new File([bytes], `网页截图-${date}.${match[1]!.split("/")[1]}`, { type: match[1] });
+  return new File([bytes], `screenshot-${date}.${match[1]!.split("/")[1]}`, { type: match[1] });
 }

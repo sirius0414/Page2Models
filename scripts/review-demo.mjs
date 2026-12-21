@@ -4,14 +4,14 @@ import { readFile } from "node:fs/promises";
 const document = await readFile(new URL("../store/reading-demo.html", import.meta.url));
 const address = "127.0.0.1";
 const port = 4741;
-const citation = "https://developer.mozilla.org/zh-CN/docs/Web/HTTP/Guides/Caching";
-const answer = "浏览器会把之前收到的 ETag 放进条件请求，交给服务器比较。\n\n- **标签相同**：服务器返回 `304 Not Modified`。浏览器复用已有正文，省去重复下载。\n- **标签变化**：服务器返回 `200 OK` 和新版正文，浏览器更新本机副本。";
+const citation = "https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Caching";
+const answer = "The `If-None-Match` header sends the cached ETag to the server. The server compares it with the current tag.\n\n- **Same tag.** The server returns `304 Not Modified`. The browser reuses the cached body without downloading it again.\n- **New tag.** The server returns `200 OK` with the new body. The browser updates its copy.";
 function stream(body) {
   const hosted = Array.isArray(body.tools) && body.tools.some(tool => tool?.type === "web_search");
   const output = [];
   if (hosted) output.push({ type: "web_search_call", id: "ws-demo", status: "completed", action: { type: "search", query: "HTTP cache validation", sources: [{ type: "url", url: citation }] } });
-  const text = hosted ? answer + "\n\n延伸阅读：MDN HTTP 缓存指南" : answer;
-  const annotations = hosted ? [{ type: "url_citation", start_index: text.lastIndexOf("MDN"), end_index: Array.from(text).length, url: citation, title: "MDN HTTP 缓存指南" }] : [];
+  const text = hosted ? answer + "\n\nFurther reading · MDN guide to HTTP caching" : answer;
+  const annotations = hosted ? [{ type: "url_citation", start_index: text.lastIndexOf("MDN"), end_index: Array.from(text).length, url: citation, title: "MDN guide to HTTP caching" }] : [];
   const message = { type: "message", id: "msg-demo", role: "assistant", status: "completed", content: [{ type: "output_text", text, annotations }] };
   const events = output.map((item, index) => ({ type: "response.output_item.done", output_index: index, item }));
   events.push({ type: "response.output_text.delta", output_index: output.length, content_index: 0, item_id: message.id, delta: text });

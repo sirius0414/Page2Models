@@ -235,7 +235,7 @@ export class TurnRepository {
       return drafts.flatMap((draft, i) => {
         const text = draft?.text?.trim();
         return text || draft?.materials?.length || draft?.attachments?.length
-          ? [{ id: unsent[i], title: text?.slice(0, 100) || "未发送草稿" }] : [];
+          ? [{ id: unsent[i], title: text?.slice(0, 100) || "Unsent draft" }] : [];
       });
     });
   }

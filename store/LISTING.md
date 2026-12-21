@@ -1,56 +1,56 @@
-# Page2Models 商店上架资料
+# Page2Models Chrome Web Store listing
 
-## 名称和描述
+Use **Page2Models** as the name, English as the listing language and Productivity as the category.
 
-名称为 **Page2Models**。建议使用中文（简体）条目和「效率」类别。
+## Short description
 
-**简短描述**
+Read pages, explain selected text and check sources in a sidebar with your own Responses API provider.
 
-在侧栏用自选 Responses API 阅读当前网页、解释选区并查看回答依据。
+## Detailed description
 
-**详细描述**
+Read a document, select the passage you want to understand and ask a question beside it. Return to the source to check the answer. Use **+** to compare tabs, capture a region of the screen or add files.
 
-打开一篇网页，选中想弄懂的段落，在侧栏提问并返回原文核对。从「＋」可以勾选多个网页、框选屏幕或添加文件。主动打开插件时默认允许读取当前文档。首次发送时，你会看到要分享的文档和接收服务。确认后，扩展将可读取的正文、完整网址、选区、所附文件和裁图、问题和相关历史发给你配置的 Responses API。
+By default, opening Page2Models lets it read the current document. The first time you share a page, review the materials and provider before sending. Your configured Responses API receives your question, readable page text, full URLs, selections, files, screenshots and relevant chat history.
 
-同一浏览器会话内，在其他网站主动打开插件后，只分享当前页和该页选区时，可直接向已确认的服务发送问题。在「设置 → 网页权限」可恢复逐页确认。多页提问分别核对各页授权。新增附件、分享本机快照或独立引用、换用新服务、首次启用 Think 托管搜索时仍需确认。
+During the same browser session, you can share just the current page and its selections with an approved provider on other sites where you open Page2Models. To confirm each page, change **Settings → Page access**. Multiple pages are checked separately. New attachments, local snapshots, standalone quotes, new providers and first use of hosted search require review.
 
-Fast 直接利用当前页和会话材料回答。支持托管网页搜索的服务可在 Think 模式中补充来源。对话、草稿和摘录加密保存在这台设备。扩展可在你关闭侧栏以后恢复阅读进度。
+Fast answers from your pages and chat materials. Think can add sources through a provider that supports hosted web search. Chats, drafts and excerpts are encrypted on your device. Reopen the sidebar to continue reading.
 
-使用本扩展需要自己有权使用的兼容服务、模型 ID 和 API Key。服务提供者决定可用模型、搜索支持和费用。API Key 默认只在本次浏览器会话中保留。在连接设置中勾选「记住这台设备」后，所有连接的密钥会加密保存在此浏览器，重启后仍可使用。取消勾选即可移除持久保存的密钥。当前支持可读取的 HTML 网页。
+You need a compatible provider you are authorized to use, a model ID and an API key. The provider determines available models, search support and fees. Keys last for the current browser session by default. Select **Remember this device** to store encrypted keys for all connections in this browser across restarts. Turn it off to remove persistent copies. Page reading supports accessible HTML documents.
 
-## 素材与公开链接
+## Assets and links
 
-- 安装包由 `npm run build` 生成，路径为 `release/Page2Models-0.3.1-chrome.zip`，内容与本地加载的 `extension/dist/` 一致。
-- 128×128 PNG 已包含在扩展包中，源文件为 `extension/icons/page-128.png`。
-- 商品页截图为同目录的 `reading.png`（1280×800），使用本机示例材料。
-- [项目主页](https://github.com/sirius0414/Page2Models)
-- [隐私政策](https://github.com/sirius0414/Page2Models/blob/main/PRIVACY.md)
-- [支持与反馈](https://github.com/sirius0414/Page2Models/issues)
+- Run `npm run build` to create `release/Page2Models-0.3.1-chrome.zip` from the same files as `extension/dist/`.
+- The package includes the [128 × 128 PNG icon](../extension/icons/page-128.png).
+- The [1280 × 800 screenshot](reading.png) uses the local reading demo.
+- [Project home](https://github.com/sirius0414/Page2Models)
+- [Privacy policy](https://github.com/sirius0414/Page2Models/blob/main/PRIVACY.md)
+- [Support and feedback](https://github.com/sirius0414/Page2Models/issues)
 
-## 单一用途与权限说明
+## Single purpose and permissions
 
-单一用途为「让用户在当前网页旁向自己选择的模型服务提问，并结合本页和会话中主动选取的材料核对回答」。
+Page2Models lets readers ask their chosen provider about a page and verify answers against materials they select for the conversation.
 
-| 权限 | 用途 |
+| Permission | Purpose |
 | --- | --- |
-| sidePanel | 在当前网页旁打开问答和材料面板。 |
-| favicon | 读取 Chrome 本机缓存的站点图标，在菜单显示来源，并为已选网页叠加会话色点。 |
-| activeTab | 用户点击扩展或触发选区入口后，识别并访问当前文档。 |
-| scripting | 在已授权网页预览选区、框选区域、显示上下文标记及定位原文。 |
-| contextMenus | 通过右键将用户选中的文本加入草稿。 |
-| tabs | 显示目标文档的标题和网址、核对当前标签、回到来源。 |
-| webNavigation | 识别具体文档并在刷新、导航或路由变化后撤销临时授权。 |
-| storage | 保存连接设置、站点授权和会话中的 API Key。用户主动勾选「记住这台设备」后，将 API Key 加密保存在本机。 |
-| 可选 HTTP / HTTPS 主机权限 | 阅读页面或访问自选服务时，只请求相应协议和主机。Chrome 模式按主机匹配，扩展进一步按文档或精确 origin 检查。 |
+| `sidePanel` | Show the chat and its materials beside the page. |
+| `favicon` | Use Chrome’s cached site icons in menus and mark selected tabs with a chat color. |
+| `activeTab` | Identify and access the current document when the user invokes the extension. |
+| `scripting` | Preview selections, capture an area, mark context and locate passages on authorized pages. |
+| `contextMenus` | Add selected text to the draft from the context menu. |
+| `tabs` | Show page titles and URLs, check the active tab and return to sources. |
+| `webNavigation` | Identify documents and invalidate temporary access after a reload, navigation or route change. |
+| `storage` | Store connections, site permissions and session keys. Persist encrypted keys only when the user opts in. |
+| Optional HTTP and HTTPS host permissions | Request the relevant scheme and host when reading a page or contacting the chosen provider. The extension also checks the exact document or origin. |
 
-**数据披露。** 在后台如实申报身份验证信息（用户输入的 API Key）、网站内容（正文、选区、裁图、标题）、网页浏览活动（目标 URL）及用户主动输入的问题和添加的文件。选中的网页或问题可能包含个人资料或私人通信，最终分类须与提交时表单定义、实际用途和公开政策一致。数据发送到用户选定的模型服务；其托管搜索可能使用服务商的搜索合作方。认证、模型设置、材料和历史的本地保存见隐私政策。
+**Data disclosures.** Declare authentication information (user-supplied API keys), website content (text, selections, screenshots and titles), browsing activity (target URLs), user questions and files. Pages and questions may contain personal information or private communications. Match the submission form to the actual behavior and public policy. The user’s provider receives requests and may use search partners. The privacy policy describes local storage of credentials, settings, materials and history.
 
-**远程代码。** 扩展脚本、样式、网页提取和本机工具随包分发。模型输出作为数据处理。网页搜索由所选服务执行。
+**Remote code.** The extension ships its scripts, styles, page extractor and local tools in the package. It treats model output as data. The selected provider performs web searches.
 
-## 审核人员测试说明
+## Reviewer walkthrough
 
-1. 在公开源码的项目根目录运行 `node scripts/review-demo.mjs`，打开 <http://127.0.0.1:4741/>。本机示例提供一篇原创文档和固定的 Responses 流式回复，无需外部账号或付费。
-2. 打开 Page2Models 侧栏，在「设置 → 连接与模型」添加连接。名称填写「本机示例」，API 根地址填 `http://127.0.0.1:4741/v1`，模型 ID 填 `reading-demo`，演示 Key 填 `demo-only`，设为新对话默认。仅在测试托管搜索时开启该连接的搜索能力。
-3. 返回文档，选择 Fast，输入「缓存过期后，浏览器如何判断是否需要重新下载？」。先取消分享，确认草稿仍在；重新发送，核对文档和接收方后确认。可从历史重开回答，也可从材料打开摘录和来源。
-4. 选择 Think，确认发送后观察示例 Responses 服务返回的托管搜索活动和引用。这个本机服务只返回示例事件，不访问互联网；真实模型和搜索用自有兼容端点验证。
-5. 关闭本机示例服务可按 Ctrl+C。Chrome 开发者账号、两步验证、开发者联系邮箱、隐私表单和最终提交由发布者在自己的 Dashboard 完成。
+1. From the repository root, run `node scripts/review-demo.mjs` and open <http://127.0.0.1:4741/>. The local server supplies an original document and a fixed Responses stream without an external account or charges.
+2. Open the sidebar and choose **Settings → Connections and models → Add connection**. Name it **Local demo**. Use `http://127.0.0.1:4741/v1` as the base URL, `reading-demo` as the model ID and `demo-only` as the demo key. Enter the ID manually. Select **Use by default for new chats**. Enable hosted search under **Tools and endpoint** if you plan to test Think, then save.
+3. Return to the document. In Fast, ask “How do ETags save data?” Cancel the first review and verify that the draft remains. Send again, check the document and recipient, then confirm. Reopen the answer from history or inspect the excerpt and source under **Chat materials**.
+4. Select Think and confirm the request. Check the reported search activity and MDN citation. The demo returns sample events without accessing the internet. Use a compatible endpoint separately to verify live inference or search.
+5. Stop the demo with Ctrl+C. The publisher handles their Chrome developer account, two-step verification, contact email, privacy form and final submission in the store dashboard.

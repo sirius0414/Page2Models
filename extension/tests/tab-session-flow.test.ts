@@ -68,9 +68,9 @@ async function setup(t: TestContext) {
 
 async function submit(panel: Panel, question: string) {
   await panel.fill(question); panel.submitted();
-  await until(() => !!panel.button("同意并发送") ||
+  await until(() => !!panel.button("Allow and send") ||
     [...panel.document.querySelectorAll(".prompt")].some(row => row.textContent === question), "send reached confirmation or durable history");
-  panel.button("同意并发送")?.click();
+  panel.button("Allow and send")?.click();
 }
 async function complete(panel: Panel, question: string) {
   await submit(panel, question);
@@ -87,20 +87,20 @@ test("editing the default API model survives reopening and only changes requests
   const originalId = h.local.defaultConnectionId;
   const panel = await fixture.openPanel();
   await complete(panel, chatA);
-  await panel.menuAction("设置");
+  await panel.menuAction("Settings");
   await until(() => !!panel.document.querySelector('.settings-view[data-page="home"]:not([hidden])'), "settings opened");
   const category = panel.document.querySelector<HTMLButtonElement>(".settings-category")!;
-  assert.match(category.textContent!, /连接与模型/);
-  assert.doesNotMatch(category.closest("nav")!.parentElement!.textContent!, /Fixture|fixture-model|新对话默认连接/);
+  assert.match(category.textContent!, /Connections and models/);
+  assert.doesNotMatch(category.closest("nav")!.parentElement!.textContent!, /Fixture|fixture-model|Default for new chats/);
   category.click();
   const firstConnection = () => panel.document.querySelector<HTMLButtonElement>(".connection-list-item")!;
   await until(() => !!firstConnection() && !firstConnection().closest("[hidden]"), "connections opened");
   assert.match(firstConnection().textContent!, /fixture-model/);
   assert.ok(firstConnection().querySelector(".connection-tag.default"));
   firstConnection().click();
-  await until(() => !!panel.button("修改并另存连接"), "connection details");
-  panel.button("修改并另存连接").click();
-  await until(() => !!panel.button("保存为新连接"), "connection editor");
+  await until(() => !!panel.button("Edit as copy"), "connection details");
+  panel.button("Edit as copy").click();
+  await until(() => !!panel.button("Save as new connection"), "connection editor");
   const model = panel.document.querySelector<HTMLInputElement>("#api-model")!;
   model.type = "text";
   Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(model, "updated-model");
@@ -108,7 +108,7 @@ test("editing the default API model survives reopening and only changes requests
   model.closest("form")!.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
   await until(() => h.local.defaultConnectionId !== originalId &&
     !!panel.document.querySelector(".connection-facts")?.textContent?.includes("updated-model"), "new model saved and selected");
-  panel.button("全部连接").click();
+  panel.button("All connections").click();
   await until(() => !!firstConnection(), "connection list restored");
   assert.match(firstConnection().textContent!, /updated-model/);
   assert.ok(firstConnection().querySelector(".connection-tag.default"));
@@ -117,7 +117,7 @@ test("editing the default API model survives reopening and only changes requests
 
   const reopened = await fixture.openPanel();
   await complete(reopened, "Follow up on the original model");
-  await reopened.menuAction("新建对话");
+  await reopened.menuAction("New chat");
   await until(() => !reopened.document.querySelector(".turn") && !reopened.prompt().disabled, "new chat ready");
   await complete(reopened, "Use the updated model");
   assert.deepEqual(fetch.mock.calls.map(call => JSON.parse(String((call.arguments[1] as RequestInit).body)).model),
@@ -133,13 +133,13 @@ test("opening the extension on another site reuses the service confirmation for 
   h.api.action.onClicked.emit(h.tabs.get(1));
   const a = await fixture.openPanel();
   await sharedPageVisible(a, "A");
-  assert.equal(a.document.querySelector('[title="允许读取网页"]'), null);
+  assert.equal(a.document.querySelector('[title="Allow page access"]'), null);
   await a.fill(chatA); a.submitted();
-  await until(() => !!a.button("同意并发送"), "the first share names its scope");
-  assert.match(a.document.querySelector(".send-disclosure")!.textContent!, /其他网站/);
+  await until(() => !!a.button("Allow and send"), "the first share names its scope");
+  assert.match(a.document.querySelector(".send-disclosure")!.textContent!, /any site/);
   assert.equal(fetch.mock.calls.length, 0);
   assert.equal(h.injectionCalls, 0);
-  a.button("同意并发送").click();
+  a.button("Allow and send").click();
   await until(() => !!a.document.querySelector(".turn-status.completed") && !a.prompt().disabled, "first answer");
   const b = await openB(a);
   await sharedPageVisible(b, "B");
@@ -153,17 +153,17 @@ test("opening the extension on another site reuses the service confirmation for 
   assert.ok(String((fetch.mock.calls[1].arguments[1] as RequestInit).body).includes(otherUrl));
   b.button("Think").click();
   await b.fill("First search"); b.submitted();
-  await until(() => !!b.button("同意并发送"), "Think still needs a separate confirmation");
-  assert.match(b.document.querySelector(".send-disclosure")!.textContent!, /搜索网页/);
-  b.button("取消").click();
+  await until(() => !!b.button("Allow and send"), "Think still needs a separate confirmation");
+  assert.match(b.document.querySelector(".send-disclosure")!.textContent!, /search the web/);
+  b.button("Cancel").click();
   b.button("Fast").click();
-  await b.menuAction("设置");
+  await b.menuAction("Settings");
   b.document.querySelectorAll<HTMLButtonElement>(".settings-category")[1].click();
   const toggle = b.document.querySelector<HTMLInputElement>('[aria-describedby="auto-read-hint"]')!;
   assert.equal(toggle.checked, true);
   toggle.checked = false;
   toggle.dispatchEvent(new window.Event("click", { bubbles: true }));
-  await until(() => h.local.autoReadOnOpen === false && !!b.button("允许当前文档"), "opt-out restores document controls");
+  await until(() => h.local.autoReadOnOpen === false && !!b.button("Allow this document"), "opt-out restores document controls");
   assert.equal((await getPanelState()).autoReadOnOpen, false);
   assert.equal(fetch.mock.calls.length, 2);
 });
@@ -178,11 +178,11 @@ test("explicit toolbar open on B creates no draft and offers both ways back to A
   const b = await openB(a);
   await sharedPageVisible(b, "B");
   assert.equal(b.document.querySelector(".turn"), null);
-  assert.ok(b.button("继续「" + chatA + "」"));
-  assert.ok(b.button("引入上页「A」"));
+  assert.ok(b.button("Continue “" + chatA + "”"));
+  assert.ok(b.button("Add previous page “A”"));
   assert.equal(h.local.activeSessionId, session.id);
   assert.deepEqual(await draftIds(), [session.id]);
-  b.document.querySelector<HTMLButtonElement>('[aria-label="关闭续接提示"]')!.click();
+  b.document.querySelector<HTMLButtonElement>('[aria-label="Dismiss suggestion"]')!.click();
   await until(() => !bar(b), "dismissed continuation");
   assert.deepEqual(await draftIds(), [session.id]);
 });
@@ -210,7 +210,7 @@ for (const phase of ["preview", "probe", "clear during page checks"]) test(`live
   await until(() => observing, "selection observer attached");
   if (phase === "preview") {
     port.onMessage.emit({ type: "selection", material: quote });
-    await until(() => !!panel.document.querySelector('[title="固定选区"]'), "unpinned quote visible");
+    await until(() => !!panel.document.querySelector('[title="Pin selection"]'), "unpinned quote visible");
   }
   await panel.fill(chatA);
   if (phase === "clear during page checks") {
@@ -222,12 +222,12 @@ for (const phase of ["preview", "probe", "clear during page checks"]) test(`live
       return send(message);
     });
     panel.submitted();
-    await until(() => !!panel.document.querySelector('[title="固定选区"]'), "probe found a quote before page checks ended");
+    await until(() => !!panel.document.querySelector('[title="Pin selection"]'), "probe found a quote before page checks ended");
     port.onMessage.emit({ type: "selection", material: null });
     await until(() => !panel.document.querySelector(".context-selection"), "user cleared the quote");
     resume();
-    await until(() => !!panel.button("同意并发送") || !!panel.document.querySelector(".connection-notice"), "preflight finished");
-    assert.match(panel.document.querySelector(".connection-notice")?.textContent ?? "", /选区已变化/);
+    await until(() => !!panel.button("Allow and send") || !!panel.document.querySelector(".connection-notice"), "preflight finished");
+    assert.match(panel.document.querySelector(".connection-notice")?.textContent ?? "", /selection changed/);
     assert.equal(panel.document.querySelector(".context-selection"), null);
     assert.equal(panel.document.querySelector("dialog.send-disclosure"), null);
     assert.equal(panel.prompt().value, chatA);
@@ -235,24 +235,24 @@ for (const phase of ["preview", "probe", "clear during page checks"]) test(`live
     return;
   }
   panel.submitted();
-  await until(() => !!panel.button("同意并发送"), "confirmation opened");
+  await until(() => !!panel.button("Allow and send"), "confirmation opened");
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(observing, true);
   assert.match(panel.document.querySelector("dialog.send-disclosure")!.textContent!, /Immediate selection/);
-  assert.equal(panel.button("同意并发送").disabled, false);
+  assert.equal(panel.button("Allow and send").disabled, false);
   assert.equal(fetch.mock.calls.length, 0);
   if (phase === "preview") {
     port.onMessage.emit({ type: "selection", material: null });
-    await until(() => panel.button("同意并发送").disabled, "clearing the selection invalidates this disclosure");
-    panel.button("取消").click();
-    await until(() => !panel.button("同意并发送"), "confirmation cancelled");
+    await until(() => panel.button("Allow and send").disabled, "clearing the selection invalidates this disclosure");
+    panel.button("Cancel").click();
+    await until(() => !panel.button("Allow and send"), "confirmation cancelled");
     assert.equal(panel.document.querySelector(".context-selection"), null);
     port.onMessage.emit({ type: "selection", material: quote });
-    await until(() => !!panel.document.querySelector('[title="固定选区"]'), "quote reselected");
+    await until(() => !!panel.document.querySelector('[title="Pin selection"]'), "quote reselected");
     panel.submitted();
-    await until(() => panel.button("同意并发送")?.disabled === false, "rechecked quote can be confirmed");
+    await until(() => panel.button("Allow and send")?.disabled === false, "rechecked quote can be confirmed");
   }
-  panel.button("同意并发送").click();
+  panel.button("Allow and send").click();
   await until(() => !!panel.document.querySelector(".turn-status.completed"), "confirmed selection was sent");
   const [session] = await repo.listSessions();
   const [turn] = await repo.listTurns(session.id);
@@ -273,9 +273,9 @@ test("continuing attaches B, carries new text and a pinned quote, and restores t
   const quote = await createMaterialSnapshot({ kind: "selection", text: "Comparison quote", capturedAt: 1,
     source: { ...page.identity, title: "B" }, scope: { kind: "selection", complete: true, description: "Quote" } });
   port.onMessage.emit({ type: "selection", material: quote });
-  await until(() => !!b.document.querySelector('[title="固定选区"]'), "live quote on B");
-  b.document.querySelector<HTMLButtonElement>('[title="固定选区"]')!.click();
-  b.button("继续「" + chatA + "」").click();
+  await until(() => !!b.document.querySelector('[title="Pin selection"]'), "live quote on B");
+  b.document.querySelector<HTMLButtonElement>('[title="Pin selection"]')!.click();
+  b.button("Continue “" + chatA + "”").click();
   await until(() => b.document.querySelector(".prompt")?.textContent === chatA && !b.prompt().disabled, "continued A");
   assert.equal(b.prompt().value, "Draft on B");
   assert.equal(bar(b), null);
@@ -300,8 +300,8 @@ test("the continuation dropdown attaches C to the chosen older conversation", as
   h.setActive(2); await sharedPageVisible(panel, "B");
   await complete(panel, chatB);
   h.setActive(3); await sharedPageVisible(panel, "C");
-  assert.ok(panel.button("继续「" + chatB + "」"));
-  panel.document.querySelector<HTMLButtonElement>('[aria-label="选择其他历史对话"]')!.click();
+  assert.ok(panel.button("Continue “" + chatB + "”"));
+  panel.document.querySelector<HTMLButtonElement>('[aria-label="Choose another chat"]')!.click();
   await until(() => !!bar(panel)?.querySelector('[role="menuitem"]'), "other conversations opened");
   const choice = bar(panel)!.querySelector<HTMLButtonElement>('[role="menuitem"]')!;
   assert.equal(choice.textContent, chatA); choice.click();
@@ -328,9 +328,9 @@ for (const primary of [true, false]) test(`the continuation ${primary ? "button"
   const sourceId = h.local.activeSessionId;
   const original = await repo.getDraftState(sourceId);
   assert.notEqual(sourceId, a.id);
-  if (primary) panel.button("继续「" + chatA + "」").click();
+  if (primary) panel.button("Continue “" + chatA + "”").click();
   else {
-    panel.document.querySelector<HTMLButtonElement>('[aria-label="选择其他历史对话"]')!.click();
+    panel.document.querySelector<HTMLButtonElement>('[aria-label="Choose another chat"]')!.click();
     await until(() => !!bar(panel)?.querySelector('[role="menuitem"]'), "continuation choices");
     bar(panel)!.querySelector<HTMLButtonElement>('[role="menuitem"]')!.click();
   }
@@ -339,10 +339,10 @@ for (const primary of [true, false]) test(`the continuation ${primary ? "button"
   assert.match(panel.document.querySelector(".context-text")!.textContent!, /notes\.ts/);
   const before = fetch.mock.calls.length;
   panel.submitted();
-  await until(() => !!panel.button("同意并发送"), "attachment requires confirmation");
+  await until(() => !!panel.button("Allow and send"), "attachment requires confirmation");
   assert.match(panel.document.querySelector(".send-disclosure")!.textContent!, /notes\.ts/);
   assert.equal(fetch.mock.calls.length, before);
-  panel.button("同意并发送").click();
+  panel.button("Allow and send").click();
   await until(() => panel.document.querySelectorAll(".turn-status.completed").length === 2, "sent to original conversation");
   const request = fetch.mock.calls.at(-1)!.arguments[1] as RequestInit;
   assert.match(String(request.body), /CONTINUATION_FILE_BODY/);
@@ -355,7 +355,7 @@ test("including a previous page persists two pages in the new draft and keeps A 
   await complete(a, chatA);
   const [session] = await repo.listSessions();
   const b = await openB(a);
-  b.button("引入上页「A」").click();
+  b.button("Add previous page “A”").click();
   await until(() => !bar(b) && !!b.document.querySelector(".sharing-summary") && b.focused === b.prompt(), "two pages with prompt focused");
   assert.equal(b.document.querySelector(".turn"), null);
   const id = h.local.activeSessionId;
@@ -376,8 +376,8 @@ test("A to empty B to empty C preserves the last conversation and restores A on 
   for (const [id, title, previous] of [[2, "B", "A"], [3, "C", "B"]] as const) {
     h.setActive(id);
     await sharedPageVisible(panel, title);
-    assert.ok(panel.button("继续「" + chatA + "」"));
-    assert.ok(panel.button("引入上页「" + previous + "」"));
+    assert.ok(panel.button("Continue “" + chatA + "”"));
+    assert.ok(panel.button("Add previous page “" + previous + "”"));
     assert.deepEqual(await draftIds(), [a.id]);
     assert.equal(h.local.activeSessionId, a.id);
   }
@@ -392,11 +392,11 @@ test("hash and reload preserve the chat, unsupported tabs stay put, and navigati
   await complete(panel, chatA);
   const [a] = await repo.listSessions();
   await h.navigate(url("A") + "#section");
-  await until(() => panel.document.querySelector(".context-page")?.textContent?.includes("已存快照") === true, "hash changes the read identity");
+  await until(() => panel.document.querySelector(".context-page")?.textContent?.includes("Snapshot") === true, "hash changes the read identity");
   await h.navigate(url("A") + "#section", "reloaded", "onCommitted");
   h.tabs.set(4, { id: 4, url: "chrome://settings", title: "Settings", windowId: 1 });
   h.setActive(4);
-  await panel.menuAction("设置");
+  await panel.menuAction("Settings");
   await until(() => !!panel.document.querySelector(".chat-view[hidden]") && !panel.document.querySelector(".site-permission"), "unsupported active tab has no permission controls");
   panel.document.querySelector<HTMLButtonElement>(".settings-view .back-button")!.click();
   assert.equal(panel.document.querySelector(".prompt")?.textContent, chatA);
@@ -404,16 +404,16 @@ test("hash and reload preserve the chat, unsupported tabs stay put, and navigati
   await until(() => panel.document.querySelector(".site-permission p")?.textContent?.startsWith("A") === true, "reloaded A is active again");
   assert.equal(panel.document.querySelector(".prompt")?.textContent, chatA);
   await panel.fill("Guarded send"); panel.submitted();
-  await until(() => !!panel.button("同意并发送") && !panel.button("同意并发送").disabled, "snapshot confirmation opened");
+  await until(() => !!panel.button("Allow and send") && !panel.button("Allow and send").disabled, "snapshot confirmation opened");
   await h.navigate(url("A") + "?new=1", "next", "onCommitted");
-  await until(() => panel.button("同意并发送")?.disabled && panel.focused === panel.button("取消"), "stale approval disabled");
+  await until(() => panel.button("Allow and send")?.disabled && panel.focused === panel.button("Cancel"), "stale approval disabled");
   assert.equal(panel.document.querySelector(".prompt")?.textContent, chatA);
-  panel.button("取消").click();
+  panel.button("Cancel").click();
   await until(() => !!bar(panel) && !panel.document.querySelector(".turn") && !panel.prompt().disabled, "new URL gets fresh chat");
   assert.equal(panel.prompt().value, "");
   assert.equal(await repo.getDraft(a.id), "Guarded send");
   assert.deepEqual(await draftIds(), [a.id]);
-  assert.ok(panel.button("继续「" + chatA + "」"));
+  assert.ok(panel.button("Continue “" + chatA + "”"));
 });
 
 test("a closed panel leaves A streaming; B runs concurrently with visible indicators and can be stopped independently", async t => {
@@ -432,22 +432,22 @@ test("a closed panel leaves A streaming; B runs concurrently with visible indica
   const [first] = await repo.listSessions();
   const b = await openB(a);
   assert.deepEqual((await getExecutionStatus()).runningSessionIds, [first.id]);
-  assert.ok(bar(b)?.querySelector('[aria-label="正在回答"]'));
+  assert.ok(bar(b)?.querySelector('[aria-label="Answering"]'));
   await submit(b, chatB);
   await until(() => streams.length === 2 && !b.prompt().disabled, "both streaming");
   const second = (await repo.listSessions()).find(item => item.id !== first.id)!;
   assert.deepEqual(new Set((await getExecutionStatus()).runningSessionIds), new Set([first.id, second.id]));
-  b.document.querySelector<HTMLButtonElement>('[aria-label="更多对话选项"]')!.click();
-  await until(() => b.document.querySelectorAll('.chat-menu [aria-label="正在回答"]').length === 2, "both running in chat menu");
-  b.button("全部历史").click();
+  b.document.querySelector<HTMLButtonElement>('[aria-label="More chat options"]')!.click();
+  await until(() => b.document.querySelectorAll('.chat-menu [aria-label="Answering"]').length === 2, "both running in chat menu");
+  b.button("All history").click();
   await until(() => !!b.document.querySelector(".chat-view[hidden]"), "history open");
-  assert.equal(b.document.querySelectorAll('.history-item [aria-label="正在回答"]').length, 2);
+  assert.equal(b.document.querySelectorAll('.history-item [aria-label="Answering"]').length, 2);
   b.document.querySelector<HTMLButtonElement>(".library-view .back-button")!.click();
-  b.document.querySelector<HTMLButtonElement>('button[aria-label="停止生成"]')!.click();
+  b.document.querySelector<HTMLButtonElement>('button[aria-label="Stop generating"]')!.click();
   await until(() => !!b.document.querySelector(".turn-status.cancelled"), "B cancelled");
   assert.deepEqual((await getExecutionStatus()).runningSessionIds, [first.id]);
-  await b.menuAction("设置");
-  await until(() => b.document.querySelector(".running-notice")?.textContent === "后台仍有对话正在生成回答。", "settings indicate background A");
+  await b.menuAction("Settings");
+  await until(() => b.document.querySelector(".running-notice")?.textContent === "Another chat is still generating an answer.", "settings indicate background A");
   assert.equal(b.document.querySelector(".running-notice button"), null);
   streams[0].enqueue(event({ type: "response.output_text.delta", delta: "complete" }));
   streams[0].enqueue(event({ type: "response.completed" })); streams[0].close();
@@ -463,8 +463,8 @@ test("advanced settings keep the conversation in global mode and restore tab-sco
   const panel = await fixture.openPanel();
   await complete(panel, chatA);
   const [a] = await repo.listSessions();
-  await panel.menuAction("设置");
-  const help = [...panel.document.querySelectorAll<HTMLButtonElement>(".settings-category")].find(el => el.textContent?.includes("帮助与高级"))!;
+  await panel.menuAction("Settings");
+  const help = [...panel.document.querySelectorAll<HTMLButtonElement>(".settings-category")].find(el => el.textContent?.includes("Help and advanced"))!;
   help.click();
   async function choose(value: "global" | "per-page") {
     const input = panel.document.querySelector<HTMLInputElement>(`input[name="sidebarMode"][value="${value}"]`)!;
@@ -523,24 +523,24 @@ test("a draft-only conversation is restored across tabs and remains in history a
   await panel.fill("Unsent draft from A");
   h.setActive(2);
   await sharedPageVisible(panel, "B");
-  await until(() => !!panel.button("继续「Unsent draft from A」"), "draft-only continuation offered");
+  await until(() => !!panel.button("Continue “Unsent draft from A”"), "draft-only continuation offered");
   const id = h.local.activeSessionId;
   assert.equal(await repo.getDraft(id), "Unsent draft from A");
   assert.deepEqual(await repo.listSessions(), []);
-  panel.button("继续「Unsent draft from A」").click();
+  panel.button("Continue “Unsent draft from A”").click();
   await until(() => panel.prompt().value === "Unsent draft from A" && !panel.prompt().disabled, "draft-only A continued");
   assert.deepEqual((await repo.getSharedPages(id))?.map(page => page.identity.tabId), [1, 2]);
-  await panel.menuAction("新建对话");
+  await panel.menuAction("New chat");
   await sharedPageVisible(panel, "B");
   assert.equal(panel.prompt().value, "");
   assert.equal(bar(panel), null);
   assert.equal((await getPanelState()).tabBindings[key(2)], undefined);
   assert.equal(h.local.activeSessionId, id);
   assert.deepEqual(await draftIds(), [id]);
-  await panel.menuAction("全部历史");
+  await panel.menuAction("All history");
   await until(() => !!panel.document.querySelector(".history-item") && !panel.document.querySelector(".history-item")?.closest("[hidden]"), "draft in history");
   const row = panel.document.querySelector<HTMLButtonElement>(".history-item")!;
-  assert.match(row.textContent!, /Unsent draft from A.*未发送草稿/);
+  assert.match(row.textContent!, /Unsent draft from A.*Unsent draft/);
   row.click();
   await until(() => panel.prompt().value === "Unsent draft from A" && !panel.prompt().disabled, "history restored unsent draft");
 });
@@ -550,7 +550,7 @@ test("the plus menu binds a selected tab and starts a fresh chat without saving 
   const panel = await fixture.openPanel();
   await complete(panel, chatA);
   const [session] = await repo.listSessions();
-  const plus = panel.document.querySelector<HTMLButtonElement>('[aria-label="添加上下文"]')!;
+  const plus = panel.document.querySelector<HTMLButtonElement>('[aria-label="Add context"]')!;
   plus.click();
   await until(() => !!panel.document.querySelector(`[role="menuitemcheckbox"][title="${url("B")}"]`), "B listed");
   panel.document.querySelector<HTMLButtonElement>(`[role="menuitemcheckbox"][title="${url("B")}"]`)!.click();
@@ -559,8 +559,8 @@ test("the plus menu binds a selected tab and starts a fresh chat without saving 
   await until(() => h.session.pageAccessSessionV1.currentTrackedPage.tabId === 2 && !panel.prompt().disabled, "B remained in A");
   assert.equal(panel.document.querySelector(".prompt")?.textContent, chatA);
   if (plus.getAttribute("aria-expanded") !== "true") plus.click();
-  await until(() => !!panel.button("新建对话"), "new chat available in plus menu");
-  panel.button("新建对话").click();
+  await until(() => !!panel.button("New chat"), "new chat available in plus menu");
+  panel.button("New chat").click();
   await sharedPageVisible(panel, "B");
   assert.deepEqual((await getPanelState()).tabBindings, { [key(1)]: session.id });
   assert.deepEqual(await draftIds(), [session.id]);
@@ -577,7 +577,7 @@ for (const removeBy of ["checkbox", "chip"]) test(`removing shared B via ${remov
   await panel.fill("Original B draft");
   const b = (await repo.listSessions()).find(item => item.id !== a.id)!;
   h.setActive(1); await sharedPageVisible(panel, "A");
-  const plus = panel.document.querySelector<HTMLButtonElement>('[aria-label="添加上下文"]')!;
+  const plus = panel.document.querySelector<HTMLButtonElement>('[aria-label="Add context"]')!;
   plus.click();
   const checkbox = () => panel.document.querySelector<HTMLButtonElement>(`[role="menuitemcheckbox"][title="${url("B")}"]`)!;
   await until(() => !!checkbox(), "B available");
@@ -587,7 +587,7 @@ for (const removeBy of ["checkbox", "chip"]) test(`removing shared B via ${remov
   else {
     plus.click();
     panel.document.querySelector<HTMLButtonElement>("button.sharing-summary")!.click();
-    const remove = () => panel.document.querySelector<HTMLButtonElement>('[aria-label="移除网页 B"]')!;
+    const remove = () => panel.document.querySelector<HTMLButtonElement>('[aria-label="Remove page B"]')!;
     await until(() => !!remove(), "B can be removed from the page list");
     remove().click();
   }
@@ -617,11 +617,11 @@ test("Settings can retry worker initialization and restore the panel credentials
   await repo.appendEvent({ type: "started", protocolVersion: 1, turnId: turn.id, sessionId: turn.sessionId,
     requestId: turn.requestId, eventSeq: turn.eventSeq + 1, at: Date.now() });
   const panel = await fixture.openPanel(true);
-  await panel.menuAction("设置");
-  await until(() => !!panel.button("重新检查连接"), "retry shown in Settings");
+  await panel.menuAction("Settings");
+  await until(() => !!panel.button("Check connection"), "retry shown in Settings");
   unavailable = false;
-  panel.button("重新检查连接").click();
-  await until(() => !panel.button("重新检查连接") && !panel.prompt().disabled, "execution and draft restored");
+  panel.button("Check connection").click();
+  await until(() => !panel.button("Check connection") && !panel.prompt().disabled, "execution and draft restored");
   assert.equal((await repo.getTurn(turn.id))?.status, "interrupted");
   panel.document.querySelector<HTMLButtonElement>(".settings-view .back-button")!.click();
   await panel.fill("Credentials restored");
@@ -636,12 +636,12 @@ test("suggestions and reusing question text only edit drafts, and never overwrit
   const { fixture, fetch } = await setup(t);
   const panel = await fixture.openPanel();
   await sharedPageVisible(panel, "A");
-  panel.button("解释关键概念").click();
-  await until(() => panel.prompt().value.includes("关键概念") && panel.focused === panel.prompt(), "suggestion entered");
+  panel.button("Explain key ideas").click();
+  await until(() => panel.prompt().value.includes("key ideas") && panel.focused === panel.prompt(), "suggestion entered");
   assert.equal(fixture.dialogs, 0);
   assert.equal(fetch.mock.callCount(), 0);
   await complete(panel, chatA);
-  const reuse = panel.document.querySelector<HTMLButtonElement>('button[aria-label="复用问题文字"]')!;
+  const reuse = panel.document.querySelector<HTMLButtonElement>('button[aria-label="Reuse question"]')!;
   reuse.click();
   await until(() => panel.prompt().value === chatA, "previous question became a draft");
   await panel.fill("Keep this follow-up");
@@ -656,10 +656,10 @@ test("history search clears before closing, opens a result by keyboard and prese
   const { fixture, fetch } = await setup(t);
   const panel = await fixture.openPanel();
   await complete(panel, chatA);
-  panel.document.querySelector<HTMLButtonElement>('.chat-header-actions [aria-label="新建对话"]')!.click();
+  panel.document.querySelector<HTMLButtonElement>('.chat-header-actions [aria-label="New chat"]')!.click();
   await until(() => !panel.document.querySelector(".turn") && !panel.prompt().disabled, "new chat restored");
   await panel.fill("Draft B");
-  panel.document.querySelector<HTMLButtonElement>('.chat-header-actions [aria-label="历史对话"]')!.click();
+  panel.document.querySelector<HTMLButtonElement>('.chat-header-actions [aria-label="Chat history"]')!.click();
   await until(() => panel.document.querySelectorAll(".history-item").length === 2, "draft and saved session listed");
   const field = panel.document.querySelector<HTMLInputElement>(".history-search input")!;
   assert.equal(panel.focused, field, "history is ready to search as soon as it opens");
@@ -677,11 +677,11 @@ test("history search clears before closing, opens a result by keyboard and prese
   assert.ok(panel.document.querySelector(".chat-view[hidden]"));
   pressKey(field, "Enter");
   await until(() => panel.document.querySelector(".prompt")?.textContent === chatA && !panel.prompt().disabled, "result reopened");
-  await panel.menuAction("全部历史");
+  await panel.menuAction("All history");
   await until(() => !!panel.document.querySelector(".history-item"), "library reopened");
   panel.document.querySelector<HTMLButtonElement>('.history-item[aria-current="true"]')!.click();
   await until(() => panel.focused === panel.prompt() && !panel.prompt().disabled, "reselecting the current chat focuses the composer");
-  await panel.menuAction("全部历史");
+  await panel.menuAction("All history");
   panel.document.querySelector<HTMLButtonElement>(".history-item")!.click();
   await until(() => panel.prompt().value === "Draft B", "preserved draft restored");
   assert.equal(fetch.mock.callCount(), 1);
@@ -741,11 +741,11 @@ test("Escape dismisses open controls and ignores composition before stopping a r
   const trigger = panel.document.querySelector<HTMLButtonElement>(".chat-menu-trigger")!;
   trigger.click();
   await until(() => trigger.getAttribute("aria-expanded") === "true", "menu opened");
-  pressKey(panel.button("设置"), "Escape");
+  pressKey(panel.button("Settings"), "Escape");
   await until(() => trigger.getAttribute("aria-expanded") === "false", "menu dismissed");
   assert.equal(panel.focused, trigger);
   pressKey(panel.prompt(), "Escape", true);
-  await panel.menuAction("设置");
+  await panel.menuAction("Settings");
   await until(() => !!panel.document.querySelector(".running-notice"), "settings kept the turn alive");
   pressKey(panel.document.querySelector(".settings-header .back-button")!, "Escape");
   await until(() => !panel.document.querySelector(".chat-view[hidden]"), "back in chat");

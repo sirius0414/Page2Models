@@ -28,17 +28,17 @@ export function Question({ text, editing, hasDraft, onReuse }: {
   }, [text]);
 
   return <div className="user-message">
-    <span className="sr-only">你：</span>
+    <span className="sr-only">You</span>
     <div className="question-bubble" data-toggled={expanded !== undefined}>
       <div id={id} className="prompt" ref={content} data-collapsed={long && !expanded}>{text}</div>
       {long && <button className="question-toggle" type="button" aria-expanded={!!expanded}
         aria-controls={id} onClick={() => setExpanded(!expanded)}>
-        {expanded ? "收起问题" : "展开全文"}<Icon name="chevron" />
+        {expanded ? "Show less" : "Show more"}<Icon name="chevron" />
       </button>}
     </div>
     <div className="prompt-actions">
-      <CopyButton text={text} label="复制问题" />
-      <button className="icon-button" aria-label="复用问题文字" title={hasDraft ? "请先处理当前草稿" : "将问题文字填入草稿"}
+      <CopyButton text={text} label="Copy question" />
+      <button className="icon-button" aria-label="Reuse question" title={hasDraft ? "Finish or clear your draft first" : "Add the question text to your draft"}
         disabled={!editing || hasDraft} onClick={() => onReuse(text)}><Icon name="edit" /></button>
     </div>
   </div>;

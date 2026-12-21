@@ -9,24 +9,25 @@ const session = (title: string, ago: number): Conversation => ({
   binding: { modelId: "Swift-2", accountRegistrationId: "account", connectionRevisionId: "connection" },
 });
 const items = [
-  session("一个新问题", 0), session("新的阅读提纲", 0), session("代码", 1),
-  session("跨年对比", 2), session("周报", 6), session("上周的提纲", 7),
-  { id: "draft", title: "还没写完" },
+  session("A new question", 0), session("New reading outline", 0), session("Code", 1),
+  session("Across years", 2), session("Weekly report", 6), session("Last week’s outline", 7),
+  { id: "internal-draft-id", title: "Work in progress" },
 ];
 
 test("history uses local calendar days across the year boundary, and separates unsent drafts", () => {
   const grouped = groupConversations(items, "", now);
   assert.deepEqual(grouped.map(([name, rows]) => [name, rows.map(row => row.id)]), [
-    ["未发送草稿", ["draft"]], ["今天", ["一个新问题", "新的阅读提纲"]], ["昨天", ["代码"]],
-    ["近 7 天", ["跨年对比", "周报"]], ["更早", ["上周的提纲"]],
+    ["Unsent draft", ["internal-draft-id"]], ["Today", ["A new question", "New reading outline"]], ["Yesterday", ["Code"]],
+    ["Last 7 days", ["Across years", "Weekly report"]], ["Earlier", ["Last week’s outline"]],
   ]);
 });
 
 test("history filters title and model together, never matching internal identifiers", () => {
   const search = (query: string) => groupConversations(items, query, now).flatMap(([, rows]) => rows.map(item => item.id));
-  assert.deepEqual(search("  提纲 SWIFT-2 "), ["新的阅读提纲", "上周的提纲"]);
-  assert.deepEqual(search("未发送"), ["draft"]);
-  assert.deepEqual(search("draft"), []);
+  assert.deepEqual(search("  outline SWIFT-2 "), ["New reading outline", "Last week’s outline"]);
+  assert.deepEqual(search("Unsent"), ["internal-draft-id"]);
+  assert.deepEqual(search("draft"), ["internal-draft-id"]);
+  assert.deepEqual(search("internal-draft-id"), []);
   assert.deepEqual(search("account"), []);
   assert.deepEqual(search("connection"), []);
 });

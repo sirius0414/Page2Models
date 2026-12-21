@@ -11,7 +11,7 @@ const url = "https://docs.example.test/guide";
 const material = await createMaterialSnapshot({
   kind: "page", capturedAt: 1, text: "This is the saved version.",
   source: { title: "Saved guide", url, documentKey: url, documentId: "fixture-doc", tabId: 1, frameId: 0, navigationEpoch: 1 },
-  scope: { kind: "main", complete: true, description: "正文" },
+  scope: { kind: "main", complete: true, description: "Page text" },
 });
 const attachment: ContextItem = { kind: "text", id: "demo-file", title: "Notes.txt" };
 
@@ -28,7 +28,7 @@ test("answer citations resolve only local records and preserve code, historical 
   })));
   assert.deepEqual([...document.querySelectorAll("button.answer-reference")].map(node => node.textContent), ["[S2]", "[A1]", "[S2]", "[A1]"]);
   assert.equal(document.querySelectorAll("a[href*=untrusted]").length, 0);
-  assert.match(document.querySelector('[title*="未与本轮"]')!.textContent!, /来源未核对/);
+  assert.match(document.querySelector('[title*="does not match a source"]')!.textContent!, /unverified source/);
   assert.equal(document.querySelector("a")!.textContent, "prior:S2");
   assert.deepEqual([...document.querySelectorAll("code")].map(node => node.textContent), ["[S2]", "[A1]"]);
 });
@@ -56,7 +56,7 @@ test("clicking an attachment citation loads its bytes on demand and returns focu
     await act(async () => page.click());
     assert.equal(document.querySelector("dialog[open] pre")?.textContent, material.text);
     assert.equal(reads, 0);
-    await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="关闭预览"]')!.click());
+    await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Close preview"]')!.click());
     assert.equal(focused, page);
     await act(async () => file.click());
     assert.equal(reads, 1);
@@ -76,5 +76,5 @@ test("unverified attachment labels cannot open external links", () => {
   })));
   assert.equal(document.querySelectorAll("a,button").length, 0);
   assert.deepEqual([...document.querySelectorAll('span[title]')].map(node => node.textContent),
-    labels.map(label => label + "（来源未核对）"));
+    labels.map(label => label + " (unverified source)"));
 });

@@ -4,10 +4,10 @@ export type SettingsPage = "home" | "connections" | "permissions" | "help";
 
 /** Shared headings and introductions, checked against every settings route. */
 export const settingsPages = {
-  home: { title: "设置", description: "选择模型服务并管理网页访问。" },
-  connections: { title: "连接与模型", description: "管理模型服务，为新对话选择默认连接。" },
-  permissions: { title: "网页权限", description: "管理当前文档与已记住的站点。" },
-  help: { title: "帮助与高级", description: "使用说明、快捷键与故障排查。" },
+  home: { title: "Settings", description: "Choose a provider and manage page access." },
+  connections: { title: "Connections and models", description: "Manage providers and set a default for new chats." },
+  permissions: { title: "Page access", description: "Manage access to this document and remembered sites." },
+  help: { title: "Help and advanced", description: "Tips, shortcuts and troubleshooting." },
 } satisfies Record<SettingsPage, { title: string; description: string }>;
 
 /** Route actionable failures without interpreting translated notice text. */

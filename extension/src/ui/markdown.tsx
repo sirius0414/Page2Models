@@ -18,7 +18,7 @@ export function safeMarkdownUrl(value: string): string {
 }
 
 /** Copy supplied text and ignore attempts invalidated by new text or unmounting. */
-export function CopyButton({ text, label = "复制回答" }: { text: string; label?: string }) {
+export function CopyButton({ text, label = "Copy answer" }: { text: string; label?: string }) {
   const [state, setState] = useState<"idle" | "copying" | "copied" | "failed">("idle");
   // Generation numbers stop slow clipboard responses from updating a newer button state.
   const attempt = useRef(0);
@@ -47,15 +47,15 @@ export function CopyButton({ text, label = "复制回答" }: { text: string; lab
 
   return <span className="copy-control">
     <button type="button" className="copy-button" data-state={state} title={label} disabled={!text || state === "copying"}
-      aria-label={state === "copied" ? `${label}：已复制` : label}
+      aria-label={state === "copied" ? `${label} · Copied` : label}
       onClick={() => void copy()}>
       <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
         {state === "copied" ? <path d="m4 10 4 4 8-8" /> : <><rect x="7" y="7" width="9" height="10" rx="2" /><path d="M5 13H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h8a1 1 0 0 1 1 1v1" /></>}
       </svg>
-      <span>{state === "copied" ? "已复制" : state === "copying" ? "复制中" : label}</span>
+      <span>{state === "copied" ? "Copied" : state === "copying" ? "Copying" : label}</span>
     </button>
     <span className={state === "failed" ? "copy-error" : "sr-only"} role="status">
-      {state === "failed" ? "复制失败，请选中文本复制。" : state === "copied" ? "已复制到剪贴板" : ""}
+      {state === "failed" ? "Could not copy. Select the text and copy it manually." : state === "copied" ? "Copied to clipboard" : ""}
     </span>
   </span>;
 }
@@ -85,7 +85,7 @@ const components: Components = {
     const target = typeof label === "string" ? actions?.sources.get(label) : undefined;
     if (!actions || !target) return <span>{children}</span>;
     return <button type="button" className="answer-reference" title={target.title} aria-haspopup="dialog"
-      aria-label={`查看引用 ${label} · ${target.title}`} onClick={event => actions.open(String(label), event.currentTarget)}>{children}</button>;
+      aria-label={`View citation ${label} · ${target.title}`} onClick={event => actions.open(String(label), event.currentTarget)}>{children}</button>;
   },
   a({ href, children, title, ...props }) {
     const prefix = useContext(FootnotePrefix);
@@ -97,7 +97,7 @@ const components: Components = {
     // Source-shaped labels require both the recorded label and normalized URL to match.
     if (props.className !== "web-citation" && (unverifiedAttachment || sources && /^(?:[^\s:]+:)?[SE][1-9]\d*$/.test(label) && !sources.some(source => {
       try { return source.label === label && new URL(source.url).href === new URL(safe).href; } catch { return false; }
-    }))) return <span title="此引用未与本轮实际使用的来源匹配">{children}（来源未核对）</span>;
+    }))) return <span title="This citation does not match a source used in this turn">{children} (unverified source)</span>;
     const local = safe.startsWith("#");
     return <a href={safe} title={title} className={props.className} target={local ? undefined : "_blank"} rel={local ? undefined : "noopener noreferrer"}
       id={props.id} aria-label={props["aria-label"]}
@@ -112,8 +112,8 @@ const components: Components = {
   img({ src, alt }) {
     const href = typeof src === "string" ? safeMarkdownUrl(src) : "";
     return href && !href.startsWith("#")
-      ? <a className="markdown-image-link" href={href} target="_blank" rel="noopener noreferrer">图片：{alt || "打开图片"}</a>
-      : <span className="markdown-image-link">图片：{alt || "链接不可用"}</span>;
+      ? <a className="markdown-image-link" href={href} target="_blank" rel="noopener noreferrer">Image · {alt || "Open image"}</a>
+      : <span className="markdown-image-link">Image · {alt || "Link unavailable"}</span>;
   },
   // Read literal fenced-code text from the AST for faithful display and clipboard contents.
   pre({ node, children }) {
@@ -123,13 +123,13 @@ const components: Components = {
     const classes = Array.isArray(code.properties.className) ? code.properties.className : [];
     const language = String(classes.find(value => String(value).startsWith("language-")) ?? "").slice(9, 49);
     return <div className="code-block">
-      <div className="code-toolbar"><span className="code-language">{language || "代码"}</span><CopyButton text={text} label="复制代码" /></div>
-      <pre tabIndex={0} aria-label={language ? `${language} 代码` : "代码"}><code>{text}</code></pre>
+      <div className="code-toolbar"><span className="code-language">{language || "Code"}</span><CopyButton text={text} label="Copy code" /></div>
+      <pre tabIndex={0} aria-label={language ? `${language} code` : "Code"}><code>{text}</code></pre>
     </div>;
   },
   // Wide tables scroll in a keyboard-focusable region instead of widening the panel.
   table({ children }) {
-    return <div className="markdown-table-scroll" tabIndex={0} role="region" aria-label="表格，可横向滚动"><table>{children}</table></div>;
+    return <div className="markdown-table-scroll" tabIndex={0} role="region" aria-label="Table, scroll horizontally"><table>{children}</table></div>;
   },
 };
 const plugins = [remarkGfm];
@@ -184,6 +184,6 @@ export const MarkdownAnswer = memo(function MarkdownAnswer({ text, streaming, so
   if (localCitations?.sources.size) transforms.push([placeLocalCitations, localCitations.sources]);
   return <FootnotePrefix.Provider value={prefix}><SourceReferences.Provider value={sourceReferences}><LocalCitations.Provider value={localCitations}>
     <div className="markdown-body" ref={body}><ReactMarkdown remarkPlugins={plugins} components={components} rehypePlugins={transforms}
-      skipHtml urlTransform={safeMarkdownUrl} remarkRehypeOptions={{ clobberPrefix: prefix, footnoteLabel: "注释", footnoteBackLabel: "返回引用" }}>{text}</ReactMarkdown></div>
+      skipHtml urlTransform={safeMarkdownUrl} remarkRehypeOptions={{ clobberPrefix: prefix, footnoteLabel: "Footnotes", footnoteBackLabel: "Back to reference" }}>{text}</ReactMarkdown></div>
   </LocalCitations.Provider></SourceReferences.Provider></FootnotePrefix.Provider>;
 });

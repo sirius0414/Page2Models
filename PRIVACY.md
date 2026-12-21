@@ -1,43 +1,49 @@
-# Page2Models 隐私政策
+# Page2Models privacy policy
 
-本政策适用于通过 Chrome 商店安装或在本地加载的 Page2Models 扩展，更新于 2026 年 12 月 13 日。[公开隐私政策](https://github.com/sirius0414/Page2Models/blob/main/PRIVACY.md)
+This policy covers the Page2Models extension installed from the Chrome Web Store or loaded locally. Last updated December 13, 2026. [Online copy](https://github.com/sirius0414/Page2Models/blob/main/PRIVACY.md)
 
-## 网页和问题发送给谁
+## Who receives your questions
 
-Page2Models 让你在浏览器侧栏里向自己选择的 Responses API 服务提问。扩展开发者不运营中转服务器。添加连接时，你可以手动填写模型 ID。若点击「获取模型列表」，扩展会在获得主机访问权限后，向你填写的 API 根地址下的 `/models` 发送请求，请求头中包含 API Key。提问时，扩展也使用该连接的密钥向服务进行身份验证。你选择的服务可以看到请求和你的网络地址，其使用、收费、日志和留存规则由该服务决定。
+Page2Models connects directly to the Responses API provider you choose. The developer does not operate a relay server. You can enter a model ID manually. If you select **Load models**, the extension requests host access and sends your API key in the request headers to `/models` under your configured base URL. It also uses the connection’s key to authenticate questions. The provider can see your requests and network address. Its own terms, fees, logging and retention policies apply.
 
-扩展在侧栏中列出当前窗口可选网页的标题和网址。勾选清单随对话保存，已授权网页的站点图标可以显示当前对话的标记。在已授权的活动页划选文字会在侧栏预览原文，固定后会加入草稿。框选截图期间，扩展在内存中短暂读取活动标签的可见画面，将用户选定的裁图区加入草稿。文件选择器仅导入你选择的文件。
+## Pages, selections and files
 
-需要确认时，侧栏会列出本轮网页、引用、附件和接收服务。确认后，扩展将问题、所选网页的可读正文、完整网址（可能包含查询参数和片段）、标题、重点选区、裁图、所附文件及相关历史发送给接收服务。打开旧对话即可使用本机已有快照。取消勾选影响本轮网页读取，旧轮次已发送的材料仍可能作为对话历史提交。页面切换、划词预览、框选及添加文件期间，内容留在浏览器。
+The sidebar lists the titles and URLs of eligible tabs in the current window and saves your selections with the chat. Authorized tabs can show a chat marker on the site icon. Selecting text on an authorized active page previews it locally. Pinning a selection adds it to the draft. When you capture an area, the extension briefly holds an image of the visible tab in memory and adds the selected crop to your draft. The file picker imports only files you select.
 
-默认情况下，点击插件图标、使用插件快捷键或右键引用会允许扩展读取当前文档。刷新、导航或关闭页面后，这项临时授权失效。仅切换标签页不会自动授权新页面。打开侧栏不会把正文发送给模型服务。
+When confirmation is needed, the sidebar lists the pages, quotes, files and recipient. Sending shares your question, readable text from selected pages, full URLs (including any query strings and fragments), titles, selections, screenshots, attached files and relevant history with that provider. Reopening a chat can reuse local snapshots. Deselecting a page changes what is read now. Materials already sent can still be included as history. Switching tabs, previewing a selection, cropping and adding files keep the content in the browser.
 
-发送确认保存在本次浏览器会话的 `chrome.storage.session` 中，与接收服务的协议、主机名和端口（origin）绑定。首次确认分享主动打开插件的当前页后，在其他网站主动打开插件并向同一服务提问时，如果只分享当前页和该页的选区，点击发送会直接提交，无需逐页确认。在「设置 → 网页权限」关闭「打开插件时允许读取当前页」会清除这项跨网页确认。此开关保存在本机。
+By default, the toolbar icon, an extension shortcut or the context menu action to quote text grants access to the current document. Reloading, navigating away or closing the page ends this temporary access. Switching tabs alone grants no new access. Opening the sidebar sends no page text to the provider.
 
-单独确认过的文档仍可在本次浏览器会话内追问。如果确认时已选择「记住此站点」，同源页面也可沿用。多页提问逐页核对文档或站点授权。切换到尚未确认的服务、首次对该服务和分享范围使用 Think 托管搜索、分享本机快照、所选网页以外的引用或新增附件时，侧栏仍会显示确认清单。历史附件可随追问再次发送，仅含历史附件不会触发重复确认。
+## When confirmation is reused
 
-Fast 使用随请求提供的材料。Think 可请求所选 Responses 服务执行托管网页搜索，服务可能将为了检索而生成的查询提供给其搜索合作方。该服务也可请求扩展读取本会话已保存的材料摘录。打开回答中的来源链接时，浏览器会访问相应网站。
+The extension stores sending approvals in `chrome.storage.session` for the current browser session. Each approval is tied to the receiving service’s origin (scheme, host and port). After confirming a page where you opened the extension, you can send to that same provider on other sites without another prompt if you open the extension there and share only the current page and its selections. Turn off **Settings → Page access → Read the current page when I open the extension** to clear this cross-site approval. The setting is stored locally.
 
-「交接给 Agent」在本机生成交接包。你可以选择任务、选区引用、网页上下文和已完成的问答，并预览实际内容。附带问答时，交接包还会列出回答引用的托管搜索链接，完整网址可能包含查询参数和片段。
+You can ask follow-up questions about individually approved documents during the session. If you had selected **Remember this site** when confirming, pages from the same origin can reuse that approval. Multi-page requests check each document or site separately. You will still see a review when using an unapproved provider, using hosted search for the first time for that provider and scope, sharing local snapshots or quotes from other pages, or adding new attachments. Previous attachments can be sent again with follow-ups without triggering a new prompt by themselves.
 
-从对话菜单打开交接面板时，当前草稿的附件也会加入交接包。附带已完成问答时，交接包还可包含对应问答使用过的附件。附件信息包括标签、文件名、类型、大小和内容哈希。可读取的 UTF-8 文本、代码和 CSV 文件还会包含**文件正文**，即使未勾选「附带完整页面正文」。图片、裁图和 PDF 仅包含附件信息。请在复制或导出前检查预览，尤其留意文件中的凭据和私人信息。
+Fast uses the materials supplied with the request. Think can ask the provider to run hosted web searches. The provider may share generated queries with its search partners. It can also request excerpts of materials already saved in this chat. Opening a source link visits the corresponding website in your browser.
 
-只有点击「复制交接包」或「导出文件」时，扩展才会把预览内容以明文 Markdown 或 JSON 写入本机剪贴板或下载文件。导出过程不会调用模型 API。
+## Handoffs and exports
 
-## 本机保存和删除
+**Hand off to agent** prepares a local bundle. Choose the task, quotes, page context and completed questions and answers, then review the preview. When you include answers, the bundle lists their hosted search links. Full URLs may contain query strings and fragments.
 
-聊天、问题草稿、网页选择、正文快照、选区、裁图、文件附件、工具活动和回答保存在该浏览器配置的扩展数据库。记录内容使用 AES-GCM 加密，本机数据库保存不可导出的密钥。此保护针对静态数据；使用该浏览器配置和已解锁扩展的人仍可查看历史。连接配置和站点授权偏好也在设备上加密保存。索引用的随机标识、顺序号和开关等运行信息保存在本机。旧版本升级后会迁移已有记录；若浏览器中断迁移，下次打开面板会继续。Page2Models 不使用浏览器账户同步这些数据。
+Opening the handoff from the chat menu includes draft attachments. Including completed turns can also include their attachments. Metadata includes the label, file name, type, size and content hash. Readable UTF-8 text, code and CSV files include **the file contents** even if **Full page text** is off. Images, cropped screenshots and PDFs include metadata only. Check the preview for credentials and private information.
 
-API Key 默认只保存在可信扩展上下文可访问的浏览器会话存储。关闭侧栏后仍可使用，浏览器重启、扩展禁用或重新加载后需要重新输入。在「设置 → 连接与模型」勾选「记住这台设备」后，扩展会将所有连接的 API Key 加密保存在此浏览器的本机存储，供重启后使用。取消勾选会移除本机持久保存的密钥，保留本次会话的副本。在同一安装中升级会沿用此前的选择，只有已主动勾选的用户会继续持久保存密钥。
+Only **Copy handoff** or **Export file** writes the preview to the clipboard or a local download as plain-text Markdown or JSON. Exporting makes no model API request.
 
-你可以在连接设置清除密钥，也可以在网页权限中撤销站点授权。撤销授权后，原有历史摘录仍留在本机。从 Chrome 移除扩展会删除该扩展的本地资料。已发送到模型服务的数据，按该服务的政策处理；清理本机无法撤回已完成的传输。
+## Local storage and deletion
 
-## 数据用途
+Your browser profile’s extension database stores chats, drafts, page choices, snapshots, selections, screenshots, attachments, tool activity and answers. Record contents are encrypted with AES-GCM. The local database holds a non-exportable key. This protects data at rest. Someone using the same browser profile and unlocked extension can still read history. Connection settings and site access preferences are also encrypted on the device. Random index identifiers, sequence numbers and settings such as switches are stored locally. Upgrades migrate older records and resume interrupted migrations the next time the sidebar opens. Page2Models does not sync this data through your browser account.
 
-Page2Models 仅将上述数据用于用户主动使用的网页问答、引用定位、连接认证、本地历史和本机交接导出。开发者不收集遥测，不出售数据，不用于广告定向或信用评估，也不接收你的对话供人工查看。你可以自行选择反馈问题，请勿在公开反馈中粘贴密钥、私人页面或聊天内容。
+By default, API keys are kept in session storage accessible only to trusted extension contexts. Closing the sidebar preserves them. Restarting the browser, disabling the extension or reloading it can require reentry. Under **Settings → Connections and models**, selecting **Remember this device** stores encrypted keys for all connections in this browser so they can be restored after a restart. Turning it off removes persistent copies and keeps the current session’s copies. Updates to the same installation preserve your previous choice. Persistent storage requires opt-in.
 
-Page2Models 对通过 Chrome API 获取的信息的使用和转移遵守 [Chrome Web Store User Data Policy](https://developer.chrome.com/docs/webstore/program-policies/policies)，包括 Limited Use（有限使用）要求。
+You can clear an API key in connection settings and revoke site access under **Page access**. Revocation leaves saved excerpts on the device. Removing the extension from Chrome deletes its local data. Clearing local data cannot recall information already sent to a provider. That provider’s policies govern those copies.
 
-## 联系
+## How data is used
 
-可通过 [Page2Models 项目反馈页](https://github.com/sirius0414/Page2Models/issues) 联系维护者。公开反馈只需描述问题类型和所用版本。
+Page2Models uses this data only to answer your questions, locate sources, authenticate connections, maintain local history and prepare local handoffs. The developer collects no telemetry, does not sell information or use it for targeted advertising or credit assessments, and does not receive chats for human review. Please keep keys, private pages and chat contents out of public feedback.
+
+Page2Models’ use and transfer of information received from Chrome APIs adheres to the [Chrome Web Store User Data Policy](https://developer.chrome.com/docs/webstore/program-policies/policies), including the Limited Use requirements.
+
+## Contact
+
+Contact the maintainer through [Page2Models issues](https://github.com/sirius0414/Page2Models/issues). For a public report, describe the issue and include the version you used.

@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Page2Models",
   "version": "0.3.1",
-  "description": "在侧栏用自选 Responses API 阅读当前网页、解释选区并查看回答依据。",
+  "description": "Read pages, explain selected text and check sources in a sidebar with your own Responses API provider.",
   "homepage_url": "https://github.com/sirius0414/Page2Models",
   "minimum_chrome_version": "120",
   "permissions": [
@@ -45,14 +45,14 @@
         "default": "Alt+Shift+E",
         "mac": "Alt+Shift+E"
       },
-      "description": "打开 Page2Models 并聚焦输入框"
+      "description": "Open Page2Models and focus the message box"
     },
     "add-selection": {
       "suggested_key": {
         "default": "Alt+Shift+Q",
         "mac": "Alt+Shift+Q"
       },
-      "description": "将选区引用添加到 Page2Models"
+      "description": "Quote the selection in Page2Models"
     }
   },
   "icons": {

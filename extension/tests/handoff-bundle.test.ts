@@ -15,7 +15,7 @@ import { HandoffPanel } from "../src/ui/handoff-panel";
 
 const identity = { url: "https://docs.example.test/code", tabId: 5, frameId: 0 as const,
   documentId: "private-document-id", documentKey: "private-document-key", navigationEpoch: 4 };
-const page: PageInfo = { identity, title: "示例文档", origin: "https://docs.example.test", permission: "required", browserPermission: false };
+const page: PageInfo = { identity, title: "Sample document", origin: "https://docs.example.test", permission: "required", browserPermission: false };
 const literal = "    fn() {\n\t// ````\n``````\n## Page Context\n    }  \n";
 function material(id: string, kind: MaterialSnapshot["kind"], text: string): MaterialSnapshot {
   return { id, materialId: "logical-material", kind, source: { ...identity, title: page.title }, text,
@@ -23,14 +23,14 @@ function material(id: string, kind: MaterialSnapshot["kind"], text: string): Mat
     scope: { kind: kind === "page" ? "main" : "selection", complete: true, description: "exact reading scope" } };
 }
 const quote = material("version-quote", "selection", literal);
-const body = material("version-page", "page", "    正文 only 🌍");
+const body = material("version-page", "page", "    Body only 🌍");
 function turn(id: string, status: TurnRecord["status"] = "completed"): TurnRecord {
   return { id, status, requestId: "private-request", sessionId: "s", binding: {
     connectionRevisionId: "private-connection", accountRegistrationId: "private-account", modelId: "private-model",
   }, prompt: "question " + id, output: "answer " + id, materialIds: [quote.id, body.id], createdAt: 100, updatedAt: 101, eventSeq: 4 };
 }
 const completed = turn("one");
-const options = { format: "markdown" as const, task: "重写这个示例", includeDraftQuotes: true, includePageBody: true, includeHistory: true };
+const options = { format: "markdown" as const, task: "Rewrite this example", includeDraftQuotes: true, includePageBody: true, includeHistory: true };
 const input = { sessionId: "s", currentPage: { url: identity.url, title: page.title }, capturedPage: body,
   draftMaterials: [quote], savedMaterials: [body, quote], turns: [completed], now: 123, options };
 
@@ -209,9 +209,9 @@ test("only completed turns from this session can contribute answers, attachments
 });
 
 test("handoff retains only the selected answer's verified hosted links in JSON and Markdown", () => {
-  const text = "规则 🌐 本机文档 D";
+  const text = "Rules 🌐 Local document D";
   const result = { ...completed, mode: "think" as const, output: text };
-  const link = { type: "url_citation" as const, title: "本机文档 D", url: "https://docs.example.test/d?x=1#source",
+  const link = { type: "url_citation" as const, title: "Local document D", url: "https://docs.example.test/d?x=1#source",
     start_index: 5, end_index: Array.from(text).length };
   const state: AgentState = {
     sessionId: result.sessionId, turnId: result.id, tools: [], sources: [],
@@ -234,7 +234,7 @@ test("handoff retains only the selected answer's verified hosted links in JSON a
   ]);
   assert.doesNotMatch(exported, /private-|unlisted|password|javascript:|wrong-range|transcript|web_search_call/);
   const markdown = buildHandoffBundle({ ...payload, options: { ...settings, format: "markdown" } }).content;
-  assert.ok(markdown.includes(`W1 · 本机文档 D · <${link.url}> · Web citation`));
+  assert.ok(markdown.includes(`W1 · Local document D · <${link.url}> · Web citation`));
   assert.equal(markdown.split(link.url).length, 2);
   for (const excluded of [
     { options: { ...settings, includeHistory: false } }, { options: { ...settings, focusTurnId: "two" } },
@@ -252,7 +252,7 @@ document.oninput = null;
 Object.defineProperty(window.HTMLTextAreaElement.prototype, "defaultValue",
   Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!);
 const { createRoot } = await import("react-dom/client");
-const props = { sessionId: "s", draft: "未发送的任务", draftMaterials: [quote], turns: [completed],
+const props = { sessionId: "s", draft: "Unsent task", draftMaterials: [quote], turns: [completed],
   savedMaterials: [body, quote], currentPage: page, onBack() {} };
 
 async function panel(t: TestContext, overrides: Partial<React.ComponentProps<typeof HandoffPanel>> = {}) {
@@ -293,21 +293,21 @@ test("with no configured model, controls update the exact preview, character cou
   assert.equal(JSON.parse(ui.preview()).quotes[0].text, literal);
   assert.equal(JSON.parse(ui.preview()).pages[0].text, undefined);
   await act(async () => {
-    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!.set!.call(field, "更新后的任务");
+    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!.set!.call(field, "Updated task");
     field.dispatchEvent(new window.Event("input", { bubbles: true }));
   });
-  assert.equal(JSON.parse(ui.preview()).task, "更新后的任务");
-  await ui.check("附带选区引用", false);
-  await ui.check("附带已完成问答", true);
+  assert.equal(JSON.parse(ui.preview()).task, "Updated task");
+  await ui.check("Selected quotes", false);
+  await ui.check("Completed questions and answers", true);
   assert.deepEqual(JSON.parse(ui.preview()).quotes, []);
   assert.equal(JSON.parse(ui.preview()).turns[0].output, completed.output);
   assert.equal(JSON.parse(ui.preview()).pages[0].text, body.text);
-  await ui.check("附带完整页面正文", false);
+  await ui.check("Full page text", false);
   assert.equal(JSON.parse(ui.preview()).pages[0].text, undefined);
-  assert.equal(ui.host.querySelector(".handoff-stats")?.textContent, `0 段选区 · 1 页 · ${ui.preview().length.toLocaleString("zh-CN")} 字符`);
-  await ui.click("复制交接包");
+  assert.equal(ui.host.querySelector(".handoff-stats")?.textContent, `0 quotes · 1 page · ${ui.preview().length.toLocaleString("en-US")} characters`);
+  await ui.click("Copy handoff");
   assert.equal(copied, ui.preview());
-  assert.match(ui.host.textContent!, /已复制到剪贴板/);
+  assert.match(ui.host.textContent!, /Copied to clipboard/);
   let blob: Blob | undefined;
   let filename = "";
   t.mock.method(URL, "createObjectURL", (value: Blob) => { blob = value; return "blob:handoff"; });
@@ -315,20 +315,20 @@ test("with no configured model, controls update the exact preview, character cou
   t.mock.method(window.HTMLAnchorElement.prototype, "click", function(this: HTMLAnchorElement) {
     assert.equal(this.href, "blob:handoff"); filename = this.download;
   });
-  await ui.click("导出文件");
+  await ui.click("Export file");
   assert.match(filename, /\.json$/);
   assert.equal(await blob!.text(), copied);
   assert.equal(await revoked, "blob:handoff");
   denied = true;
   await ui.click("Markdown");
-  await ui.click("复制交接包");
-  assert.match(ui.host.textContent!, /复制失败/);
+  await ui.click("Copy handoff");
+  assert.match(ui.host.textContent!, /Could not copy/);
   await act(async () => {
     const escape = Object.assign(new window.Event("keydown", { bubbles: true }), { key: "Escape" });
     field.dispatchEvent(escape);
   });
   assert.equal(backs, 1);
-  await ui.click("返回对话");
+  await ui.click("Back to chat");
   assert.equal(backs, 2);
 });
 
@@ -347,11 +347,11 @@ test("gesture grants the displayed document, retries denial, and discards a late
   } });
   t.after(() => { Reflect.deleteProperty(globalThis, "chrome"); });
   const ui = await panel(t);
-  await ui.click("采集当前页加入交接包");
+  await ui.click("Add current page to handoff");
   assert.deepEqual(calls, ["permission", "discard_selection"]);
-  assert.match(ui.host.textContent!, /未获网页读取权限/);
+  assert.match(ui.host.textContent!, /Page access was denied/);
   granted = true; calls.length = 0;
-  await ui.click("采集当前页加入交接包");
+  await ui.click("Add current page to handoff");
   assert.deepEqual(calls, ["permission", "grant", "capture"]);
   assert.ok(ui.preview().includes(body.text));
   const allowed = { ...page, permission: "document" as const, browserPermission: true };
@@ -360,7 +360,7 @@ test("gesture grants the displayed document, retries denial, and discards a late
   let finish!: (value: MaterialSnapshot) => void;
   capture = () => new Promise(resolve => { finish = resolve; });
   calls.length = 0;
-  await ui.click("采集当前页加入交接包");
+  await ui.click("Add current page to handoff");
   assert.deepEqual(calls, ["capture"]);
   await ui.render({ currentPage: { ...allowed, identity: { ...identity, navigationEpoch: identity.navigationEpoch + 1 } } });
   assert.ok(!ui.preview().includes(body.text));
@@ -368,7 +368,7 @@ test("gesture grants the displayed document, retries denial, and discards a late
   await act(async () => finish(body));
   assert.ok(!ui.preview().includes(body.text));
   capture = async () => body;
-  await ui.click("采集当前页加入交接包");
+  await ui.click("Add current page to handoff");
   assert.ok(ui.preview().includes(body.text));
   await ui.render({ sessionId: "new-session", currentPage: allowed });
   assert.ok(!ui.preview().includes(body.text));
@@ -447,7 +447,7 @@ test("a late draft attachment read cannot enter another session's export", async
     contentHash: "a".repeat(64), capturedAt: 5, mimeType: "text/plain" }];
   let finish!: (dataUrl: string) => void;
   const ui = await panel(t, { draftAttachments, loadAttachmentDataUrl: () => new Promise(resolve => { finish = resolve; }) });
-  assert.match(ui.host.textContent!, /正在读取文本附件/);
+  assert.match(ui.host.textContent!, /Reading text attachments/);
   await ui.render({ sessionId: "other", draftAttachments: [] });
   await act(async () => finish("data:text/plain;base64," + btoa("old draft")));
   assert.doesNotMatch(ui.preview(), /draft\.txt|old draft/);

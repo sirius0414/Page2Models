@@ -25,7 +25,7 @@ export const AnswerBody = memo(function AnswerBody({ turn, states, materials, de
       attachments={(turn.attachments ?? []).map(describe)}
       sourceReferences={sourceReferences(state, states, materials, turn.materialIds)} /> :
       streaming ? <div className="answer-skeleton" aria-hidden="true"><i /><i /><i /></div> :
-        turn.status === "completed" && <p className="answer-placeholder">本轮没有回答内容。</p>}
+        turn.status === "completed" && <p className="answer-placeholder">No answer for this turn.</p>}
     <TurnMaterials ids={turn.materialIds} materials={materials} />
     <TurnAttachments refs={turn.attachments} describe={describe} />
   </>;

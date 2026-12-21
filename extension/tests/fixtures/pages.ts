@@ -29,9 +29,9 @@ const newIdentity = (url: string, tabId: number): DocumentIdentity => ({
   url, tabId, frameId: 0, documentId: `synthetic-${crypto.randomUUID()}`, navigationEpoch: epoch++, documentKey: url,
 });
 const pages: Record<PageKey, SyntheticPage> = {
-  A: { identity: newIdentity("https://docs.fixture.test/a", 101), title: "合成文档 A · 函数", content: "SYNTHETIC_DOCUMENT_A\n\nfunction greet(name) {\n    return `Hello ${name}`;\n}\n\nFunctions accept arguments and return values.", public: true, browserPermission: true, closed: false },
-  B: { identity: newIdentity("https://private.fixture.test/b", 102), title: "合成私有文档 B · 授权", content: "SYNTHETIC_PRIVATE_DOCUMENT_B\n\nPrivate fixture content is readable only after document consent.", public: false, browserPermission: true, closed: false },
-  C: { identity: newIdentity("https://docs.fixture.test/c", 103), title: "合成文档 C · 类型", content: "SYNTHETIC_DOCUMENT_C\n\ntype Name = string;\nfunction describe(name: Name): string {\n    return name;\n}\n\nA type annotates an argument.", public: true, browserPermission: true, closed: false },
+  A: { identity: newIdentity("https://docs.fixture.test/a", 101), title: "Sample A · Functions", content: "SYNTHETIC_DOCUMENT_A\n\nfunction greet(name) {\n    return `Hello ${name}`;\n}\n\nFunctions accept arguments and return values.", public: true, browserPermission: true, closed: false },
+  B: { identity: newIdentity("https://private.fixture.test/b", 102), title: "Private sample B · Permissions", content: "SYNTHETIC_PRIVATE_DOCUMENT_B\n\nPrivate fixture content is readable only after document consent.", public: false, browserPermission: true, closed: false },
+  C: { identity: newIdentity("https://docs.fixture.test/c", 103), title: "Sample C · Types", content: "SYNTHETIC_DOCUMENT_C\n\ntype Name = string;\nfunction describe(name: Name): string {\n    return name;\n}\n\nA type annotates an argument.", public: true, browserPermission: true, closed: false },
 };
 const emit = () => { for (const listener of listeners) listener(); };
 /** Reject stale identities even when a synthetic tab still exists. */
@@ -79,7 +79,7 @@ async function capture(identity: DocumentIdentity, kind: "page" | "selection", s
   if (kind === "selection" && start === -1) throw new ExecutionError("page_selection_changed");
   const snapshot = await createMaterialSnapshot({
     kind, source: { ...structuredClone(identity), title: page.title }, text, capturedAt: Date.now(),
-    scope: { kind: kind === "selection" ? "selection" : "main", complete: true, description: kind === "selection" ? "合成页面中的选区" : "合成页面的可见主内容（离线 fixture）" },
+    scope: { kind: kind === "selection" ? "selection" : "main", complete: true, description: kind === "selection" ? "Selection on the sample page" : "Visible main content on the offline sample page" },
     ...(kind === "selection" ? { anchor: { exact: text, prefix: page.content.slice(Math.max(0, start - 64), start), suffix: page.content.slice(start + text.length, start + text.length + 64), start, end: start + text.length } } : {}),
   });
   // Snapshot hashing is asynchronous, so navigation or revoked consent must be checked again.
@@ -270,10 +270,10 @@ export async function returnToSource(raw: MaterialSnapshot): Promise<SourceLocat
   if (page) active = (Object.keys(pages) as PageKey[]).find(key => pages[key] === page)!;
   fixture.locations.push({ url: material.source.url, status }); event("locate", page, status); emit();
   const messages: Record<SourceLocationResult["status"], string> = {
-    located: "离线模拟：已返回来源并唯一匹配原文。", changed: "原文已变化，未高亮。请查看保存摘录。",
-    ambiguous: "原文有多个匹配位置，未猜测高亮。请查看保存摘录。", not_found: "未找到原文，未猜测高亮。请查看保存摘录。",
-    opened: "离线模拟：原标签已关闭，仅打开保存链接，尚未定位。", unsupported: "该页面不支持定位。请查看保存摘录。",
-    permission_required: "来源授权已失效，请重新授权；保存摘录仍可查看。",
+    located: "Offline demo. Found a single match on the source page.", changed: "The text changed. Check the saved excerpt.",
+    ambiguous: "Several passages match. Check the saved excerpt.", not_found: "Could not find the passage. Check the saved excerpt.",
+    opened: "Offline demo. The original tab closed. Opened the saved link without highlighting.", unsupported: "This page does not support highlighting. Check the saved excerpt.",
+    permission_required: "Source access expired. Grant access again or check the saved excerpt.",
   };
   return { status, message: messages[status] };
 }

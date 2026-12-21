@@ -10,7 +10,7 @@ export function TurnAttachments({ refs, describe }: {
   const [expanded, setExpanded] = useState(false);
   if (!refs?.length) return null;
   return <details className="turn-materials" onToggle={event => setExpanded(event.currentTarget.open)}>
-    <summary>本轮重点附件 · {refs.length}</summary>
+    <summary>Attachments · {refs.length}</summary>
     {expanded && <ContextTray items={refs.map(describe)} />}
   </details>;
 }

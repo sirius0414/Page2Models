@@ -69,7 +69,7 @@ export async function sidebarFixture(t: TestContext, h: Awaited<ReturnType<typeo
     else await until(() => !!prompt() && !prompt().disabled &&
       (!prompt().value || document.querySelector<HTMLButtonElement>("button.send-button")?.disabled === false), "panel restored");
     async function menuAction(label: string) {
-      document.querySelector<HTMLButtonElement>('[aria-label="更多对话选项"]')!.click();
+      document.querySelector<HTMLButtonElement>('[aria-label="More chat options"]')!.click();
       await until(() => !!button(label), "chat menu opened");
       button(label).click();
     }

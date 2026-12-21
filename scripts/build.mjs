@@ -50,7 +50,7 @@ files.set("THIRD-PARTY-NOTICES.txt", Buffer.from(notices.join("\n\n")));
 
 const policy = await readFile(join(root, "PRIVACY.md"), "utf8");
 const html = renderToStaticMarkup(createElement(Markdown, null, policy));
-files.set("privacy.html", Buffer.from('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Page2Models 隐私政策</title><style>:root{color-scheme:light dark}body{max-width:46rem;margin:3rem auto;padding:0 1.25rem;font:16px/1.75 system-ui,sans-serif}h1,h2{line-height:1.3}a{color:inherit;text-underline-offset:3px}</style><main>' + html + '</main></html>'));
+files.set("privacy.html", Buffer.from('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Page2Models Privacy Policy</title><style>:root{color-scheme:light dark}body{max-width:46rem;margin:3rem auto;padding:0 1.25rem;font:16px/1.75 system-ui,sans-serif}h1,h2{line-height:1.3}a{color:inherit;text-underline-offset:3px}</style><main>' + html + '</main></html>'));
 
 for (const name of ["app.js", "worker.js"]) {
   const code = Buffer.from(files.get(name)).toString();

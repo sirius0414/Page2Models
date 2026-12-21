@@ -26,13 +26,13 @@ test("body evidence resolves by immutable evidence ID, preserves historical labe
   assert.deepEqual(usedExternalSources(fast, [prior, fast]), [body]);
   assert.deepEqual(sourceReferences(fast, [prior, fast], [], []), [{ label: "prior:E2", url: body.finalUrl }]);
   const html = renderToStaticMarkup(React.createElement(ToolEvidence, { state: fast, states: [prior, fast] }));
-  assert.match(html, /已读取正文范围/); assert.match(html, /来自已完成历史轮次/);
-  assert.doesNotMatch(html, /尚未确认模型接收|E3/);
+  assert.match(html, /Text read/); assert.match(html, /From a previous turn/);
+  assert.doesNotMatch(html, /Delivery to model unconfirmed|E3/);
   // Prepared requests are not proof that the model received their sources.
   const prepared: AgentState = { ...prior, requests: prior.requests.map(request => ({ ...request, status: "prepared" })) };
   assert.deepEqual(usedExternalSources(prepared, [prepared]), []);
   const pendingHtml = renderToStaticMarkup(React.createElement(ToolEvidence, { state: prepared, states: [prepared] }));
-  assert.match(pendingHtml, /尚未确认模型接收/);
+  assert.match(pendingHtml, /Delivery to model unconfirmed/);
 });
 
 for (const protocol of ["responses", "siwc"] as const) test(`${protocol} citations reopen inline from history with per-part offsets and no fabricated body evidence`, async () => {
@@ -64,7 +64,7 @@ for (const protocol of ["responses", "siwc"] as const) test(`${protocol} citatio
   assert.match(html, /🌐规则已更新<a href="https:\/\/docs.example.org\/rules"[^>]*title="规则 &lt;2026&gt;"[^>]*target="_blank"[^>]*rel="noopener noreferrer"[^>]*>docs.example.org<\/a>，旧版仍可查/);
   assert.doesNotMatch(html, /javascript:/);
   const evidence = renderToStaticMarkup(React.createElement(ToolEvidence, { state: restoredState, states: [restoredState] }));
-  assert.ok(evidence.includes(`${protocol === "siwc" ? "OpenAI" : "模型服务"} · 打开搜索结果 · 已完成`));
+  assert.ok(evidence.includes(`${protocol === "siwc" ? "OpenAI" : "Provider"} · Open search result · Complete`));
   assert.ok(evidence.includes(citation.url));
-  assert.doesNotMatch(evidence, /已读取正文范围|查看保存摘录/);
+  assert.doesNotMatch(evidence, /Text read|View saved excerpt/);
 });

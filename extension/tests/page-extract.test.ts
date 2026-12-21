@@ -11,17 +11,17 @@ import { capture, dom, selectRange, selectSingleNode, url } from "./fixtures/pag
 const scope = { kind: "selection" as const, complete: true, description: "saved selection" };
 
 test("page capture preserves code indentation, headings, actual links and explicit scope", async () => {
-  dom('<nav>Navigation</nav><main><h1>API v2</h1><p>Hello <a href="/guide/ref">reference</a>.</p><pre><code>function x() {\n\treturn 1;\n  // 两格\n}</code></pre></main><footer>Footer</footer>');
+  dom('<nav>Navigation</nav><main><h1>API v2</h1><p>Hello <a href="/guide/ref">reference</a>.</p><pre><code>function x() {\n\treturn 1;\n  // Two spaces\n}</code></pre></main><footer>Footer</footer>');
   const value = capture(await pageDocumentAction({ action: "capture", mode: "page", expectedUrl: url }));
   assert.match(value.text, /# API v2/);
   assert.match(value.text, /\[reference\]\(https:\/\/docs\.example\.test\/guide\/ref\)/);
-  assert.match(value.text, /function x\(\) \{\n\treturn 1;\n  \/\/ 两格\n\}/);
+  assert.match(value.text, /function x\(\) \{\n\treturn 1;\n  \/\/ Two spaces\n\}/);
   assert.ok(!value.text.includes("Navigation"));
   assert.ok(!value.text.includes("Footer"));
   assert.equal(value.title, "Guide v2");
   assert.equal(value.scope.kind, "main");
   assert.equal(value.scope.complete, true);
-  assert.match(value.scope.description, /当前已加载/);
+  assert.match(value.scope.description, /loaded/);
   assert.equal(value.contentHash, createHash("sha256").update(value.text).digest("hex"));
 });
 

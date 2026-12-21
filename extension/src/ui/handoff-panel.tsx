@@ -57,8 +57,8 @@ export function HandoffPanel({ sessionId, currentPage, draft, draftMaterials, dr
       if (attempt.current === request) setCapturedPage(snapshot);
     } catch (error) {
       if (attempt.current === request) {
-        setCaptureError(error instanceof ExecutionError && error.code === "page_permission_denied" ? "未获网页读取权限，可再次采集并授权。"
-          : "未能采集，请核对当前页面后重试。");
+        setCaptureError(error instanceof ExecutionError && error.code === "page_permission_denied" ? "Page access was denied. Try again and allow access."
+          : "Could not capture the page. Check it and try again.");
       }
     } finally {
       if (attempt.current === request) setCapturing(false);
@@ -102,37 +102,37 @@ export function HandoffPanel({ sessionId, currentPage, draft, draftMaterials, dr
     if (event.key === "Escape" && !event.nativeEvent.isComposing) { event.preventDefault(); event.stopPropagation(); onBack(); }
   }}>
     <header className="app-header settings-header">
-      <button type="button" className="back-button" onClick={onBack}><Icon name="back" />返回对话</button>
-      <h1 id="handoff-title" ref={title} tabIndex={-1}>交接给 Agent</h1>
+      <button type="button" className="back-button" onClick={onBack}><Icon name="back" />Back to chat</button>
+      <h1 id="handoff-title" ref={title} tabIndex={-1}>Hand off to agent</h1>
     </header>
     <div className="handoff-scroll"><div className="handoff-content">
-      <label className="handoff-label" htmlFor="handoff-task">交给 Agent 的任务</label>
-      <textarea id="handoff-task" rows={3} value={task} placeholder="希望 Agent 接下来做什么？"
+      <label className="handoff-label" htmlFor="handoff-task">Task for the agent</label>
+      <textarea id="handoff-task" rows={3} value={task} placeholder="What should the agent do next?"
         onChange={event => setEditedTask(event.currentTarget.value)} />
       <fieldset className="handoff-materials">
-        <legend>交接内容</legend>
-        <label><input type="checkbox" checked={includeDraftQuotes} onChange={event => setQuotes(event.currentTarget.checked)} />附带选区引用</label>
-        <label><input type="checkbox" checked={includePageBody} onChange={event => setBody(event.currentTarget.checked)} />附带完整页面正文</label>
-        <label><input type="checkbox" checked={includeHistory} onChange={event => setHistory(event.currentTarget.checked)} />附带已完成问答</label>
+        <legend>Include in handoff</legend>
+        <label><input type="checkbox" checked={includeDraftQuotes} onChange={event => setQuotes(event.currentTarget.checked)} />Selected quotes</label>
+        <label><input type="checkbox" checked={includePageBody} onChange={event => setBody(event.currentTarget.checked)} />Full page text</label>
+        <label><input type="checkbox" checked={includeHistory} onChange={event => setHistory(event.currentTarget.checked)} />Completed questions and answers</label>
         {currentPage && <div className="handoff-capture">
           <strong>{currentPage.title || currentPage.origin}</strong><small>{currentPage.identity.url}</small>
           <button type="button" className="compact-button" aria-busy={capturing} disabled={capturing} onClick={() => void capture()}>
-            {capturing ? "正在采集…" : "采集当前页加入交接包"}</button>
-          <span role="status">{captureError || (capturedPage ? "已采集" : "")}</span>
+            {capturing ? "Capturing…" : "Add current page to handoff"}</button>
+          <span role="status">{captureError || (capturedPage ? "Captured" : "")}</span>
         </div>}
       </fieldset>
-      <div className="handoff-preview-heading"><h2 id="handoff-preview">交接包预览</h2>
-        <div className="mode-selector" role="group" aria-label="交接包格式">
+      <div className="handoff-preview-heading"><h2 id="handoff-preview">Handoff preview</h2>
+        <div className="mode-selector" role="group" aria-label="Handoff format">
           {(["markdown", "json"] as const).map(value =>
             <button key={value} type="button" aria-pressed={value === format} onClick={() => setFormat(value)}>{value === "json" ? "JSON" : "Markdown"}</button>)}
         </div>
       </div>
-      <p className="handoff-stats">{bundle.quoteCount} 段选区 · {bundle.pageCount} 页 · {bundle.charCount.toLocaleString("zh-CN")} 字符{loading ? " · 正在读取文本附件…" : files.length > 0 && ` · 已包含 ${attachmentTexts?.size ?? 0}/${files.length} 份文本附件正文`}</p>
+      <p className="handoff-stats">{bundle.quoteCount} {bundle.quoteCount === 1 ? "quote" : "quotes"} · {bundle.pageCount} {bundle.pageCount === 1 ? "page" : "pages"} · {bundle.charCount.toLocaleString("en-US")} characters{loading ? " · Reading text attachments…" : files.length > 0 && ` · Text attachments included ${attachmentTexts?.size ?? 0}/${files.length}`}</p>
       <pre tabIndex={0} aria-labelledby="handoff-preview">{bundle.content}</pre>
     </div></div>
     <footer className="handoff-footer">
-      {loading ? <button disabled>复制交接包</button> : <CopyButton text={bundle.content} label="复制交接包" />}
-      <button type="button" className="compact-button" disabled={loading} onClick={download}>导出文件</button>
+      {loading ? <button disabled>Copy handoff</button> : <CopyButton text={bundle.content} label="Copy handoff" />}
+      <button type="button" className="compact-button" disabled={loading} onClick={download}>Export file</button>
     </footer>
   </section>;
 }

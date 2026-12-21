@@ -361,21 +361,21 @@ export async function pageDocumentAction(input: PageDocumentAction): Promise<Pag
       selectedBoundary = { startContainer: range.startContainer, startOffset: range.startOffset, endContainer: range.endContainer, endOffset: range.endOffset, rangeText };
       if (text.length > maxChars) return fail("page_budget_exceeded");
       anchor = { exact: text, prefix: raw.text.slice(Math.max(0, sliced.start - 64), sliced.start), suffix: raw.text.slice(sliced.end, sliced.end + 64), start: sliced.start, end: sliced.end };
-      scope = { kind: "selection", complete: true, description: "用户明确选择的文字或代码；仅此摘录，未读取全文" };
+      scope = { kind: "selection", complete: true, description: "Only the text or code you selected. The rest of the page was not read." };
     } else {
       const serialized = serialize();
       text = serialized.text;
       if (!text) return fail("page_empty");
       const { omitted } = serialized;
       const missing = [];
-      if (omitted.embedded) missing.push(`${omitted.embedded} 处嵌入内容`);
-      if (omitted.collapsed) missing.push(`${omitted.collapsed} 处折叠区域`);
-      if (omitted.virtualized) missing.push(`${omitted.virtualized} 处虚拟化区域的未渲染内容`);
+      if (omitted.embedded) missing.push(`${omitted.embedded} embedded ${omitted.embedded === 1 ? "item" : "items"}`);
+      if (omitted.collapsed) missing.push(`${omitted.collapsed} collapsed ${omitted.collapsed === 1 ? "section" : "sections"}`);
+      if (omitted.virtualized) missing.push(`unrendered content in ${omitted.virtualized} virtualized ${omitted.virtualized === 1 ? "region" : "regions"}`);
       const scopeKind = root === document.body ? "body" : "main";
-      const label = scopeKind === "main" ? "当前已加载的主区域" : "当前已加载的页面可见";
+      const label = scopeKind === "main" ? "the loaded main section" : "the visible, loaded page";
       scope = missing.length
-        ? { kind: scopeKind, complete: false, omitted, description: `${label}文本与代码已读取；已略过 ${missing.join("、")}` }
-        : { kind: scopeKind, complete: true, description: `${label}文本与代码；已排除表单、隐藏内容与可识别的导航` };
+        ? { kind: scopeKind, complete: false, omitted, description: `Read text and code from ${label}. Skipped ${missing.join(", ")}.` }
+        : { kind: scopeKind, complete: true, description: `Read text and code from ${label}. Excluded forms, hidden content and recognized navigation.` };
     }
     // Hashing yields to the page, so revalidate both the URL and captured content afterward.
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));

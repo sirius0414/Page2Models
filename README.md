@@ -1,149 +1,122 @@
 # Page2Models
 
-**在网页旁边提问，带着上下文阅读。**
+**Ask questions about the page you’re reading, then check the answer against the source.**
 
-Page2Models 是面向技术文档阅读的浏览器 AI 助手。在侧栏中解释概念、理解代码、梳理长文，或围绕选中的段落追问。输入框左侧的「＋」可以选择本轮网页、框选截图或添加文件。选定的材料会随问题交给模型，回答后可以返回来源核对。
+Page2Models is a Chrome sidebar for reading technical documentation. Highlight a few lines of code, compare open tabs or ask for a guide to a long article. The extension connects directly to a Responses API provider you choose. It runs in the browser without a local server.
 
-扩展直接在浏览器中运行，连接你选择的模型服务，无需常驻本地服务。
+[Install](#install) · [Connect a model](#connect-a-model) · [Try the local demo](store/LISTING.md#reviewer-walkthrough) · [Privacy](PRIVACY.md) · [Development](extension/README.md)
 
-## 可以做什么
+![Page2Models explaining how an ETag avoids a second download, beside the HTTP caching demo](store/reading.png)
 
-- **选择网页背景**：新对话默认选择当前网页。从「＋」可以勾选多个标签页，对照阅读，也可以清空页面直接提问。
-- **选中重点再追问**：选中文字或代码，将其加入引用；模型结合整页背景理解你的关注点，代码缩进和来源一并保留。
-- **按需搜索补充资料**：使用 Think，让模型搜索、读取公开资料并继续回答；过程与来源可以查看。
-- **回到回答依据**：查看当前对话保存的材料和摘录，返回网页来源；能够可靠定位时高亮原文。
-- **连接自己的模型**：使用 API Key 连接自选 Responses API，为新对话选择默认连接与模型。
-- **接着上次读**：在本机保留历史、草稿和引用；支持 Markdown、代码复制、明暗主题及窄侧栏。
+## Install
 
-## Fast 与 Think
-
-每轮发送前都可以选择模式，同一个对话中也可以交替使用。
-
-| 模式 | 适合的任务 | 工作方式 |
-| --- | --- | --- |
-| **Fast**（默认） | 解释当前页面、理解代码、针对引用追问 | 结合所选网页、引用和已完成的对话历史直接回答，不额外搜索或调用资料读取工具。 |
-| **Think** | 查找补充资料、对照公开来源、深入研究问题 | 模型按需搜索、读取公开资料或本会话已保存的材料，再继续回答。 |
-
-点击 Fast / Think 旁的强度按钮，拖动滑块或点击刻度即可为下一轮选择「默认」「低」「中」「高」。默认档沿用模型自身的设置。同一对话会记住上次选择，切换 Fast / Think 也可以继续使用该档位。模型拒绝某个档位时可改选「默认」后重发。
-
-Think 通过所选 Responses 服务的托管网页搜索查找资料，也能读取本会话保存的材料。要使用它，需要端点和模型支持 `web_search` 与工具调用。服务商决定搜索费用，Fast 可独立使用。
-
-## 安装
-
-在项目根目录使用 Node.js 和 npm 构建：
+Build from the repository root with Node.js and npm.
 
 ```sh
 npm ci
 npm run build
 ```
 
-构建一次即可得到供本地加载的 `extension/dist/` 和内容相同的商店提交包 `release/Page2Models-0.3.1-chrome.zip`。
+1. Open `chrome://extensions` and enable **Developer mode**.
+2. Click **Load unpacked** and choose `extension/dist/`.
+3. Pin Page2Models to the toolbar. Open an HTML document and click the extension icon.
 
-1. 在 Chrome 打开 `chrome://extensions`，启用「开发者模式」。
-2. 点击「加载已解压的扩展程序」，选择 `extension/dist/`。
-3. 将 Page2Models 固定到工具栏，打开要阅读的网页，点击扩展图标进入侧栏。
+The same build creates `release/Page2Models-0.3.1-chrome.zip` for the Chrome Web Store. Node.js and npm are only needed for the build. The primary test environment is Chrome on macOS. Edge and Windows still need verification.
 
-Node.js 和 npm 仅用于构建，扩展运行时不需要启动本地进程。更新源码后，重新构建并在扩展管理页点击原安装项的「重新加载」。如果原来加载的是 `extension/dist-store/`，构建会同步更新这个已有目录。沿用原路径可保留该安装的历史、连接设置和密钥保存偏好。
+To update, rebuild and click **Reload** on the existing extension. Keep the same installation path to retain chats, connections and key storage preferences. The build also refreshes `extension/dist-store/` if that older directory exists. After a reload you may need to reenter session-only keys under **Settings → Connections and models**.
 
-重新加载扩展可能会清除仅在浏览器会话中保存的 API Key。未勾选「记住这台设备」时，如果侧栏提示恢复密钥，请在「设置 → 连接与模型」中打开原连接并重新输入。已在设备上加密保存的密钥可自动恢复。
+The bottom of **Settings** and the chat title tooltip show the version and first eight characters of the build hash. The terminal prints the full SHA-256. The hash covers the packaged files, including any uncommitted changes that affect the build.
 
-测试时，重新打开侧栏，在「⋯ → 设置」首页底部核对版本号和 8 位短哈希，也可将指针悬停在左上角的对话标题上。终端会打印相同的标识和完整的 SHA-256。哈希取自打包内容，未提交的改动只要进入构建产物，也会反映在标识里。
+## Connect a model
 
-当前以 Chrome / macOS 为主要验证环境，Edge 和 Windows 的兼容性仍待验证。
+1. Open **⋯ → Settings → Connections and models → Add connection**.
+2. Enter a name, API base URL and API key. Include the provider’s path prefix, for example `https://api.example.com/v1`. The extension appends `/models` for discovery and `/responses` for chat. Use HTTPS or a local HTTP service on `localhost` or `127.0.0.1`.
+3. Click **Load models**, grant browser access to the provider and choose a model that supports Responses. You can also enter a model ID manually.
+4. Select **Use by default for new chats** and click **Save connection**. Saving the settings does not test the model.
 
-## 开始使用
+Each chat keeps the connection and model used for its first message. To switch models, open a connection and choose **Edit as copy**. Leave the key blank to reuse an available key at the same API base URL. Choose or enter the new model, make it the default, select **Save as new connection** and start a new chat.
 
-### 1. 连接模型
+**API keys** last for the current browser session by default. Closing the sidebar keeps them available. Select **Remember this device** to encrypt all connection keys in this browser and restore them after a restart. Turning it off removes the persistent copies while keeping the session copies. Use a service that permits client access or an endpoint you control. Only give a key to its intended provider. See [API key safety](https://help.openai.com/en/articles/5112595-best-practices-for-api-key-safety).
 
-打开「设置 → 连接与模型 → 添加连接」，填写连接名称、API 根地址和 API Key。点击「获取模型列表」，按浏览器提示授权访问该服务，然后从列表中选一个支持 Responses API 的模型，点击「保存连接」。也可以直接填写服务商提供的模型 ID。
+## Ask your first question
 
-根地址应包含服务要求的路径前缀，例如 `https://api.example.com/v1`。扩展会在此地址后追加 `/models` 获取列表，提问时追加 `/responses`。支持 HTTPS，以及用户自管的本机回环 HTTP 服务。
+A new chat starts with the current page selected. Check the materials above the message box. A suggested question fills the draft so you can edit it before sending.
 
-API Key 默认保留到本次浏览器会话结束。关闭再打开侧栏仍可使用，浏览器重启后需要重新输入。在「设置 → 连接与模型」勾选「记住这台设备」，即可将所有连接的 API Key 加密保存在本机，供重启后使用。取消勾选会移除本机保存的密钥，保留本次会话的副本。请使用允许客户端接入的服务或自管端点，将密钥只交给签发它的服务。[API Key 使用建议](https://help.openai.com/en/articles/5112595-best-practices-for-api-key-safety)
+- **Focus on a passage.** Select text or code on an authorized page. The live preview follows your selection. Pin a quote, use the context menu or press the quote shortcut to keep multiple passages with their sources and indentation.
+- **Compare tabs.** Use **+** to select other pages, or clear the page list to ask a standalone question.
+- **Add a screenshot or file.** Choose **Capture area** to drag and resize a rectangle. Press Esc to save the selected area. **Upload files** accepts images, PDFs, UTF-8 text, code and CSV. Each file can be up to 8 MiB. The combined limit is 16 MiB, including files from history. Image and PDF support depends on the model.
+- **Send and verify.** Press Enter or click **Send message**. On the first send, check the full URLs, quotes, attachments and recipient. Cancel to keep editing. After the answer arrives, open a source to see the saved excerpt. Page2Models highlights the passage when it can identify a unique match.
 
-要更换模型，打开已有连接，点击「修改并另存连接」。如果 API 根地址不变且密钥仍可用，API Key 留空即可沿用原密钥。点击「获取模型列表」选择模型，或手动填写模型 ID。勾选「设为新对话默认连接」，点击「保存为新连接」。
+Try asking “Why does this function need that parameter?” or “Which steps do these two guides disagree on?”
 
-新建对话即可使用默认模型。每个对话在首次发送时绑定连接与模型，已有对话继续使用原配置。
+### Fast and Think
 
-### 2. 提出第一个问题
+Choose a mode before each message. You can switch modes within the same chat.
 
-1. 打开一篇公开的 HTML 文档，在 Page2Models 侧栏输入问题。新对话会根据所选网页、选区或附件显示提问建议。点击建议只会填入草稿，可以编辑后再发送。
-2. 输入框上方会列出本轮网页。已授权的活动网页支持划词即时预览，改选会替换预览。点「固定」、使用右键菜单或引用快捷键可保留多个片段。
-3. 点击「＋」可勾选其他标签页、框选网页区域或从设备添加图片、PDF、UTF-8 文本、代码及 CSV。拖动选框边缘可调整范围，按 Esc 保存已框选的区域。单个文件上限 8 MiB，同次请求中的附件（含历史）合计上限 16 MiB。模型服务需要支持所用图片或 PDF 格式。
-4. 点击「发送」或按 Enter。首次发送时请核对完整网址、重点引用、附件和模型服务，取消后可继续修改草稿。
+| Mode | When to use it | How it works |
+| --- | --- | --- |
+| **Fast** (default) | Explain a page, review code or follow up on a quote | Answers from your selected materials and completed chat history without calling tools. |
+| **Think** | Look up background information or compare public sources | Lets the model use hosted web search and request excerpts from materials already saved in this chat. |
 
-例如：
+For Think, open **Tools and endpoint** in the connection form and enable **This provider supports hosted web search via Responses**. The endpoint and model must support `web_search` and tool calls. Confirm the search disclosure when prompted. The provider runs searches and may charge for them. Page2Models displays reported activity and citations without fetching the returned links itself. See [Responses web search](https://developers.openai.com/api/docs/guides/tools-web-search).
 
-> 用一个具体例子解释当前页面介绍的概念。
->
-> 这段代码为什么需要这个参数？请结合上下文说明。
->
-> 帮我梳理这篇文档的使用步骤和注意事项。
+Use the reasoning control beside Fast and Think to choose **Default**, **Low**, **Medium** or **High**. Drag the slider or select a level. The chat remembers your choice across modes. Default uses the model’s own setting. If the provider rejects a level, restore your question and try Default.
 
-从右上角「⋯」进入旧对话，可恢复各自勾选的网页。仍打开的已授权网页会显示标签图标色点。已关闭或重载的文档优先使用该会话保存的快照，点击「重新打开并更新」可在下一轮读取新版。仅勾选过、尚未保存正文的网页会提示重新打开或移除。
+## Continue reading
 
-默认按页面独立保存对话。用「＋」勾选其他标签页时，切到该页可以继续当前对话。取消勾选或移除该页后，会恢复临时共享前的会话归属。想在同一窗口的所有标签页使用当前对话，可在「设置 → 帮助与高级」选择「全局常驻」。
+Open **Chat history** or choose a recent chat under **⋯** to restore its page list. Open, authorized tabs can show a colored dot on their icons. A closed or reloaded page uses its saved snapshot when available. Choose **Reopen and refresh** to read a newer version on the next turn. Reopen or remove pages that have no snapshot.
 
-在新页面点击「继续」或选择其他历史对话，会把当前页、问题、引用和附件带入所选对话，原草稿仍可从历史找回。两边都有未发送的问题时，会保留原有文字并在下方追加新问题。带入问题、引用或附件时，会沿用这份新草稿的回答模式和思考强度。发送前请核对合并后的内容及目标对话绑定的服务。
+By default, each page has its own chat. Selecting another tab with **+** temporarily shares the current chat with that tab. Removing it restores the tab’s previous chat. To keep the same chat throughout a window, select **Settings → Help and advanced → Keep chat across tabs**.
 
-在网页上点击插件图标、使用快捷键或右键引用，默认允许读取当前页。首次确认向某个服务分享当前页后，本次浏览器会话中，即使换了网站，只要你在新页面上主动打开插件，只分享当前页和它的选区，就能直接向该服务提问。打开插件本身不会向服务发送网页内容。
+On a new page, **Continue** or **Choose another chat** carries the page, question, quotes and attachments into the chosen chat. The original draft remains available in history. If both drafts contain questions, the new text follows the existing text. Bringing in a question, quote or file also carries over the new draft’s mode and reasoning effort. Check the combined draft and the destination provider before sending.
 
-换用新服务、首次启用 Think 托管搜索、分享本机快照、独立引用或新增文件时，仍会显示确认清单。多页提问按各文档或已记住的站点分别检查授权。历史附件可随追问再次发送，仅含历史附件不会触发重复确认。
+If generation stops, fails or is interrupted, choose **Restore question** when the draft is empty. This moves the question, quotes, attachments, mode and reasoning effort back into the draft and removes the incomplete turn from history. Edit and send when ready.
 
-### 3. 开启 Think
+### Controls
 
-在自定义连接的「工具能力与请求地址」中勾选「此服务支持 Responses 托管网页搜索」。返回对话，选择 Think，核对发送提示并确认。搜索在模型服务端执行，扩展仅保留服务返回的活动和引用。若服务或模型不支持该能力，可换用 Fast。[Responses 网页搜索](https://developers.openai.com/api/docs/guides/tools-web-search)
-
-### 常用操作
-
-| 操作 | 入口或快捷键 |
+| Action | Shortcut or location |
 | --- | --- |
-| 引用选中内容 | 右键菜单，或 `Alt + Shift + Q`；macOS 为 `Option + Shift + Q` |
-| 聚焦侧栏输入框 | `Alt + Shift + E`；macOS 为 `Option + Shift + E` |
-| 发送问题 / 输入换行 | `Enter` / `Shift + Enter` |
-| 新建或恢复对话 | 右上角「新建对话」「历史对话」，或从「⋯」打开最近的对话 |
-| 搜索历史 | 按标题或模型名称搜索，用 ↑ / ↓ 选择，按 `Enter` 打开，按 `Esc` 清空搜索或返回 |
-| 复用问题 | 悬停或用键盘聚焦问题下方的「复用问题文字」，点击后仅将文字填入空白草稿 |
-| 查看当前会话材料 | 右上角「⋯ → 会话材料」 |
-| 交接给 Agent | 「⋯ → 交接给 Agent」或已完成回答下方入口 |
-| 停止回答 | 点击停止按钮，或在对话中按 `Esc`。弹窗和菜单会优先响应 `Esc` |
-| 调整模型、搜索和授权 | 右上角「⋯ → 设置」 |
+| Quote selected text | Right-click → **Quote in Page2Models**, or Alt + Shift + Q |
+| Focus the message box | Alt + Shift + E |
+| Send or insert a line break | Enter or Shift + Enter |
+| Start or reopen a chat | **New chat**, **Chat history** or **⋯** in the header |
+| Search history | Type a title or model, use ↑ and ↓, then Enter. Esc clears the search or goes back. |
+| Reuse just the question text | Hover or focus beneath the question, then choose **Reuse question** with an empty draft |
+| Review sources and files | **⋯ → Chat materials** |
+| Prepare a handoff | **⋯ → Hand off to agent** or the action below a completed answer |
+| Stop generation | **Stop generating** or Esc in chat. Open menus and dialogs handle Esc first. |
+| Manage providers and permissions | **⋯ → Settings** |
 
-浏览器级快捷键可以在扩展快捷键设置中修改。生成过程中可以打开设置或查看历史，回答会继续。阅读长回答时，点击消息区下方的向下箭头可跳到最新内容，再向上滚动就能停在想读的位置。侧栏跟随系统明暗主题和「减少动态效果」偏好。
+On macOS, use Option in place of Alt. Customize shortcuts in the browser’s extension settings. You can visit settings or history while an answer streams. Scroll up to read at your own pace, then use the down arrow to return to the latest message. The sidebar respects the system theme and reduced motion setting.
 
-「交接给 Agent」可复制或导出明文 Markdown 和 JSON。附带已完成问答时，回答中的托管搜索链接会列在来源中。请先检查预览，草稿和所选问答中的文本、代码及 CSV 附件可能带有完整正文，图片、裁图和 PDF 只列出附件信息。
+**Hand off to agent** previews plain-text Markdown or JSON before copying or downloading it. Completed answers can include hosted search links. Text, code and CSV attachments from your draft and selected turns can include full file contents. Images, screenshots and PDFs contribute metadata only. Review the preview before sharing.
 
-## 数据与权限
+## What leaves your browser
 
-- **按操作读取网页**：在已授权的活动页划词可预览选区，发送问题时才采集勾选网页的正文。交接面板也可手动采集当前页。
-- **网页读取授权**限于主动打开插件时的当前文档，刷新、导航或关闭该页后失效。仅切换标签页不会获得新授权。在「设置 → 网页权限」关闭「打开插件时允许读取当前页」可恢复逐页确认。也可单独记住或撤销某个站点，已保存的摘录仍保留在本机。
-- **历史保存在本机**：对话、草稿、引用和连接配置保存在当前浏览器。回答问题时，相关问题、材料及历史上下文会发送至所选模型服务。
-- **数据保护**：历史、草稿和材料在本机数据库中加密。API Key 可在对应连接中清除。[隐私政策](https://github.com/sirius0414/Page2Models/blob/main/PRIVACY.md)
-- **恢复未完成的问题**：回答失败、中断或停止后，草稿为空时可点击「将问题放回输入框」。原问题、选区引用、附件、模式和思考强度会回到草稿，未完成的轮次会从历史中移除。你可以编辑后再发送。
+Opening the extension grants temporary access to the current document by default. Switching tabs alone grants no new access. Reloading, navigating or closing the document ends that grant. In **Settings → Page access**, turn off **Read the current page when I open the extension** to confirm each page, or remember and revoke individual sites. Saved excerpts remain on your device.
 
-## 当前使用范围
+The sidebar previews selections locally. It collects selected page text when you send a question or explicitly capture a page for a handoff. Opening the sidebar alone sends no page text. Sending shares the question, relevant history, selected materials, titles and full URLs with your provider.
 
-Page2Models 目前适合阅读公开 HTML 技术文档。
+After you confirm once, the same provider can receive questions about just the current page and its selections on other sites where you explicitly open the extension during that browser session. Multiple pages are checked individually. A new provider, first use of hosted search for a scope, local snapshots, standalone quotes and new files can require confirmation. Earlier attachments may travel with follow-ups without another prompt.
 
-- 网页正文提取适用于 HTML；本地 PDF 可通过「＋ → 上传文件」交给兼容模型。
-- 采集只覆盖已加载的可读正文。材料卡上的「部分可见正文」会说明略过了多少处嵌入内容、折叠区域或虚拟化区域。整页超出读取预算时，若草稿已有选区引用，扩展会提示本轮跳过超出预算的网页正文，保留引用、其他已选材料和相关历史。没有引用时会保留草稿，方便你选取片段后再发送。
-- Think 的外部搜索由所选服务托管。扩展仅执行本机材料读取，不会主动抓取返回的链接。
-- 托管搜索保存服务返回的引用链接。通过扩展采集的材料保留实际摘录和读取范围，来源无法可靠定位时会提示回退。
-- 自定义 API 与 Think 仍需根据实际服务验证兼容性，保存连接配置不代表已经连通。
+History, drafts and materials are encrypted locally. Clear a key from the corresponding connection. See the [privacy policy](PRIVACY.md) for storage, permissions and deletion.
 
-升级后，旧账号连接和 Chat Completions 连接绑定的对话仍可查看历史、材料和引用。继续提问需要新建 Responses 连接和对话。旧版外部搜索材料仍可在原历史中查看。
+## Limits
 
-## 开发与反馈
+- Page extraction works best on public HTML documentation. Use **+ → Upload files** for a local PDF with a compatible model.
+- Only loaded, readable content is captured. **Partial page** reports skipped embeds, collapsed sections and unrendered regions. If page text exceeds the limit and a quote is available, the sidebar reports which pages it skipped and keeps the quotes, other selected materials and relevant history. Without a quote, the draft stays available so you can select a shorter passage.
+- Hosted citations contain links reported by the provider. Locally captured sources retain excerpts and reading ranges. If the original text cannot be located reliably, use the saved excerpt.
+- Older account and Chat Completions connections remain available for read-only history, including earlier search evidence. Add a Responses connection and start a new chat to continue.
 
-在仓库根目录运行完整检查：
+## Development and feedback
 
-```sh
-npm run validate
-```
+Run `npm run validate` from the repository root for type checking, offline tests and the production build.
 
-- [商店条目、隐私申报与审核测试步骤](store/LISTING.md)
-- [开发与构建说明](extension/README.md)
-- [验证记录与兼容性边界](extension/VALIDATION.md)
-- [提交问题或功能建议](https://github.com/sirius0414/Page2Models/issues)
+- [Development and build guide](extension/README.md)
+- [Validation notes and compatibility](extension/VALIDATION.md)
+- [Store listing, privacy disclosures and reviewer instructions](store/LISTING.md)
+- [Report a bug or request a feature](https://github.com/sirius0414/Page2Models/issues)
 
-反馈问题时请提供浏览器、操作系统、复现步骤和错误提示，并移除密钥、令牌及私人网页内容。
+Include the browser, operating system, extension version, reproduction steps and error message. Remove API keys, tokens and private page content first.
+
+[MIT license](LICENSE)

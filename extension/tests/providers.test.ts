@@ -344,3 +344,13 @@ test("the extension requests host access on demand and links to the Page2Models 
   assert.equal(Object.hasOwn(manifest, "host_permissions"), false);
   assert.deepEqual(manifest.optional_host_permissions, ["http://*/*", "https://*/*"]);
 });
+
+test("the sidebar and keyboard commands use English in Chrome", () => {
+  const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
+  const manifest = JSON.parse(read("../manifest.json"));
+  assert.match(read("../index.html"), /<html lang="en">/);
+  assert.match(manifest.description, /sidebar/i);
+  assert.ok(manifest.description.length <= 132);
+  assert.equal(manifest.commands["focus-composer"].description, "Open Page2Models and focus the message box");
+  assert.equal(manifest.commands["add-selection"].description, "Quote the selection in Page2Models");
+});

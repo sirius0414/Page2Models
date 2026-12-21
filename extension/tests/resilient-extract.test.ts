@@ -149,7 +149,7 @@ test("closed details preserve only the first summary and omissions describe dist
   const value = capture(await pageDocumentAction(page));
   assert.equal(value.text, "Usage\nOpen\nVisible body\nAPI\nFirst row");
   assert.deepEqual(value.scope.omitted, { embedded: 4, collapsed: 3, virtualized: 1 });
-  assert.match(value.scope.description, /4 处嵌入内容、3 处折叠区域、1 处虚拟化区域/);
+  assert.match(value.scope.description, /4 embedded items, 3 collapsed sections, unrendered content in 1 virtualized region/);
   selectSingleNode(fixture, "summary");
   const quote = capture(await pageDocumentAction(selection));
   assert.equal(quote.text, "Usage");
@@ -197,13 +197,13 @@ test("production-bundled extractor preserves shadow and omission behavior after 
 
 function partialMaterial(omitted: OmittedRegions) {
   return createMaterialSnapshot({ kind: "page", source: { ...identity, title: "Guide" }, text: "Visible source", capturedAt: 42,
-    scope: { kind: "main", complete: false, omitted, description: "已读取可见正文" } });
+    scope: { kind: "main", complete: false, omitted, description: "Read visible text" } });
 }
 
 test("a collapsed material card shows the partial badge and reading scope before opening its excerpt", async () => {
   const material = await partialMaterial({ collapsed: 1 });
   const html = renderToStaticMarkup(createElement(MaterialCard, { material }));
-  assert.match(html, /部分可见正文/);
+  assert.match(html, /Partial page/);
   assert.ok(html.includes(material.scope.description));
   assert.ok(!html.includes(material.text));
 });
@@ -260,7 +260,7 @@ test("partial scope survives storage, source reuse and model history while unexp
   const reused = await repo.startTurn({ ...input, requestId: crypto.randomUUID(), materials: [], materialIds: [material.id] });
   assert.deepEqual(reused.turn.materialIds, [material.id]);
   const quote = await createMaterialSnapshot({ kind: "selection", source: { ...identity, documentKey: "other", url: url + "/other", title: "Other page" },
-    text: "Exact quote", capturedAt: 43, scope: { kind: "selection", complete: true, description: "选区" } });
+    text: "Exact quote", capturedAt: 43, scope: { kind: "selection", complete: true, description: "selection" } });
   const fallback = { ...input, requestId: crypto.randomUUID(), materials: [quote] };
   const followup = await prepareContext(repo, fallback);
   assert.deepEqual(sources(followup.messages[0].content)[0].scope, material.scope);

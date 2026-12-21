@@ -1,73 +1,79 @@
-# Page2Models 0.3.1 验证记录
+# Page2Models 0.3.1 validation notes
 
-## 2026-12-13 合并前的 Mac 回归测试
+Use `npm run validate` to run TypeScript, offline regression tests and the production build. Load `extension/dist/` locally or inspect the identical files in `release/Page2Models-0.3.1-chrome.zip`. Each dated entry describes the build tested at that time.
 
-在 Apple 芯片 Mac 上用 macOS 27.2.1 和 Node.js 25.5.0 验证 `0.3.1 · 037df326`。类型检查、289 项测试、扩展和离线 UI fixture 构建均通过。ZIP 通过 CRC 检查，解包后与 `extension/dist` 和 `extension/dist-store` 逐文件一致。
+## December 21, 2026 · English interface and documentation
 
-用独立的 Chrome for Testing 配置加载实际扩展。首次从工具栏打开页面 A 并确认 Fast 提问后，按标题和模型搜索历史，回车恢复了原回答。在不同来源的页面 B 主动打开插件，同一服务的单页 Fast 提问直接完成。关闭自动读取后，再打开新文档需要逐页确认，取消后草稿仍在。回环服务只收到两次请求，每次仅包含对应测试页的正文。未调用外部模型。
+Build `0.3.1 · 8bd30c09` passed type checking and 293 offline tests, including the English sidebar and shortcut descriptions. A separate offline install from the lockfile reproduced the same ZIP. Its 12 entries matched both installation directories, and CRC and build digest checks passed. The permissions and content security policy were unchanged.
 
-自动化发送 `⌥⇧E` 时有几次未触发，重试后能打开侧栏、聚焦输入框并恢复草稿。未确认首次按键未触发的原因。
+The offline browser fixture covered the English connection form, a Fast answer, the first Think confirmation, tool activity and a hosted citation at 320 CSS pixels. The local reviewer endpoint returned the expected English Fast and Think streams, including the MDN citation range. The store screenshot pairs the demo document with the sidebar rendering the local demo response. No live model or store submission was involved.
 
-## 2026-12-13 主动打开插件时允许读取当前页
+## December 13, 2026 · Pre-merge checks on macOS
 
-`0.3.1 · 2037d4df` 通过 `npm run validate` 的类型检查、289 项测试和构建，额外三轮全量测试通过。离线 UI fixture 构建通过，ZIP 的 12 个文件与两个加载目录一致，未增加浏览器权限。
+Build `0.3.1 · 037df326` passed type checking, 289 tests and both extension and offline fixture builds on Apple silicon with macOS 27.2.1 and Node.js 25.5.0. ZIP CRC checks passed. Extracted files matched `extension/dist` and `extension/dist-store`.
 
-在独立的 Chrome for Testing 配置中，以本机合成网页和模拟 Responses 服务验证读取流程。用快捷键在 `127.0.0.1` 打开插件并确认首次 Fast 提问，再在新标签的 `localhost` 页面点击插件图标，第二次提问直接完成。两个请求各自只包含对应网页的正文。撤销当前文档后恢复手动授权，关闭默认读取并重开侧栏后仍需确认。实测后调整了开关样式和提示文案。未访问真实模型服务。
+An isolated Chrome for Testing profile loaded the actual extension. Opening page A from the toolbar and confirming a Fast question produced an answer. Searching history by title and model and pressing Enter restored it. On page B at a different origin, invoking the extension allowed a second single-page Fast question to the same service without another prompt. Disabling automatic access restored per-page confirmation. Cancelling preserved the draft. The loopback server received exactly two requests, each containing only its own page text. No external model was used.
 
-## 2026-12-13 侧栏交互与动效
+Automated Option + Shift + E occasionally did not fire on the first attempt. Retrying opened the sidebar, focused the message box and restored the draft. The cause was undetermined.
 
-`0.3.1 · 36b8e12a` 通过 `npm run validate` 的类型检查、287 项测试和构建。ZIP 的 12 个文件与 `extension/dist` 和 `extension/dist-store` 逐字节一致，CRC 和构建摘要校验通过。扩展权限未变，正式包不包含离线测试入口。
+## December 13, 2026 · Access on invocation
 
-在独立的 Chrome for Testing 配置中加载扩展，用 `node scripts/review-demo.mjs` 提供的回环服务和示例网页验证快捷键打开原生侧栏、网页确认、Fast 回答与历史恢复。在同一路径重新加载最终构建后，已完成的对话仍可打开。重新输入仅保留到浏览器关闭的演示密钥后，在扩展页面发送包含 24 行请求头的长问题，验证折叠、展开和复用全文。
+Build `0.3.1 · 2037d4df` passed `npm run validate` with 289 tests and three additional full runs. The offline fixture built successfully. All 12 ZIP files matched both installation directories. Browser permissions were unchanged.
 
-离线 UI 测试使用合成页面和模型响应，覆盖以下场景。
+In an isolated Chrome for Testing profile, a shortcut on `127.0.0.1` and a toolbar click on `localhost` exercised two synthetic pages and a local Responses endpoint. The first Fast request required confirmation. The second went through directly. Each request included only the intended page. Revoking document access restored manual approval. Disabling automatic access still required confirmation after reopening. The switch and help text were adjusted after testing. No external provider was contacted.
 
-- 在 280 × 420 到 1024 × 800 的 9 组窗口中检查输入框、弹窗、历史、设置和交接包。另检查明暗主题和系统「减少动态效果」偏好。
-- 分批接收中文、Markdown 和代码时，新内容不会带走正在阅读的位置。跳到最新消息时可用滚轮打断。切换设置再返回仍停在原位置。
-- 使用标题与模型组合搜索历史，键盘选择结果，逐级按 Esc 返回。未发送的草稿可以单独恢复。模拟限流后将原问题放回草稿，不会自动重发。
+## December 13, 2026 · Sidebar interactions and motion
 
-本次未用 Page2Models 访问真实模型服务，也未测试商店更新。
+Build `0.3.1 · 36b8e12a` passed type checking, 287 tests and the build. CRC and build digest checks passed. All 12 ZIP entries matched both installation directories byte for byte. Permissions were unchanged and the production package excluded the offline fixture.
 
-## 2026-12-12 侧栏、续接和交接包回归
+An isolated Chrome for Testing profile used `node scripts/review-demo.mjs` to check the native sidebar shortcut, page confirmation, Fast responses and history. Completed chats reopened after an in-place reload. After restoring the session-only demo key, a 24-line request header example tested collapsing, expanding and reusing a question.
 
-`0.3.1 · 4bb33729` 通过 `npm run validate` 的类型检查、280 项测试和构建。另跑 5 次全量测试和 12 轮选区、页面上限及临时共享测试，全部通过。离线 UI fixture 构建通过。独立目录按锁文件离线安装依赖后再次通过验证，生成的 ZIP 逐字节相同。包内 12 个文件与两个安装目录一致，CRC 和构建摘要校验通过。
+Offline tests with synthetic pages and responses covered the following behavior.
 
-在 macOS 的 Chrome for Testing 149 中加载实际扩展，以本机合成网页和 Responses 流验证以下操作。
+- Nine viewport sizes from 280 × 420 to 1024 × 800 covered the composer, dialogs, history, settings and handoff. Checks included light and dark themes and reduced motion.
+- Streaming Chinese text, Markdown and code preserved the reading position. The wheel interrupted scrolling to the latest message. A trip to settings and back preserved the position.
+- History supported combined title and model searches, keyboard selection and stepping back with Esc. Unsent drafts reopened independently. After a simulated rate limit, restoring a question did not resend it.
 
-- Fast、首次 Think 和带新附件的提问可以直接确认未固定选区。清空选区或导航后，旧确认失效。清空后的追问只包含本轮选择的页面。
-- 全局模式下，新旧标签、同网址的不同标签共用对话和草稿。后台休眠后从工具栏打开仍沿用所选模式。按页模式下，两段对话先后临时共享同一页，按两种顺序取消都恢复原会话。
-- 两个续接入口均保留问题、引用和附件，原草稿可从历史恢复。两边都有问题时保留两段文字，重复文件只保留一份。实测合计超过 16 MiB 时提示超限，双方草稿保持原样。
-- Markdown、JSON 下载文件与预览一致，保留回答中的托管搜索链接。未附带完整网页时，代码和 CSV 仍包含正文，图片和 PDF 只含文件信息。
+Live inference and store updates were outside this test.
 
-从 `0.3.1 · fbfb8fa6` 原路径重新加载后，历史、草稿和附件仍可用，没有自动重发。仅在会话中保存的密钥需要重填。已勾选「记住这台设备」的配置自动恢复，确认后成功提交旧草稿中的 PDF 和新选区。此次未访问真实模型或搜索服务，也未测试商店自动更新。
+## December 12, 2026 · Sidebar, continuation and handoff
 
-## 2026-12-02 统一构建
+Build `0.3.1 · 4bb33729` passed validation with 280 tests, five more full runs and 12 rounds of targeted selection, page limit and temporary sharing tests. The UI fixture built. An offline lockfile install in a separate directory passed validation and reproduced the ZIP byte for byte. All 12 files matched both installations. CRC and build digest checks passed.
 
-`npm run validate` 通过 TypeScript 检查和 234 项离线测试。凭据回归覆盖同一安装升级时保留会话保存或加密本机保存的选择，以及关闭「记住这台设备」后清除持久副本。离线 UI fixture 通过 `--build-only` 构建。
+Chrome for Testing 149 on macOS loaded the extension with synthetic local pages and Responses streams.
 
-本次构建标识为 `0.3.1 · f61a9e20`。商店 ZIP 通过完整性检查，解包后的 12 个文件与 `extension/dist/`、原安装目录 `extension/dist-store/` 的文件名称和内容逐一一致。
+- Fast, first-use Think and a new attachment could confirm an unpinned selection. Clearing the selection or navigating invalidated earlier approval. A follow-up after clearing included only pages selected for that turn.
+- Global mode shared the chat and draft across existing, new and duplicate-URL tabs. The mode survived worker suspension. In per-page mode, two chats could temporarily share one page and restore its original chat in either removal order.
+- Both continuation actions retained questions, quotes and attachments. The original draft stayed in history. Merging preserved both questions and deduplicated files. Exceeding 16 MiB left both drafts intact.
+- Markdown and JSON downloads matched the preview and retained hosted links. With full page text disabled, code and CSV contents were still included, while images and PDFs contributed metadata.
 
-## 2026-12-01 合并验证
+An in-place update from `0.3.1 · fbfb8fa6` retained history, drafts and attachments without automatic resubmission. Session-only keys needed reentry. Remembered keys restored automatically. Confirmation sent a PDF from an old draft and a new selection. No live inference, search service or automatic store update was tested.
 
-`npm run validate` 通过 TypeScript 检查、217 项离线测试和两个版本的构建。开发版与商店版的 UI fixture 均通过 `--build-only` 构建，商店 ZIP 通过 `unzip -t` 完整性检查。本次工具栏与快捷键验证使用 Chrome API 测试替身，模型请求使用合成 Responses 流。
+## December 2, 2026 · Unified build
 
-## 侧栏分支的浏览器记录（2026-11-23）
+Type checking and 234 offline tests passed. Credential tests covered retaining the choice between session and encrypted local storage across upgrades, and removing persistent copies when **Remember this device** is turned off. The UI fixture built with `--build-only`.
 
-在隔离 Chrome for Testing 配置中加载实际扩展，以本机网页和 Responses 流式测试服务验证 Fast、Think 的请求内容。旧对话最初选择 A、B；在 C 页发起另一段对话并关闭 B 后，从「⋯」恢复旧对话。A 恢复勾选和标签标记，B 显示快照，追问的请求中包含 A、B 的正文。C 的正文留在其所属对话。重载后没有重复提交。
+Build `0.3.1 · f61a9e20` passed ZIP integrity checks. All 12 files matched both installation directories in name and content.
 
-用真实工具栏手势进入截图，检查划词预览、裁框移动和缩放、Esc 保存，以及最终裁图与网页色块的像素一致性。更换网页 favicon 后可重新叠加色点，关闭侧栏可恢复原图标。另在隔离 UI fixture 验证 320 和 380 CSS 像素的明暗界面、标签搜索和连续勾选、键盘焦点、图片缩略图、PDF 与文本预览。模型请求验收使用本地测试服务。
+## December 1, 2026 · Merge checks
 
-## 自动化回归
+Type checking, 217 offline tests and both builds passed. The development and store fixtures built with `--build-only`. The store ZIP passed `unzip -t`. Toolbar and shortcut checks used Chrome API test doubles. Provider requests used synthetic Responses streams.
 
-运行 `npm run validate` 可执行 TypeScript 检查、离线测试和扩展构建。本地加载目录为 `extension/dist/`，同一份内容也会打包到 `release/Page2Models-0.3.1-chrome.zip`。
+## November 23, 2026 · Sidebar browser checks
 
-- Responses 请求测试核对配置的服务地址、API Key 请求头、Fast 文本流、Think 的托管搜索和本机材料工具续传。历史恢复测试核对引用、连接绑定和中断后不重发。
-- 升级测试覆盖旧账号连接的只读历史、旧 Chat Completions 记录，以及在会话和本机存储中清除停用凭据后恢复 API Key。密钥默认保留在会话中，升级沿用用户原有的「记住这台设备」选择。
-- 侧栏整合测试覆盖多页分别复用授权、携带文件时的披露、部分正文与单页超预算降级、失败轮次向草稿原子转移附件，以及交接包中的附件引用。迁移测试从已有加密草稿的 v4 数据库升级到 v5。
-- manifest 测试检查项目主页、可选主机权限与回环地址策略。构建时会扫描打包后的 UI 和 worker，检查已停用的传输代码。
+An isolated Chrome for Testing profile exercised Fast and Think with local pages and a streaming server. A chat initially shared A and B. After starting another chat on C and closing B, reopening the first chat restored A and its tab marker and displayed a snapshot of B. A follow-up included A and B. C stayed in its own chat. Reloading caused no duplicate submission.
 
-## 浏览器验证
+A toolbar gesture started screenshot capture. Tests checked the live selection preview, moving and resizing the crop, saving with Esc and matching the resulting pixels to page colors. Changing the favicon reapplied the chat marker. Closing the sidebar restored the original icon. Separate fixture checks covered light and dark themes at 320 and 380 CSS pixels, tab search, successive selections, keyboard focus, image thumbnails and PDF and text previews. Model requests used a local server.
 
-2026 年 11 月 20 日，在 macOS 的隔离 Chrome for Testing 149.0.7827.55 配置中加载商店扩展，从浏览器工具栏打开实际侧栏，使用本机演示文档和流式 Responses 服务。取消后草稿保留、材料数为零；同意后 Fast 完成。Think 显示托管搜索活动与 MDN 引用，重开侧栏后两轮历史和引用均能恢复。测试仅授权本机示例站点。本次 API Key 重构使用离线回归。手动测试可使用同一套示例文档和本机流式服务。[审核人员测试步骤](../store/LISTING.md)
+## Automated coverage
 
-更早版本的浏览器观测与截图按日期保存在 [results 目录](results/)。
+- Responses tests verify the configured endpoint and key header, Fast streaming, Think hosted search and local tool continuations. Recovery tests cover citations, connection bindings and interruption without resubmission.
+- Upgrade tests cover read-only legacy account and Chat Completions history, cleanup of retired credentials and restoration of API keys. Session retention is the default. Existing installations keep the prior storage choice.
+- Sidebar integration tests cover per-page approval reuse, file disclosures, partial or oversized pages, atomic transfer of attachments to a restored draft and attachment references in handoffs. Migration tests upgrade a v4 database containing encrypted drafts to v5.
+- Manifest tests cover the project homepage, optional host permissions and loopback handling. The build checks the UI and worker bundles for retired transports.
+
+## November 20, 2026 · Store build in Chrome
+
+An isolated Chrome for Testing 149.0.7827.55 profile on macOS loaded the store build. The toolbar opened the native sidebar beside the local demo. Cancelling preserved the draft with zero saved materials. Fast completed after approval. Think displayed hosted search activity and an MDN citation. Both turns and the citation returned after reopening. Only the local demo site was authorized. The API key refactor used offline regression tests. See the [reviewer walkthrough](../store/LISTING.md#reviewer-walkthrough) to repeat the demo.
+
+The [original browser reports and screenshots](results/) preserve the languages, output and interfaces of earlier builds. They are historical test evidence.

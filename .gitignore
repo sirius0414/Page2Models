@@ -7,3 +7,10 @@ extension/dist/
 !/.env.example
 extension/dist-store/
 release/
+output/playwright/
+output/agent-logs/
+.playwright-cli/
+*.pem
+*.key
+*.p12
+*.pfx

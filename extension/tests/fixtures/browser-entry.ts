@@ -82,7 +82,7 @@ function hostedSearchResponse(input: Record<string, unknown>[]): Response {
     const lastUser = input.filter(item => item.role === "user").at(-1);
     const content = Array.isArray(lastUser?.content) ? lastUser.content.find(part => part.type === "input_text")?.text : lastUser?.content;
     const context = JSON.parse(String(content).split("\n").at(-1)!) as { sources: { materialVersionId: string }[] };
-    if (!context.sources?.length) return eventsResponse([{ type: "response.output_text.delta", delta: "已读取本轮附件。" }, { type: "response.completed", response: { status: "completed", output: [] } }]);
+    if (!context.sources?.length) return eventsResponse([{ type: "response.output_text.delta", delta: "Read the attachments for this message." }, { type: "response.completed", response: { status: "completed", output: [] } }]);
     const material = { type: "function_call", id: "fc_fixture", call_id: "fixture-material", name: "read_material",
       arguments: JSON.stringify({ materialVersionId: context.sources[0]!.materialVersionId, start: null, end: null }) };
     return eventsResponse([
@@ -94,8 +94,8 @@ function hostedSearchResponse(input: Record<string, unknown>[]): Response {
   if (!input.some(item => item.id === search.id && item.type === search.type) || evidence?.kind !== "material_excerpt") {
     throw new Error("Fixture continuation requires the hosted search and successful local material read");
   }
-  const title = "React use 文档";
-  const text = `本会话的材料已保存 [${evidence.label}]。托管搜索引用了 ${title}。`;
+  const title = "React use documentation";
+  const text = `I saved this chat’s materials [${evidence.label}]. Hosted search cited ${title}.`;
   const annotation = { type: "url_citation", url: "https://react.dev/reference/react/use", title, start_index: text.indexOf(title), end_index: text.indexOf(title) + title.length };
   const message = { type: "message", id: "msg_fixture", status: "completed", role: "assistant", content: [{ type: "output_text", text, annotations: [annotation] }] };
   fixture.completedStreams++;
@@ -108,25 +108,25 @@ function hostedSearchResponse(input: Record<string, unknown>[]): Response {
 
 // Exercise Markdown rendering, overflow, copying, and scroll behavior with varied synthetic content.
 const answer = [
-  "## 一份便于阅读的回答\n\n这是**离线合成数据**，用于验证聊天界面",
-  "，并未调用真实模型。\n\n",
-  "可以保留 `sessionId`，并在同一执行页中切换设置：\n\n```typescript\n",
+  "## A sample answer\n\nThis **offline example** tests the chat interface",
+  " without calling a real model.\n\n",
+  "Keep `sessionId` when opening settings in the same view.\n\n```typescript\n",
   "const session = { id: 'reading-session', model: 'fixture-alpha' };\nfunction openSettings() {\n  return { view: 'settings', session };\n}\n",
   `const longLine = '${"long_code_segment_".repeat(16)}';\nconsole.log(openSettings());\n\n\n`,
-  "```\n\n> 设置切换不应终止当前回答，也不应清除草稿。\n\n",
-  "| 操作 | 会话 | 草稿 | 回答 |\n| --- | --- | --- | --- |\n| 打开设置 | 保留 | 保留 | 继续生成 |\n| 返回对话 | 原会话 | 原内容 | 展示新内容 |\n| 停止 | 保留 | 保留 | 保存部分内容 |\n\n",
-  "1. 先阅读回答。\n2. 复制代码或整段回答。\n3. 在窄侧栏中查看横向代码和表格。\n\n",
-  "- [x] 已收到合成文本\n- [ ] 真实服务验收另行执行\n\n普通链接：[示例文档](https://example.com/docs)。\n\n",
-  "### 更长的正文\n\n" + Array.from({ length: 8 }, (_, index) => `第 ${index + 1} 段：消息区域应独立滚动。阅读上方内容时，新到达的内容不应强行改变阅读位置；输入框仍固定在底部。\n\n`).join(""),
+  "```\n\n> Opening settings should keep the answer running and preserve your draft.\n\n",
+  "| Action | Session | Draft | Answer |\n| --- | --- | --- | --- |\n| Open settings | Kept | Kept | Continues |\n| Back to chat | Same chat | Unchanged | Updated |\n| Stop | Kept | Kept | Partial answer saved |\n\n",
+  "1. Read the answer.\n2. Copy the code or the entire answer.\n3. Scroll code and tables horizontally in a narrow sidebar.\n\n",
+  "- [x] Received synthetic text\n- [ ] Check real providers separately\n\nSee [sample documentation](https://example.com/docs).\n\n",
+  "### A longer passage\n\n" + Array.from({ length: 8 }, (_, index) => `Paragraph ${index + 1}. The message area scrolls independently. New text should preserve your position while you read earlier messages. The message box stays at the bottom.\n\n`).join(""),
 ];
 
 // Short deltas arrive faster than the worker's persistence interval. Split inside
 // Markdown delimiters too, so transient formatting never corrupts the final text.
 const rapidAnswer = [
-  "这页的 `greet` 函数接收一个名字，返回一句问候语。\n\n",
-  "比如，传入 `Luna` 时，函数会把名字放进模板字符串。\n\n",
-  "```js\ngreet(\"Luna\")\n// 返回 \"Hello Luna\"\n```\n\n",
-  "**返回值可以继续使用。** 你可以把它存进变量，也可以直接显示在页面上。",
+  "The `greet` function takes a name and returns a greeting.\n\n",
+  "Pass in `Luna` and the function inserts the name into a template string.\n\n",
+  "```js\ngreet(\"Luna\")\n// Returns \"Hello Luna\"\n```\n\n",
+  "**You can reuse the return value.** Save it in a variable or display it on the page.",
 ].join("").match(/[\s\S]{1,2}/gu)!;
 
 /** Emit delayed text chunks while supporting both AbortSignal and stream-reader cancellation. */

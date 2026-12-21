@@ -7,23 +7,23 @@ import type { SourceReference } from "./markdown";
 export { usedExternalSources };
 
 // Translate machine codes at display time; persisted activity stays independent of UI wording.
-const toolNames: Record<string, string> = { web_search: "搜索公开资料", read_source: "读取外部正文", read_material: "读取已保存材料" };
+const toolNames: Record<string, string> = { web_search: "Search the web", read_source: "Read web page", read_material: "Read saved materials" };
 const statuses: Record<ToolRecord["status"], string> = {
-  started: "进行中", succeeded: "成功", failed: "失败", truncated: "已读取部分范围", cached: "复用已保存结果", cancelled: "已取消", interrupted: "已中断",
+  started: "In progress", succeeded: "Succeeded", failed: "Failed", truncated: "Partially read", cached: "Reused saved result", cancelled: "Cancelled", interrupted: "Interrupted",
 };
-const hostedStatuses = { completed: "已完成", failed: "失败", incomplete: "未完成", in_progress: "进行中", searching: "正在搜索" };
+const hostedStatuses = { completed: "Complete", failed: "Failed", incomplete: "Incomplete", in_progress: "In progress", searching: "Searching" };
 const toolErrors: Record<string, string> = {
-  tool_cancelled: "已停止本次工具操作", tool_interrupted: "工具操作未完成", execution_context_lost: "执行页面已关闭",
-  external_permission_required: "外部读取权限缺失或已撤销", search_configuration_missing: "搜索 key 未配置",
-  search_query_restricted: "查询包含不适合外发的内容", source_url_restricted: "来源地址不符合公开读取范围",
-  source_not_registered: "来源未由本轮搜索登记", source_redirect_restricted: "来源重定向受限",
-  source_private_or_pdf_unsupported: "登录文档或 PDF 暂不支持", source_content_type_unsupported: "来源格式暂不支持",
-  source_unreadable: "未取得可读取正文", material_not_found: "授权材料不可用", source_range_invalid: "请求的文本范围无效",
-  tool_network_error: "网络读取失败", tool_timeout: "工具请求超时", tool_http_auth: "服务拒绝授权",
-  tool_http_rate_limited: "服务额度或请求频率受限", tool_http_failed: "远端服务请求失败", search_response_invalid: "搜索结果格式不兼容",
-  tool_budget_exceeded: "工具调用次数已达上限", search_budget_exceeded: "搜索次数已达上限", source_read_budget_exceeded: "外部读取次数已达上限",
-  tool_text_budget_exceeded: "本轮工具文本预算已用完", source_response_too_large: "来源响应超过大小上限", source_parse_budget_exceeded: "正文解析超过处理上限",
-  invalid_tool_call: "工具调用不完整", invalid_tool_arguments: "工具参数无效", unknown_tool: "工具未开放", tool_call_id_conflict: "调用标识冲突",
+  tool_cancelled: "Tool stopped", tool_interrupted: "Tool did not finish", execution_context_lost: "Execution page closed",
+  external_permission_required: "External access missing or revoked", search_configuration_missing: "Search key missing",
+  search_query_restricted: "Query contains private data", source_url_restricted: "URL outside the allowed public scope",
+  source_not_registered: "Source missing from this search", source_redirect_restricted: "Source redirect blocked",
+  source_private_or_pdf_unsupported: "Sign-in pages and PDFs are unsupported", source_content_type_unsupported: "Unsupported source format",
+  source_unreadable: "No readable text found", material_not_found: "Approved material unavailable", source_range_invalid: "Invalid text range",
+  tool_network_error: "Network request failed", tool_timeout: "Tool request timed out", tool_http_auth: "Provider denied access",
+  tool_http_rate_limited: "Provider usage or rate limit reached", tool_http_failed: "Provider request failed", search_response_invalid: "Unsupported search result format",
+  tool_budget_exceeded: "Tool call limit reached", search_budget_exceeded: "Search limit reached", source_read_budget_exceeded: "External reading limit reached",
+  tool_text_budget_exceeded: "Tool text limit reached for this turn", source_response_too_large: "Source response too large", source_parse_budget_exceeded: "Page parsing limit reached",
+  invalid_tool_call: "Incomplete tool call", invalid_tool_arguments: "Invalid tool arguments", unknown_tool: "Tool unavailable", tool_call_id_conflict: "Duplicate tool call ID",
 };
 
 /** Build trusted citation targets, qualifying historical labels with the originating turn ID. */
@@ -53,28 +53,28 @@ export function ToolEvidence({ state, states }: { state?: AgentState; states: Ag
   const toolsRunning = state.tools.some(tool => tool.status === "started");
   return <>
     {!!activityCount && <details className="tool-activity" data-running={toolsRunning} open={toolsRunning}>
-      <summary>工具活动 · {activityCount} 次{state.tools.some(tool => tool.status === "started") ? " · 执行中" : ""}</summary>
+      <summary>Tool activity · {activityCount}{state.tools.some(tool => tool.status === "started") ? " · Running" : ""}</summary>
       <ul>{hosted.map(({ id, action, status }, index) => <li key={id ?? `hosted-${index}`} role="status">
-        {state.transcript?.protocol === "siwc" ? "OpenAI" : "模型服务"} · {action ? { search: "网页搜索", open_page: "打开搜索结果", find_in_page: "在网页中查找" }[action.type] : "网页工具"}
-        {" · "}{status ? hostedStatuses[status] : "服务端已记录"}
-        {action?.type === "search" && <div>{action.queries?.join("、") || action.query}</div>}
+        {state.transcript?.protocol === "siwc" ? "OpenAI" : "Provider"} · {action ? { search: "Web search", open_page: "Open search result", find_in_page: "Find on page" }[action.type] : "Web tool"}
+        {" · "}{status ? hostedStatuses[status] : "Recorded by provider"}
+        {action?.type === "search" && <div>{action.queries?.join(", ") || action.query}</div>}
         {action?.type === "find_in_page" && <div>{action.pattern}</div>}
         {action && action.type !== "search" && action.url && <div>{action.url}</div>}
       </li>)}{state.tools.map((tool, index) => <li key={`${tool.callId}:${index}`} role="status">
-        {toolNames[tool.name] ?? "不支持的工具"} · {statuses[tool.status]}
-        {tool.errorCode && <span title={tool.errorCode}> · {toolErrors[tool.errorCode] ?? "工具执行受限"}</span>}
+        {toolNames[tool.name] ?? "Unsupported tool"} · {statuses[tool.status]}
+        {tool.errorCode && <span title={tool.errorCode}> · {toolErrors[tool.errorCode] ?? "Tool use restricted"}</span>}
       </li>)}</ul>
     </details>}
     {!!sources.length && <details className="external-sources">
-      <summary>工具资料与历史证据 · {sources.length}</summary>
+      <summary>Tool sources and history · {sources.length}</summary>
       {sources.map(source => <div className="material-card" key={`${source.turnId}:${source.id}`}>
         <a className="external-source-title" href={source.finalUrl} target="_blank" rel="noopener noreferrer">{source.label} · {source.title || source.finalUrl}</a>
-        <div>{source.kind === "search_summary" ? "搜索摘要 · 未阅读全文" : source.kind === "material_excerpt" ? "本机材料片段" : "已读取正文范围"}
-          {source.truncated ? " · 已截断" : ""}{source.turnId !== state.turnId ? " · 来自已完成历史轮次" : ""}
-          {!used.some(item => item.id === source.id && item.turnId === source.turnId) ? " · 尚未确认模型接收" : ""}</div>
-        <div>字符 {source.range.start}–{source.range.end} / {source.range.total} · {new Date(source.capturedAt).toLocaleString("zh-CN", { hour12: false })}</div>
-        <div>版本：{source.version.match === "same" ? "与目标一致" : source.version.match === "different" ? "与目标不同" : "未知"}{source.version.detected ? `（${source.version.detected}）` : ""}</div>
-        <details className="material-detail"><summary>查看保存摘录</summary><pre tabIndex={0}>{source.text}</pre></details>
+        <div>{source.kind === "search_summary" ? "Search summary · Full text not read" : source.kind === "material_excerpt" ? "Local excerpt" : "Text read"}
+          {source.truncated ? " · Truncated" : ""}{source.turnId !== state.turnId ? " · From a previous turn" : ""}
+          {!used.some(item => item.id === source.id && item.turnId === source.turnId) ? " · Delivery to model unconfirmed" : ""}</div>
+        <div>Characters {source.range.start}–{source.range.end} / {source.range.total} · {new Date(source.capturedAt).toLocaleString("en-US", { hour12: false })}</div>
+        <div>Version · {source.version.match === "same" ? "Matches target" : source.version.match === "different" ? "Differs from target" : "Unknown"}{source.version.detected ? ` (${source.version.detected})` : ""}</div>
+        <details className="material-detail"><summary>View saved excerpt</summary><pre tabIndex={0}>{source.text}</pre></details>
       </div>)}
     </details>}
   </>;
