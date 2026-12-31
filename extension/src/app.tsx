@@ -79,7 +79,7 @@ function message(code: string): string {
     hosted_web_search_unavailable: "The model or workspace does not support hosted web search. Switch to Fast or start a new chat with a compatible model.",
     reasoning_effort_unsupported: "The provider does not support this reasoning effort. Restore your question, choose Default or another level and send again.",
     api_key_required: "Restore the original API key in Settings. Your history and model are unchanged.",
-    legacy_connection_read_only: "This older connection is read-only. Add a Responses API connection and start a new chat.",
+    legacy_connection_read_only: "This older connection is read-only. Add an API connection and start a new chat.",
     connection_unavailable: "Restore this chat’s original connection. Page2Models will not switch providers automatically.",
     api_permission_required: "Restore access to the original API endpoint in your browser’s extension settings.",
     fast_tool_call_received: "Fast stopped before running an unexpected tool call. Check the provider protocol or choose Think for the next message.",
@@ -186,7 +186,7 @@ function App() {
   currentView.current = view;
   const [handoffTurnId, setHandoffTurnId] = useState<string>();
   const [settingsPage, setSettingsPage] = useState<SettingsPage>("home");
-  const [focusConnection, setFocusConnection] = useState<{ id: string; request: number }>();
+  const [focusConnection, setFocusConnection] = useState<{ id: string; request: number; create?: boolean }>();
   const settingsScroll = useRef<HTMLDivElement>(null);
   const auxiliaryTitle = useRef<HTMLHeadingElement>(null);
   const libraryScroll = useRef<HTMLDivElement>(null);
@@ -215,7 +215,7 @@ function App() {
   const [historySession, setHistorySession] = useState<string | null>(null);
   // State drives rendering; refs expose the latest draft to asynchronous selection and storage callbacks.
   const [draftState, setDraftState] = useState<DraftState & { sessionId: string }>({ sessionId, text: "", materials: [] });
-  const { text: draft, materials: draftMaterials, mode = "fast", reasoningEffort } = draftState;
+  const { text: draft, materials: draftMaterials, mode: draftMode = "fast", reasoningEffort } = draftState;
   const [savedMaterials, setSavedMaterials] = useState<MaterialSnapshot[]>([]);
   const [agentStates, setAgentStates] = useState<AgentState[]>([]);
   const draftValue = useRef(draftState);
@@ -268,6 +268,8 @@ function App() {
   // Defaults apply only to new conversations. History keeps its original destination.
   const selectedConnectionId = session?.binding.connectionRevisionId ?? connectionId;
   const apiConnection = connections.find(item => item.id === selectedConnectionId && !item.deleted);
+  const fastOnly = !!apiConnection && apiConnection.protocol !== "responses";
+  const mode = fastOnly ? "fast" : draftMode;
   const readOnlyConnection = isLegacyAccountConnection(selectedConnectionId) || !!apiConnection && isReadOnlyConnection(apiConnection);
   const modelAvailable = !session || session.binding.modelId === apiConnection?.modelId;
   const accountMatches = !session || session.binding.accountRegistrationId === apiConnection?.accountRegistrationId;
@@ -303,7 +305,7 @@ function App() {
     : !ready ? (notice ? "Could not start. Check Settings." : "Restoring chat…")
     : readOnlyConnection ? message("legacy_connection_read_only")
     : !active ? "The background service is unavailable. Check the connection in Settings."
-    : !apiConnection ? (session ? message("connection_unavailable") : "Add a Responses API connection in Settings.")
+    : !apiConnection ? (session ? message("connection_unavailable") : "Connect your model with an API key.")
     : !connectionReady ? "Restore the original API key in Settings."
     : !accountMatches ? message("session_binding_mismatch")
     : !modelAvailable ? message("model_unavailable") : "";
@@ -922,7 +924,7 @@ function App() {
     if (!hasPageBridge || !sendTarget) { reportError("page_bridge_unavailable"); return; }
     const draftAtSend = draftValue.current;
     const prompt = draft.trim();
-    const frozenMode = draftAtSend.mode ?? "fast";
+    const frozenMode = mode;
     const frozenEffort = draftAtSend.reasoningEffort;
     const frozenConnection = structuredClone(apiConnection);
     let files: AttachmentRef[];
@@ -1063,7 +1065,7 @@ function App() {
   }
 
   const canOpenConversation = ready && active && !pending && !pageBusy;
-  const thinkSearchHint = "Web search runs on your provider’s servers";
+  const thinkSearchHint = fastOnly ? "Think requires a Responses connection." : "Web search runs on your provider’s servers";
   const preparing = !running && (checkingSession === sessionId || pendingStage === "inference");
   const restoring = !notice && (!ready || historySession !== sessionId || draftSession !== sessionId);
   const composerHint = running ? "Answering. Press Esc to stop." : preparing ? "Preparing to send…" :
@@ -1101,7 +1103,8 @@ function App() {
   }
   /** Increment the request counter so reopening the same connection still resets its detail view. */
   function openConnection() {
-    setFocusConnection(current => ({ id: selectedConnectionId, request: (current?.request ?? 0) + 1 }));
+    setFocusConnection(current => ({ id: selectedConnectionId, request: (current?.request ?? 0) + 1,
+      create: !session && !connections.some(item => !item.deleted) }));
     openSettings("connections", false);
   }
   /** Route recovery to the relevant settings page and the original session-bound connection. */
@@ -1221,7 +1224,7 @@ function App() {
             <div className="composer-options">
               <div className="mode-selector" role="group" aria-label="Answer mode">
                 {(["fast", "think"] as const).map(value => <button key={value} type="button" aria-pressed={mode === value}
-                  disabled={!canEditDraft || pending || running}
+                  disabled={!canEditDraft || pending || running || (fastOnly && value === "think")}
                   title={value === "fast" ? "Answer directly using your question, quotes and selected materials" : thinkSearchHint}
                   onClick={() => updateDraft({ mode: value })}>{value === "fast" ? "Fast" : "Think"}</button>)}
               </div>

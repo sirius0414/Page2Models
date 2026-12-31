@@ -8,7 +8,7 @@ import { cancelWorkerTurn, executionRequest, getExecutionStatus, startWorkerTurn
 import { TurnRepository } from "../src/execution/repository";
 import { createMaterialSnapshot, type DocumentIdentity } from "../src/materials/types";
 import { normalizePageUrl, pageBindingKey, resolvePageSessionTransition, type PageSessionTransitionInput } from "../src/pages/page-binding";
-import { createConnectionRevision } from "../src/providers/connections";
+import { ConnectionStore, createConnectionRevision } from "../src/providers/connections";
 import { harness, tick } from "./fixtures/page-worker";
 
 const url = "https://example.test/page?q=1";
@@ -74,6 +74,7 @@ async function workerFixture(t: TestContext) {
     t.after(() => { Reflect.deleteProperty(navigator, "locks"); });
   }
   const repo = await TurnRepository.open();
+  await new ConnectionStore().save(connection);
   const vault = new CredentialVault(() => h.api.storage);
   await vault.open();
   const dispose = () => h.request("dispose", { channel: "page2models.execution" });

@@ -1,7 +1,7 @@
 import { authorizePageForSend, type PageInfo } from "../pages/bridge";
 import { authorizeSelectedPages } from "../pages/sidebar-bridge";
 import type { MaterialSnapshot } from "../materials/types";
-import { connectionEndpoint, type ConnectionRevision } from "../providers/connections";
+import { connectionEndpoint, isReadOnlyConnection, type ConnectionRevision } from "../providers/connections";
 import { ExecutionError, type TurnMode } from "./types";
 
 function apiOriginPattern(connection: ConnectionRevision): string {
@@ -21,8 +21,8 @@ export async function requireApiPermission(connection: ConnectionRevision): Prom
 
 /** Start browser document authorization while the user gesture is active. */
 export async function authorizeSend(pages: PageInfo | PageInfo[], connection: ConnectionRevision, mode: TurnMode, requestApiHost = false): Promise<void> {
-  if (connection.protocol !== "responses") throw new ExecutionError("legacy_connection_read_only");
-  if (mode === "think" && !connection.toolsEnabled) throw new ExecutionError("think_tools_unavailable");
+  if (isReadOnlyConnection(connection)) throw new ExecutionError("legacy_connection_read_only");
+  if (mode === "think" && (connection.protocol !== "responses" || !connection.toolsEnabled)) throw new ExecutionError("think_tools_unavailable");
   const apiHost = requestApiHost ? apiOriginPattern(connection) : undefined;
   if (Array.isArray(pages)) await authorizeSelectedPages(pages, apiHost);
   else await authorizePageForSend(pages, apiHost);

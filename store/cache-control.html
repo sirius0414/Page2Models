@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Cache-Control in practice</title>
+  <link rel="stylesheet" href="reading-demo.css">
+</head>
+<body>
+  <header>
+    <span class="mark" aria-hidden="true"></span>
+    <strong>HTTP field guide</strong>
+    <span>Page2Models reading demo</span>
+  </header>
+  <main>
+    <article>
+      <h1>Cache-Control in practice</h1>
+      <p class="intro">How long can a browser reuse a page before it needs to check for updates?</p>
+      <h2>A one-minute freshness window</h2>
+      <p>The <code>max-age</code> directive tells the browser how many seconds a response stays fresh. Consider these headers on a newly generated page.</p>
+      <pre><code><span>Cache-Control:</span> max-age=60
+<span>ETag:</span> "guide-v3"</code></pre>
+      <h2>After 30 seconds</h2>
+      <p>The copy is still fresh. On an ordinary visit, the browser can use the saved response without contacting the server.</p>
+      <h2>After 90 seconds</h2>
+      <p>The copy is stale. Instead of downloading the file again, the browser can check its version with a conditional request. See <a href="./">How HTTP caching works</a> for the possible responses.</p>
+    </article>
+  </main>
+</body>
+</html>

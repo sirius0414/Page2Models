@@ -1,56 +1,90 @@
-# Page2Models Chrome Web Store listing
+# Page2Models 0.3.2 for the Chrome Web Store
 
-Use **Page2Models** as the name, English as the listing language and Productivity as the category.
+Use **Page2Models** as the extension name, **English** as the listing language and **Tools** as the category. The short description comes from the manifest.
 
 ## Short description
 
-Read pages, explain selected text and check sources in a sidebar with your own Responses API provider.
+Ask your own AI about technical docs in a sidebar, compare tabs and check answers against saved sources.
 
 ## Detailed description
 
-Read a document, select the passage you want to understand and ask a question beside it. Return to the source to check the answer. Use **+** to compare tabs, capture a region of the screen or add files.
+Reading a guide and wondering why a code example works? Select the lines and ask a question beside the page. Open a citation to see the saved excerpt. When the text still matches, choose Go to passage to highlight it on the page.
 
-By default, opening Page2Models lets it read the current document. The first time you share a page, review the materials and provider before sending. Your configured Responses API receives your question, readable page text, full URLs, selections, files, screenshots and relevant chat history.
+Bring your own API key and model. Choose OpenAI, Anthropic, Google Gemini or DeepSeek, or enter a compatible API address. Test the connection with a single short prompt before saving. Provider fees may apply.
 
-During the same browser session, you can share just the current page and its selections with an approved provider on other sites where you open Page2Models. To confirm each page, change **Settings → Page access**. Multiple pages are checked separately. New attachments, local snapshots, standalone quotes, new providers and first use of hosted search require review.
+• Ask about selected text, code, a screenshot or a file.
+• Compare open tabs and check which shared pages an answer cites.
+• Keep separate chats for different pages or continue a conversation across tabs.
+• Export a handoff with questions, answers and sources in Markdown or JSON.
 
-Fast answers from your pages and chat materials. Think can add sources through a provider that supports hosted web search. Chats, drafts and excerpts are encrypted on your device. Reopen the sidebar to continue reading.
+Fast answers from the material you share. Think lets a compatible Responses provider search the web when you enable that option. The provider may charge for searches. Page reading works with accessible HTML. Hidden or unloaded content may be missing.
 
-You need a compatible provider you are authorized to use, a model ID and an API key. The provider determines available models, search support and fees. Keys last for the current browser session by default. Select **Remember this device** to store encrypted keys for all connections in this browser across restarts. Turn it off to remove persistent copies. Page reading supports accessible HTML documents.
+What gets shared
+
+Opening the sidebar allows local reading of the current document by default. You can change this in Settings under Page access. On the first send, check the materials and destination before confirming. Sending shares your question, selected page text, full URLs, titles, selections, files, screenshots and relevant history with your provider. Opening the sidebar alone sends no page content. Chats and drafts are encrypted locally. Keys last for the browser session unless you choose Remember this device.
 
 ## Assets and links
 
-- Run `npm run build` to create `release/Page2Models-0.3.1-chrome.zip` from the same files as `extension/dist/`.
-- The package includes the [128 × 128 PNG icon](../extension/icons/page-128.png).
-- The [1280 × 800 screenshot](reading.png) uses the local reading demo.
+Run `npm run store:prepare` in the repository to collect all upload materials in `release/Page2Models-0.3.2-store/`. The plain-text description and reviewer instructions are separate files in that folder.
+
+Upload only `release/Page2Models-0.3.2-chrome.zip` as the extension. The [128 × 128 icon](../extension/icons/page-128.png) is also in the package. Upload the following 1280 × 800 PNGs separately in this order.
+
+1. [Locate a quoted passage](reading.png)
+2. [Compare two tabs in dark mode](compare.png)
+3. [Ask about selected code](selection.png)
+
+The screenshots use the developer’s HTTP caching example, a local server with fixed answers and the actual extension sidebar. No external model or account is featured.
+
 - [Project home](https://github.com/sirius0414/Page2Models)
 - [Privacy policy](https://github.com/sirius0414/Page2Models/blob/main/PRIVACY.md)
 - [Support and feedback](https://github.com/sirius0414/Page2Models/issues)
 
-## Single purpose and permissions
+## Single purpose
 
-Page2Models lets readers ask their chosen provider about a page and verify answers against materials they select for the conversation.
+Page2Models helps readers understand and check technical documents by asking their chosen model questions about selected material and returning to the original passages.
+
+## Permission justifications
 
 | Permission | Purpose |
 | --- | --- |
-| `sidePanel` | Show the chat and its materials beside the page. |
-| `favicon` | Use Chrome’s cached site icons in menus and mark selected tabs with a chat color. |
-| `activeTab` | Identify and access the current document when the user invokes the extension. |
-| `scripting` | Preview selections, capture an area, mark context and locate passages on authorized pages. |
+| `sidePanel` | Show the chat, selected material and citations beside the page. |
+| `favicon` | Display cached site icons so readers can identify tabs and sources. |
+| `activeTab` | Access the current document when the reader invokes the extension. |
+| `scripting` | Preview selections, capture a region, mark shared tabs and locate cited passages on authorized pages. |
 | `contextMenus` | Add selected text to the draft from the context menu. |
-| `tabs` | Show page titles and URLs, check the active tab and return to sources. |
+| `tabs` | Show page titles and URLs in the tab picker, check the active tab and return to cited sources. |
 | `webNavigation` | Identify documents and invalidate temporary access after a reload, navigation or route change. |
-| `storage` | Store connections, site permissions and session keys. Persist encrypted keys only when the user opts in. |
-| Optional HTTP and HTTPS host permissions | Request the relevant scheme and host when reading a page or contacting the chosen provider. The extension also checks the exact document or origin. |
+| `storage` | Keep settings, site permissions, session credentials and optional encrypted keys on this device. |
+| Optional HTTP and HTTPS host permissions | Request access to the pages the reader selects and the API host they configure. The extension checks the document or origin and only allows HTTPS or loopback HTTP for provider requests. |
 
-**Data disclosures.** Declare authentication information (user-supplied API keys), website content (text, selections, screenshots and titles), browsing activity (target URLs), user questions and files. Pages and questions may contain personal information or private communications. Match the submission form to the actual behavior and public policy. The user’s provider receives requests and may use search partners. The privacy policy describes local storage of credentials, settings, materials and history.
+## Privacy practices
 
-**Remote code.** The extension ships its scripts, styles, page extractor and local tools in the package. It treats model output as data. The selected provider performs web searches.
+**Remote code** — No. All executable scripts, styles, extraction logic and reading tools ship in the ZIP. Model responses are treated as data. The provider can perform searches.
+
+In the [Privacy practices form](https://developer.chrome.com/docs/webstore/cws-dashboard-privacy), account for the data sent directly to the selected provider, including when the developer operates no server. Check each applicable category against the current form and policy.
+
+| Category | Data and use |
+| --- | --- |
+| Authentication information | API keys authenticate model discovery, the optional connection test and messages to the chosen endpoint. |
+| Web history | URLs and titles identify selected pages, saved materials and sources. Full URLs can include query strings and fragments. |
+| Website content | Page excerpts, selected text, code, user questions, files and screenshots provide context for answers. |
+| User activity | Selections and the areas readers choose to capture identify the material they want to discuss. |
+| Personal communications and personally identifiable information | Questions and user-selected pages, files or images can include private correspondence or identifying details. |
+
+The provider can send generated search queries to search partners. No data is sold, used for unrelated purposes or used for lending decisions. The publisher must review and certify the disclosures in the dashboard.
 
 ## Reviewer walkthrough
 
-1. From the repository root, run `node scripts/review-demo.mjs` and open <http://127.0.0.1:4741/>. The local server supplies an original document and a fixed Responses stream without an external account or charges.
-2. Open the sidebar and choose **Settings → Connections and models → Add connection**. Name it **Local demo**. Use `http://127.0.0.1:4741/v1` as the base URL, `reading-demo` as the model ID and `demo-only` as the demo key. Enter the ID manually. Select **Use by default for new chats**. Enable hosted search under **Tools and endpoint** if you plan to test Think, then save.
-3. Return to the document. In Fast, ask “How do ETags save data?” Cancel the first review and verify that the draft remains. Send again, check the document and recipient, then confirm. Reopen the answer from history or inspect the excerpt and source under **Chat materials**.
-4. Select Think and confirm the request. Check the reported search activity and MDN citation. The demo returns sample events without accessing the internet. Use a compatible endpoint separately to verify live inference or search.
-5. Stop the demo with Ctrl+C. The publisher handles their Chrome developer account, two-step verification, contact email, privacy form and final submission in the store dashboard.
+Use the [test instructions](https://developer.chrome.com/docs/webstore/cws-dashboard-test-instructions) below with the demo from the matching release.
+
+> No paid account is required. Download https://github.com/sirius0414/Page2Models/archive/refs/tags/v0.3.2.zip and unzip it. From that folder run `node scripts/review-demo.mjs` with Node.js 20 or later. No npm install is needed.
+>
+> Open http://127.0.0.1:4741/ and click the Page2Models toolbar icon. Choose Set up connection, Custom API and Responses API. Name it Local demo. Enter http://127.0.0.1:4741/v1 as the base URL and demo-only as the key. Use these credentials only at this local address. Click Load models, allow local access, choose reading-demo and click Test connection. Save as the default.
+>
+> Return to chat. Select the paragraph starting “An ETag identifies” and ask “How do ETags save data?” Review and confirm sharing. Open the first citation and choose Go to passage. Reopen the chat in history. The server returns sample answers without contacting a model. Stop it with Ctrl+C.
+
+## Local release check
+
+Open [Cache-Control in practice](http://127.0.0.1:4741/cache-control) in a separate tab. From that tab, add the original page with **+** and ask “Compare caching at 30s and 90s.” Check that the answer cites both pages. To test Think, enable hosted web search under **Tools and endpoint** when creating a Responses connection to the demo server. Select Think, confirm the disclosure and check the simulated search activity and MDN link.
+
+The publisher manages the Chrome Web Store developer account, contact email, two-step verification, distribution and final submission in the [Developer Dashboard](https://chrome.google.com/webstore/devconsole).

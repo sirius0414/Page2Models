@@ -1,6 +1,6 @@
 {
   "name": "page2models",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "private": true,
   "type": "module",
   "scripts": {
@@ -9,7 +9,8 @@
     "test": "node --import tsx --test extension/tests/*.test.ts",
     "validate": "npm run check && npm test && npm run build",
     "build:dev": "node scripts/build.mjs",
-    "build:store": "node scripts/build.mjs store"
+    "build:store": "node scripts/build.mjs store",
+    "store:prepare": "node scripts/prepare-store.mjs"
   },
   "dependencies": {
     "react": "19.3.1",

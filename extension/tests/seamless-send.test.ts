@@ -293,14 +293,14 @@ for (const connectionRevisionId of ["siwc", "siwc:old-account"]) test(`the sideb
   const panel = await fixture.openPanel(true);
   await until(() => panel.prompt().value === "Historical draft", "original draft restored");
   assert.match(panel.document.querySelector(".user-message")!.textContent!, /Historical question/);
-  assert.match(panel.document.querySelector(".connection-notice")!.textContent!, /This older connection is read-only. Add a Responses API connection and start a new chat./);
+  assert.match(panel.document.querySelector(".connection-notice")!.textContent!, /This older connection is read-only. Add an API connection and start a new chat./);
   for (const button of [panel.button("Think"), panel.button("Restore question"), panel.document.querySelector<HTMLButtonElement>("button.send-button")!]) {
     assert.ok(button.disabled);
   }
   panel.submitted();
   await panel.menuAction("New chat");
   await until(() => !panel.prompt().disabled && !panel.document.querySelector(".turn"), "new conversation accepts a draft");
-  assert.match(panel.document.querySelector(".connection-notice")!.textContent!, /Add a Responses API connection in Settings./);
+  assert.match(panel.document.querySelector(".connection-notice")!.textContent!, /Connect your model with an API key./);
   assert.equal(panel.prompt().value, "");
   assert.deepEqual((await repo.listTurns(sessionId)).map(turn => turn.prompt), ["Historical question"]);
   assert.equal(await repo.getDraft(sessionId), "Historical draft");

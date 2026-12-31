@@ -123,6 +123,17 @@ test("repair links target the setting responsible for the failure without routin
   assert.equal(settingsForError("unknown_error_code"), null);
 });
 
+test("first-use setup opens the provider form without requesting access or saving anything", async () => {
+  await act(async () => root.render(React.createElement(ConnectionsSettings, {
+    ...props(), focusConnection: { id: "", request: 1, create: true },
+  })));
+  assert.ok(container.querySelector("#api-provider"));
+  assert.ok(container.querySelector("#api-key"));
+  assert.match(container.textContent ?? "", /full page URLs/);
+  assert.equal(permissionRequests.length, 0);
+  assert.equal(storageWrites, 0);
+});
+
 test("the connection overview lists only configured APIs and opens the key form directly", async () => {
   const original = connection();
   await act(async () => root.render(React.createElement(ConnectionsSettings, props([original]))));
@@ -145,7 +156,7 @@ test("returning from an API form preserves its draft and does not persist creden
   assert.equal(container.querySelector<HTMLInputElement>("#api-label")?.value, "Finish later");
   assert.equal(container.querySelector<HTMLInputElement>("#api-base")?.value, "https://models.example.test/v1");
   assert.equal(container.querySelector<HTMLInputElement>("#api-model")?.value, "draft-model");
-  assert.equal(container.querySelector("#api-protocol"), null);
+  assert.equal(container.querySelector<HTMLSelectElement>("#api-protocol")?.value, "responses");
   assert.equal(storageWrites, 0);
   assert.equal(permissionRequests.length, 0);
   assert.equal(JSON.stringify(saved).includes("synthetic-draft-key"), false);
@@ -169,7 +180,11 @@ async function saveModelSelection() {
 }
 
 async function chooseModel(id: string) {
-  const picker = container.querySelector<HTMLSelectElement>("select#api-model");
+  await chooseOption("select#api-model", id);
+}
+
+async function chooseOption(selector: string, id: string) {
+  const picker = container.querySelector<HTMLSelectElement>(selector);
   assert.ok(picker);
   const choice = [...picker.options].find(option => option.value === id);
   assert.ok(choice);
@@ -178,6 +193,167 @@ async function chooseModel(id: string) {
     picker.dispatchEvent(new window.Event("change", { bubbles: true }));
   });
 }
+
+const replies = {
+  openai: { status: "completed", output: [{ role: "assistant", type: "message", content: [{ type: "output_text", text: "OK" }] }] },
+  anthropic: { type: "message", role: "assistant", content: [{ type: "text", text: "OK" }], stop_reason: "end_turn" },
+  gemini: { candidates: [{ content: { role: "model", parts: [{ text: "OK" }] }, finishReason: "STOP" }] },
+  deepseek: { choices: [{ message: { role: "assistant", content: "OK" }, finish_reason: "stop" }] },
+};
+
+function responsesStream(response: unknown = replies.openai) {
+  return new Response("data: " + JSON.stringify({ type: "response.completed", response }) + "\n\n",
+    { headers: { "content-type": "text/event-stream" } });
+}
+
+for (const [id, name, protocol, base, route, header] of [
+  ["openai", "OpenAI", "responses", "https://api.openai.com/v1", "/responses", "authorization"],
+  ["anthropic", "Anthropic", "anthropic", "https://api.anthropic.com/v1", "/messages", "x-api-key"],
+  ["gemini", "Google Gemini", "gemini", "https://generativelanguage.googleapis.com/v1beta", "/models/sample:streamGenerateContent?alt=sse", "x-goog-api-key"],
+  ["deepseek", "DeepSeek", "chat-completions", "https://api.deepseek.com", "/chat/completions", "authorization"],
+] as const) test(name + " preset tests one bounded text request on demand and saves the selected default", async t => {
+  const request = t.mock.method(globalThis, "fetch", async (_url: RequestInfo | URL, _init?: RequestInit) => id === "openai" ? responsesStream() : Response.json(replies[id]));
+  let selected;
+  await act(async () => root.render(React.createElement(ConnectionsSettings, { ...props(), onSelect(value) { selected = value; } })));
+  await click("Add connection");
+  await chooseOption("#api-provider", id);
+  assert.equal(container.querySelector<HTMLInputElement>("#api-label")?.value, name);
+  assert.ok(container.querySelector(".endpoint-preview")?.textContent?.includes(base));
+  assert.equal(control("Test connection").disabled, true);
+  await fill("#api-key", "synthetic-key");
+  await fill("#api-model", "sample");
+  assert.match(container.querySelector("#api-test-hint")!.textContent!, /Reply with OK.*Fees may apply/);
+  assert.equal(permissionRequests.length, 0);
+  assert.equal(request.mock.callCount(), 0);
+  await click("Test connection");
+  assert.deepEqual(permissionRequests[0]?.origins, [new URL(base).origin + "/*"]);
+  assert.ok(container.querySelector('[data-result="passed"]'));
+  assert.equal(storageWrites, 0);
+  assert.deepEqual(credentialVault.entries(), []);
+  const [url, init] = request.mock.calls[0]!.arguments;
+  assert.equal(url, base + route);
+  assert.equal(init?.method, "POST");
+  assert.equal(init?.redirect, "error");
+  assert.equal(init?.credentials, "omit");
+  assert.equal(new Headers(init?.headers).get(header), (header === "authorization" ? "Bearer " : "") + "synthetic-key");
+  const message = { role: "user", content: "Reply with OK." };
+  const expected = {
+    openai: { model: "sample", input: [message], store: false, stream: true, max_output_tokens: 128 },
+    anthropic: { model: "sample", messages: [message], max_tokens: 128, stream: true },
+    gemini: { contents: [{ role: "user", parts: [{ text: "Reply with OK." }] }], generationConfig: { maxOutputTokens: 128 } },
+    deepseek: { model: "sample", messages: [message], max_tokens: 128, stream: true },
+  };
+  assert.deepEqual(JSON.parse(String(init?.body)), expected[id]);
+  const saved = await saveModelSelection();
+  assert.equal(request.mock.callCount(), 1, "saving must not generate another request");
+  assert.equal(saved.id, selected);
+  assert.equal(saved.label, name);
+  assert.equal(saved.protocol, protocol);
+  assert.equal(saved.toolsEnabled, false);
+  assert.equal(saved.baseUrl, base);
+  assert.equal(saved.modelId, "sample");
+});
+
+test("switching providers and changing a custom API root clears typed keys and test results", async t => {
+  const request = t.mock.method(globalThis, "fetch", async () => responsesStream());
+  await prepareModelLookup();
+  await fill("#api-model", "sample");
+  await click("Test connection");
+  assert.ok(container.querySelector('[data-result="passed"]'));
+  await fill("#api-base", "https://models.example.test:8443/other");
+  assert.equal(container.querySelector<HTMLInputElement>("#api-key")!.value, "");
+  assert.equal(control("Test connection").disabled, true);
+  assert.equal(container.querySelector("[data-result]"), null);
+  await chooseOption("#api-provider", "openai");
+  await fill("#api-key", "key-1");
+  await fill("#api-model", "model-1");
+  await chooseOption("#api-provider", "anthropic");
+  assert.equal(container.querySelector<HTMLInputElement>("#api-label")!.value, "Anthropic");
+  assert.equal(container.querySelector<HTMLInputElement>("#api-model")!.value, "");
+  assert.equal(container.querySelector<HTMLInputElement>("#api-key")!.value, "");
+  assert.equal(control("Load models").disabled, true);
+  await chooseOption("#api-provider", "custom");
+  assert.equal(container.querySelector<HTMLInputElement>("#api-base")!.value, "");
+  assert.equal(request.mock.callCount(), 1);
+});
+
+test("a saved connection uses its private key only at the original destination and clears its test result when edited", async t => {
+  const original = connection();
+  credentials.set(original.id, "saved-key");
+  const request = t.mock.method(globalThis, "fetch", async (_url: RequestInfo | URL, _init?: RequestInit) => responsesStream());
+  await act(async () => root.render(React.createElement(ConnectionsSettings, props([original]))));
+  await click("View connection details for Work API");
+  await click("Test connection");
+  assert.equal(request.mock.calls[0].arguments[0], original.baseUrl + "/responses");
+  assert.equal(new Headers(request.mock.calls[0].arguments[1]?.headers).get("authorization"), "Bearer saved-key");
+  assert.ok(container.querySelector('[data-result="passed"]'));
+  assert.doesNotMatch(container.innerHTML, /saved-key|untested/);
+  await click("Edit as copy");
+  assert.equal(container.querySelector("[data-result]"), null);
+  await chooseOption("#api-provider", "openai");
+  await fill("#api-model", "other-model");
+  assert.equal(control("Test connection").disabled, true);
+  assert.equal(request.mock.callCount(), 1);
+});
+
+test("a failed test never retries, echoes an upstream error or stops manual setup without a model list", async t => {
+  const request = t.mock.method(globalThis, "fetch", async () => Response.json({ error: { message: "upstream-secret" } }, { status: 401 }));
+  request.mock.mockImplementationOnce(async () => new Response(null, { status: 404 }));
+  await prepareModelLookup();
+  await fill("#api-label", "Manual test");
+  await click("Load models");
+  await fill("#api-model", "sample");
+  allowPermission = false;
+  await click("Test connection");
+  assert.match(container.textContent!, /No test request was sent/);
+  assert.equal(request.mock.callCount(), 1);
+  allowPermission = true;
+  await click("Test connection");
+  assert.match(container.querySelector('[data-result="failed"]')!.textContent!, /API key/);
+  assert.doesNotMatch(container.innerHTML, /upstream-secret/);
+  assert.equal(storageWrites, 0);
+  assert.equal((await saveModelSelection()).modelId, "sample");
+  assert.equal(request.mock.callCount(), 2);
+});
+
+test("editing the model or leaving settings cancels pending tests and ignores stale replies", async t => {
+  let resolve!: (response: Response) => void;
+  const request = t.mock.method(globalThis, "fetch", async (_url: RequestInfo | URL, _init?: RequestInit) => new Promise<Response>(r => { resolve = r; }));
+  await prepareModelLookup();
+  await fill("#api-model", "first");
+  await click("Test connection");
+  assert.equal(control("Save connection").disabled, true);
+  await fill("#api-model", "new");
+  assert.equal(request.mock.calls[0]!.arguments[1]!.signal!.aborted, true);
+  await act(async () => { resolve(responsesStream()); });
+  assert.equal(container.querySelector("[data-result]"), null);
+  let grant!: (allowed: boolean) => void;
+  t.mock.method(chrome.permissions, "request", () => new Promise<boolean>(r => { grant = r; }));
+  await click("Test connection");
+  await act(async () => root.render(React.createElement(ConnectionsSettings, { ...props(), busy: true })));
+  await act(async () => { grant(true); });
+  assert.equal(request.mock.callCount(), 1);
+  assert.equal(storageWrites, 0);
+});
+
+test("manual tests require a complete reply and never render refusals or partial streamed text", async t => {
+  const request = t.mock.method(globalThis, "fetch", async () => responsesStream({
+    status: "completed", output: [{ type: "message", role: "assistant", content: [{ type: "refusal", refusal: "untrusted-reply" }] }],
+  }));
+  request.mock.mockImplementationOnce(async () => new Response(
+    'data: {"type":"response.output_text.delta","delta":"untrusted-reply"}\n\n',
+    { headers: { "content-type": "text/event-stream" } },
+  ));
+  await prepareModelLookup();
+  await fill("#api-model", "sample");
+  await click("Test connection");
+  assert.match(container.querySelector('[data-result="failed"]')!.textContent!, /No complete text reply/);
+  await click("Test connection");
+  assert.match(container.querySelector('[data-result="failed"]')!.textContent!, /declined/);
+  assert.doesNotMatch(container.innerHTML, /untrusted-reply/);
+  assert.equal(request.mock.callCount(), 2);
+  assert.equal(storageWrites, 0);
+});
 
 test("model lookup asks for host access, lists models before the connection has a name, and saves the chosen ID", async t => {
   const lookup = t.mock.method(globalThis, "fetch", async () =>
@@ -450,7 +626,7 @@ test("the API form adds a Responses connection directly and keeps old Chat Compl
   await click(/All connections/);
   await click("Add connection");
   assert.ok(container.querySelector("#api-key"));
-  assert.doesNotMatch(container.textContent ?? "", /Chat Completions/);
+  assert.match(container.textContent ?? "", /Chat Completions/);
   assert.match(container.textContent ?? "", /Responses API/);
   assert.equal(permissionRequests.length, 0);
 });
@@ -558,4 +734,46 @@ test("credential storage failure leaves the connection key form available and do
   assert.equal(notices.length, 0);
   assert.equal(container.querySelector<HTMLInputElement>("#restore-api-key")?.value, "synthetic-unsaved-key");
   assert.match(container.textContent ?? "", /Could not restore the key/);
+  sessionStorage.failWrites = false;
+  credentialVault.dispose();
+  await credentialVault.open();
+  assert.equal(credentialVault.get("api:" + original.id), undefined);
+  await click("Save key and restore access");
+  assert.equal(credentials.get(original.id), "synthetic-unsaved-key");
+  assert.equal(notices.length, 1);
+});
+
+for (const protocol of ["chat-completions", "anthropic", "gemini"] as const) test("the " + protocol + " form isolates secrets, previews the route, and persists the chosen protocol", async t => {
+  const lookup = t.mock.method(globalThis, "fetch", async (_url: RequestInfo | URL, init?: RequestInit) => {
+    const headers = new Headers(init?.headers);
+    const auth = { gemini: "x-goog-api-key", anthropic: "x-api-key", "chat-completions": "authorization" };
+    assert.match(headers.get(auth[protocol]) ?? "", /new-key/);
+    return Response.json(protocol === "gemini" ? { models: [{ name: "models/sample" }] } : { data: [{ id: "sample" }] });
+  });
+  await prepareModelLookup();
+  const select = container.querySelector<HTMLSelectElement>("#api-protocol")!;
+  await act(async () => {
+    [...select.options].find(item => item.value === protocol)!.selected = true;
+    select.dispatchEvent(new window.Event("change", { bubbles: true }));
+  });
+  assert.equal(select.value, protocol);
+  assert.equal(container.querySelector<HTMLInputElement>("#api-key")?.value, "");
+  assert.equal(container.querySelector<HTMLInputElement>("#api-base")?.value, "");
+  assert.doesNotMatch(container.textContent!, /This provider supports hosted web search via Responses/);
+  await fill("#api-base", "https://models.example.test/v1");
+  await fill("#api-label", "Configured");
+  await fill("#api-key", "new-key");
+  await click("Load models");
+  assert.equal(lookup.mock.callCount(), 1);
+  await chooseModel("sample");
+  const route = { gemini: "/models/sample:streamGenerateContent?alt=sse", anthropic: "/messages", "chat-completions": "/chat/completions" };
+  assert.ok(container.querySelector(".endpoint-preview")?.textContent?.endsWith("/v1" + route[protocol]));
+  await setChecked("Stream answers", false);
+  if (protocol === "gemini") assert.ok(container.querySelector(".endpoint-preview")?.textContent?.endsWith("/v1/models/sample:generateContent"));
+  const revision = await saveModelSelection();
+  assert.equal(revision.stream, false);
+  assert.equal(revision.protocol, protocol);
+  assert.equal(revision.toolsEnabled, false);
+  assert.equal(credentials.get(revision.id), "new-key");
+  assert.ok(!JSON.stringify(saved).includes("new-key"));
 });

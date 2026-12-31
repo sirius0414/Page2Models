@@ -2,7 +2,7 @@
 
 **Ask questions about the page you’re reading, then check the answer against the source.**
 
-Page2Models is a Chrome sidebar for reading technical documentation. Highlight a few lines of code, compare open tabs or ask for a guide to a long article. The extension connects directly to a Responses API provider you choose. It runs in the browser without a local server.
+Page2Models is a Chrome sidebar for reading technical documentation. Highlight a few lines of code, compare open tabs or ask for a guide to a long article. The extension connects directly to an API provider you choose. It runs in the browser without a local server.
 
 [Install](#install) · [Connect a model](#connect-a-model) · [Try the local demo](store/LISTING.md#reviewer-walkthrough) · [Privacy](PRIVACY.md) · [Development](extension/README.md)
 
@@ -10,7 +10,9 @@ Page2Models is a Chrome sidebar for reading technical documentation. Highlight a
 
 ## Install
 
-Build from the repository root with Node.js and npm.
+Download the Chrome ZIP from [GitHub Releases](https://github.com/sirius0414/Page2Models/releases/latest), extract it to a permanent folder and load that folder in Chrome. Choose the folder containing `manifest.json`.
+
+To build from source, use Node.js and npm at the repository root.
 
 ```sh
 npm ci
@@ -18,21 +20,22 @@ npm run build
 ```
 
 1. Open `chrome://extensions` and enable **Developer mode**.
-2. Click **Load unpacked** and choose `extension/dist/`.
+2. Click **Load unpacked** and choose the extracted folder or `extension/dist/` for a source build.
 3. Pin Page2Models to the toolbar. Open an HTML document and click the extension icon.
 
-The same build creates `release/Page2Models-0.3.1-chrome.zip` for the Chrome Web Store. Node.js and npm are only needed for the build. The primary test environment is Chrome on macOS. Edge and Windows still need verification.
+The same build creates `release/Page2Models-0.3.2-chrome.zip` for the Chrome Web Store. Node.js and npm are only needed for the build. The primary test environment is Chrome on macOS. Edge and Windows still need verification.
 
-To update, rebuild and click **Reload** on the existing extension. Keep the same installation path to retain chats, connections and key storage preferences. The build also refreshes `extension/dist-store/` if that older directory exists. After a reload you may need to reenter session-only keys under **Settings → Connections and models**.
+To update, replace the extracted files or rebuild and click **Reload** on the existing extension. Keep the same installation path to retain chats, connections and key storage preferences. The build also refreshes `extension/dist-store/` if that older directory exists. After a reload you may need to reenter session-only keys under **Settings → Connections and models**.
 
 The bottom of **Settings** and the chat title tooltip show the version and first eight characters of the build hash. The terminal prints the full SHA-256. The hash covers the packaged files, including any uncommitted changes that affect the build.
 
 ## Connect a model
 
-1. Open **⋯ → Settings → Connections and models → Add connection**.
-2. Enter a name, API base URL and API key. Include the provider’s path prefix, for example `https://api.example.com/v1`. The extension appends `/models` for discovery and `/responses` for chat. Use HTTPS or a local HTTP service on `localhost` or `127.0.0.1`.
-3. Click **Load models**, grant browser access to the provider and choose a model that supports Responses. You can also enter a model ID manually.
-4. Select **Use by default for new chats** and click **Save connection**. Saving the settings does not test the model.
+1. Click **Set up connection** in a new installation or open **⋯ → Settings → Connections and models → Add connection**.
+2. Choose OpenAI, Anthropic, Google Gemini or DeepSeek. Check the API address and enter your key. For **Custom API**, choose a protocol and enter the full base URL, including a path such as `/v1`. Use HTTPS or a local HTTP service on `localhost` or `127.0.0.1`.
+3. Enter a model ID or use **Load models**. Grant Chrome access to the API host when prompted.
+4. Optionally select **Test connection**. This sends “Reply with OK.” once, with no pages, attachments or chat history. The provider may charge for this request.
+5. Select **Use by default for new chats** and click **Save connection**. Saving does not send a test request.
 
 Each chat keeps the connection and model used for its first message. To switch models, open a connection and choose **Edit as copy**. Leave the key blank to reuse an available key at the same API base URL. Choose or enter the new model, make it the default, select **Save as new connection** and start a new chat.
 
@@ -51,7 +54,7 @@ Try asking “Why does this function need that parameter?” or “Which steps d
 
 ### Fast and Think
 
-Choose a mode before each message. You can switch modes within the same chat.
+All connections support Fast. Responses connections also support Think when the provider offers hosted search. Chat Completions, Anthropic Messages and Gemini use Fast only.
 
 | Mode | When to use it | How it works |
 | --- | --- | --- |
@@ -106,7 +109,7 @@ History, drafts and materials are encrypted locally. Clear a key from the corres
 - Page extraction works best on public HTML documentation. Use **+ → Upload files** for a local PDF with a compatible model.
 - Only loaded, readable content is captured. **Partial page** reports skipped embeds, collapsed sections and unrendered regions. If page text exceeds the limit and a quote is available, the sidebar reports which pages it skipped and keeps the quotes, other selected materials and relevant history. Without a quote, the draft stays available so you can select a shorter passage.
 - Hosted citations contain links reported by the provider. Locally captured sources retain excerpts and reading ranges. If the original text cannot be located reliably, use the saved excerpt.
-- Older account and Chat Completions connections remain available for read-only history, including earlier search evidence. Add a Responses connection and start a new chat to continue.
+- Older account and Chat Completions connections remain available for read-only history, including earlier search evidence. Add a new connection and start a new chat to continue.
 
 ## Development and feedback
 

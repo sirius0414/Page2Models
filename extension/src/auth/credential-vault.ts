@@ -40,7 +40,8 @@ export class CredentialVault {
   dispose(): void { this.#header = undefined; this.#values = {}; }
 
   async open(upgradeOnly = false): Promise<void> {
-    await this.#writes;
+    // A failed save already rejected its caller. Reopen from storage without reusing its unsaved key.
+    await this.#writes.catch(() => {});
     await withVaultLock(() => this.#open(upgradeOnly));
   }
 

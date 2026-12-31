@@ -1,6 +1,12 @@
-# Page2Models 0.3.1 validation notes
+# Page2Models 0.3.2 validation notes
 
-Use `npm run validate` to run TypeScript, offline regression tests and the production build. Load `extension/dist/` locally or inspect the identical files in `release/Page2Models-0.3.1-chrome.zip`. Each dated entry describes the build tested at that time.
+Use `npm run validate` to run TypeScript, offline regression tests and the production build. Load `extension/dist/` locally or inspect the identical files in `release/Page2Models-0.3.2-chrome.zip`. Each dated entry describes the build tested at that time.
+
+## January 1, 2027 · API setup and store packaging
+
+Build `0.3.2 · 12c6be77` passed TypeScript checks and 326 offline tests. The release check compared the packaged files with the production build and verified three 1280 × 800 RGB screenshots. The new integration tests cover Fast with all three additional protocols, read-only legacy Chat history, rejection of unsupported Think requests and checking the stored destination before releasing a key.
+
+An isolated headless Chrome session used a temporary grant for the loopback host and a local Responses demo. First use opened the connection form. Model discovery and a single test prompt worked without sending reading material. The first question reached the demo only after confirmation. Selection highlighting and comparing two tabs also passed. The test did not exercise a native host prompt or any paid service.
 
 ## December 21, 2026 · English interface and documentation
 

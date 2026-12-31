@@ -1,25 +1,32 @@
 <!doctype html>
 <html lang="en">
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>How HTTP caching works · Reading demo</title>
-<style>
-*{box-sizing:border-box}html{background:#fbfaf6;color:#252d33;font:16px/1.72 system-ui,-apple-system,sans-serif}body{margin:0}
-header{display:flex;align-items:center;gap:12px;border-bottom:1px solid #dadcd7;height:70px;padding:0 clamp(26px,6vw,80px);font-size:16px;font-weight:650;color:#163f3c}
-.mark{display:inline-grid;place-content:center;gap:3px;width:25px;height:29px;border:2px solid #296359;border-radius:4px;transform:rotate(-4deg)}.mark:before,.mark:after{content:"";width:11px;height:2px;background:#296359}
-main{max-width:850px;margin:0 auto;padding:clamp(30px,5.5vw,63px) clamp(28px,6vw,80px)}h1{font-size:clamp(32px,4.8vw,56px);letter-spacing:-.055em;line-height:1.15;margin:0 0 20px}h2{font-size:23px;letter-spacing:-.035em;margin:28px 0 9px}p{margin:0 0 14px}.intro{font-size:19px;color:#485b58;padding-bottom:26px;border-bottom:1px solid #d3d9d3}.code{background:#213638;color:#f6f1e0;border-radius:8px;padding:17px 20px;font:15px/1.65 ui-monospace,monospace;overflow-wrap:anywhere;white-space:pre-wrap;margin:14px 0 18px}code{font-family:ui-monospace,monospace}a{color:#1f665c;text-underline-offset:3px}
-</style>
-<header><span class="mark" aria-hidden="true"></span>Page2Models reading demo</header>
-<main><article>
-<h1>How HTTP caching works</h1>
-<p class="intro">When can a browser reuse a cached page without contacting the server?</p>
-<h2>Check how long the copy stays fresh</h2>
-<p>Response headers tell the browser how long it can reuse a cached response. Here the copy stays fresh for 60 seconds. The ETag identifies the current version.</p>
-<pre class="code"><code>Cache-Control: max-age=60
-ETag: "guide-v3"</code></pre>
-<h2>Revalidate a stale copy</h2>
-<p>Once the copy expires, the browser can send <code>If-None-Match: "guide-v3"</code>. The server compares this tag with the current version of the resource.</p>
-<p>If the tags match, the server returns <code>304 Not Modified</code> and the browser reuses the cached body. If the resource has changed, the server returns <code>200 OK</code> with the new body. The browser saves the new version.</p>
-<p><a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Caching">Further reading · MDN guide to HTTP caching</a></p>
-</article></main>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>How HTTP caching works</title>
+  <link rel="stylesheet" href="reading-demo.css">
+</head>
+<body>
+  <header>
+    <span class="mark" aria-hidden="true"></span>
+    <strong>HTTP field guide</strong>
+    <span>Page2Models reading demo</span>
+  </header>
+  <main>
+    <article>
+      <h1>How HTTP caching works</h1>
+      <p class="intro">A browser can reuse a cached file on your next visit. How does it know when to ask the server for an update?</p>
+      <h2>Checking the version</h2>
+      <p>An ETag identifies a specific version of a file. When a cached copy goes stale, the browser can send its ETag back to the server in the <code>If-None-Match</code> header to check for changes.</p>
+      <pre><code><span>GET</span> /guide HTTP/1.1
+<span>If-None-Match:</span> "guide-v3"</code></pre>
+      <h2>Reusing the cached copy</h2>
+      <p>If the tags match, the server returns <code>304 Not Modified</code> without a response body. The browser reuses its cached copy.</p>
+      <p>If the file has changed, the server sends <code>200 OK</code> with the new body and an updated ETag. The browser saves both for the next visit.</p>
+      <h2 class="next">Skipping a network request</h2>
+      <p>A fresh copy can be reused immediately. The <code>max-age</code> directive sets the freshness lifetime in seconds. See <a href="cache-control">Cache-Control in practice</a> for an example.</p>
+      <p class="more"><a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Caching">Further reading · MDN guide to HTTP caching</a></p>
+    </article>
+  </main>
+</body>
 </html>

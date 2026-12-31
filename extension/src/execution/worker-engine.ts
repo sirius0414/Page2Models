@@ -4,7 +4,7 @@ import { snapshotSharedPages } from "../materials/attachments";
 import { MaterialError, type DraftState } from "../materials/types";
 import { sameDocument } from "../pages/policy";
 import { createProviderAdapter } from "../providers/adapter";
-import { connectionEndpoint, isReadOnlyConnection, snapshotConnectionRevision, type ConnectionRevision } from "../providers/connections";
+import { ConnectionStore, connectionEndpoint, isReadOnlyConnection, snapshotConnectionRevision, type ConnectionRevision } from "../providers/connections";
 import { ToolRunner } from "../tools/runner";
 import { executeMode } from "./agent";
 import type { ExecutionChangedEvent, StartWorkerTurnInput } from "./bridge";
@@ -25,7 +25,7 @@ function snapshotRequest(raw: unknown) {
   const connection = snapshotConnectionRevision(payload.connection, { stored: true });
   if (connection.deleted) throw new ExecutionError("connection_unavailable");
   if (isReadOnlyConnection(connection)) throw new ExecutionError("legacy_connection_read_only");
-  if (payload.mode === "think" && !connection.toolsEnabled) throw new ExecutionError("think_tools_unavailable");
+  if (payload.mode === "think" && (connection.protocol !== "responses" || !connection.toolsEnabled)) throw new ExecutionError("think_tools_unavailable");
   const input = snapshotInput({
     requestId: payload.requestId, sessionId: payload.sessionId, prompt: payload.prompt, mode: payload.mode,
     reasoningEffort: payload.reasoningEffort, materials: payload.materials, attachments: payload.attachments, pageIdentities: payload.pageIdentities,
@@ -51,6 +51,7 @@ export function createExecutionWorker(api: typeof chrome) {
   let disposed = false;
   let keepalive: ReturnType<typeof setInterval> | undefined;
   const submissions = new Map<string, Submission>();
+  const connections = new ConnectionStore({ area: api.storage.local });
 
   function broadcast(event: ExecutionChangedEvent) {
     void api.runtime.sendMessage(event).catch(() => {});
@@ -88,6 +89,10 @@ export function createExecutionWorker(api: typeof chrome) {
     return ready ??= initialize().catch(error => { ready = undefined; throw error; });
   }
   async function credential(connection: ConnectionRevision): Promise<string> {
+    // Match the complete immutable revision before releasing its key. A stale panel
+    // must never reuse the same connection ID with another route, protocol or capability.
+    const saved = (await connections.list()).find(item => item.id === connection.id);
+    if (!saved || saved.deleted || JSON.stringify(saved) !== JSON.stringify(connection)) throw new ExecutionError("connection_unavailable");
     const vault = new CredentialVault(() => ({ local: api.storage.local, session: api.storage.session }));
     try {
       await vault.open();
@@ -123,7 +128,8 @@ export function createExecutionWorker(api: typeof chrome) {
         broadcast({ channel, type: "draft_cleared", sessionId, nextDraft, runningSessionIds: runner.runningSessionIds() });
         submission.resolveStart(nextDraft);
         context.signal.throwIfAborted();
-        const adapter = createProviderAdapter({ protocol: connection.protocol, baseUrl: connection.baseUrl, getCredential: () => credential(connection) });
+        const adapter = createProviderAdapter({ protocol: connection.protocol, baseUrl: connection.baseUrl,
+          chatVersion: connection.chatVersion, stream: connection.stream, getCredential: () => credential(connection) });
         let toolRunner: ToolRunner | undefined;
         if (mode === "think") {
           const completed = (await repository.listTurns(sessionId)).filter(turn => turn.status === "completed");

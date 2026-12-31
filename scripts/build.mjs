@@ -54,7 +54,7 @@ files.set("privacy.html", Buffer.from('<!doctype html><html lang="en"><meta char
 
 for (const name of ["app.js", "worker.js"]) {
   const code = Buffer.from(files.get(name)).toString();
-  if (/api\.search\.brave\.com|X-Subscription-Token|\/chat\/completions/.test(code)) throw new Error("Retired transport in " + name);
+  if (/api\.search\.brave\.com|X-Subscription-Token/.test(code)) throw new Error("Retired transport in " + name);
   if (/dynamic_agent_client|auth\.openai\.com|\/api\/accounts\/oauth\/token|webRequest\.onBeforeRequest|chatgpt\.tokens\.use\.direct/.test(code)) {
     throw new Error("Retired authorization transport in " + name);
   }

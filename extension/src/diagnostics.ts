@@ -16,6 +16,6 @@ export class Diagnostics {
   records(): Diagnostic[] { return this.#records.map(record => ({ ...record })); }
   /** Export local stage records without page contents or API keys. */
   export(): string {
-    return JSON.stringify({ version: "0.3.1", records: this.records() }, null, 2);
+    return JSON.stringify({ version: "0.3.2", records: this.records() }, null, 2);
   }
 }

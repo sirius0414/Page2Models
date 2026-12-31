@@ -3,7 +3,8 @@
 import { MAX_ATTACHMENT_BYTES, MAX_REQUEST_ATTACHMENT_BYTES } from "../materials/attachments";
 import { abortCheck, responseMessage, object, ProtocolError, type Fetcher, type InputMessage } from "../auth/protocol";
 import { safeSourceUrl } from "../materials/types";
-import { connectionEndpoint, type ProviderProtocol } from "./connections";
+import { API_PROTOCOLS, apiKeyHeaders, apiRoute, normalizeBaseUrl, type ProviderProtocol } from "./connections";
+import { fastRequest, FastReply, readJsonBody } from "./fast";
 import { isReasoningEffort, type ReasoningEffort } from "./reasoning";
 
 /** Provider call identity with bounded, object-shaped JSON arguments preserved for replay checks. */
@@ -31,6 +32,9 @@ export interface ProviderTranscript { protocol: ProviderProtocol; items: Transcr
 export interface ProviderRequest {
   model: string; messages: InputMessage[]; transcript?: ProviderTranscript; tools?: ToolDefinition[];
   reasoningEffort?: ReasoningEffort;
+  /** Optional ceiling for an explicit connection test. */
+  maxOutputTokens?: number;
+  onRefusal?: () => void;
   /** Hosted Responses tools have no local function schema or function_call_output. */
   hostedWebSearch?: boolean;
   signal: AbortSignal; onDelta: (text: string) => void | Promise<void>;
@@ -146,10 +150,13 @@ function snapshotItem(raw: unknown, keepCitations: boolean, legacySiwc = false):
 
 /** Closed persistence projection: credentials, HTTP headers and incidental fields never survive. */
 export function snapshotProviderTranscript(raw: ProviderTranscript): ProviderTranscript {
-  if (!raw || !["siwc", "responses", "chat-completions"].includes(raw.protocol) || !Array.isArray(raw.items) || raw.items.length > 300 ||
+  if (!raw || raw.protocol !== "siwc" && !API_PROTOCOLS.includes(raw.protocol) || !Array.isArray(raw.items) || raw.items.length > 300 ||
       !Array.isArray(raw.pendingCalls) || raw.pendingCalls.length > 12) throw new ProtocolError("invalid_provider_transcript");
   const transcript = { protocol: raw.protocol, items: raw.items.map(item => snapshotItem(item, raw.protocol !== "chat-completions", raw.protocol === "siwc")), pendingCalls: raw.pendingCalls.map(callSnapshot) };
-  if (transcript.items.some(item => (raw.protocol === "chat-completions") !== (item.type === "chat_message")) ||
+  const fast = raw.protocol !== "siwc" && raw.protocol !== "responses";
+  if (fast && raw.protocol !== "chat-completions" && transcript.items.some(item =>
+    item.type !== "chat_message" || item.role !== "assistant" || item.tool_calls || !item.content)) throw new ProtocolError("invalid_provider_transcript");
+  if (transcript.items.some(item => fast !== (item.type === "chat_message")) ||
       new Set(transcript.pendingCalls.map(call => call.id)).size !== transcript.pendingCalls.length || JSON.stringify(transcript).length > MAX_TRANSCRIPT) throw new ProtocolError("invalid_provider_transcript");
   // Reconstruct unresolved calls from history instead of trusting separately stored pending metadata.
   const pending = new Map<string, ToolCall>();
@@ -230,7 +237,7 @@ function responseErrorCode(raw: unknown, requested: RequestedCapabilities): stri
   }
   if (requested.reasoningEffort) {
     const effortNamed = /^(?:reasoning|reasoning[._]effort)$/.test(String(detail.param)) ||
-      /\breasoning[. _-]effort\b/i.test(message) || /['"`]reasoning['"`]/i.test(message);
+      /\breasoning[. _-]effort\b|output[. _-]?config[. _-]effort|thinking[. _-]?(?:config|level)/i.test(message) || /['"`]reasoning['"`]/i.test(message);
     const rejected = /unsupported|not supported|does(?:n't| not) support|unknown (?:parameter|argument)|unrecognized|supported values|invalid (?:parameter|value)/i;
     if (effortNamed && rejected.test(`${code.replaceAll("_", " ")} ${message}`)) return "reasoning_effort_unsupported";
   }
@@ -340,6 +347,7 @@ async function consumeResponses(response: Response, request: ProviderRequest): P
     if (webEvent && !request.hostedWebSearch) throw new ProtocolError("unsupported_provider_output");
     if (type === "response.output_text.delta" || type === "response.refusal.delta") {
       if (typeof value.delta !== "string") throw new ProtocolError("invalid_sse_json");
+      if (type === "response.refusal.delta" && value.delta) request.onRefusal?.();
       // Keep indexed parts for streams which omit the final message snapshot. Annotations
       // can then be matched to the same item and part even after a hosted tool action.
       if (request.hostedWebSearch && value.item_id !== undefined && value.content_index != null) {
@@ -448,15 +456,18 @@ async function consumeResponses(response: Response, request: ProviderRequest): P
 /** Bind one protocol/endpoint while acquiring credentials only when an actual request is ready. */
 export function createProviderAdapter(options: {
   protocol: ProviderProtocol; baseUrl?: string; getCredential: () => Promise<string> | string; fetch?: Fetcher;
+  chatVersion?: 1; stream?: boolean;
 }): ProviderAdapter {
-  const { protocol } = options;
-  if (protocol === "siwc" || protocol === "chat-completions") throw new ProtocolError("legacy_connection_read_only");
-  if (protocol !== "responses") throw new ProtocolError("invalid_connection");
-  const endpoint = connectionEndpoint({ protocol, baseUrl: options.baseUrl ?? "" });
+  const { protocol, stream = true } = options;
+  if (protocol === "siwc" || protocol === "chat-completions" && options.chatVersion !== 1) throw new ProtocolError("legacy_connection_read_only");
+  if (!API_PROTOCOLS.includes(protocol) || typeof stream !== "boolean" || protocol === "responses" && !stream) throw new ProtocolError("invalid_connection");
+  const baseUrl = normalizeBaseUrl(options.baseUrl ?? "");
   const fetcher = options.fetch ?? globalThis.fetch.bind(globalThis);
   return {
     async request(request) {
       abortCheck(request.signal);
+      if (protocol !== "responses" && (request.hostedWebSearch || request.tools?.length || request.transcript)) throw new ProtocolError("think_tools_unavailable");
+      if (request.maxOutputTokens !== undefined && (!Number.isSafeInteger(request.maxOutputTokens) || request.maxOutputTokens < 1)) throw new ProtocolError("invalid_provider_request");
       if (request.reasoningEffort !== undefined && !isReasoningEffort(request.reasoningEffort)) throw new ProtocolError("invalid_provider_request");
       if (request.tools?.some(tool => tool.name !== "read_material")) throw new ProtocolError("invalid_provider_request");
       const prior = request.transcript ? snapshotProviderTranscript(request.transcript) : { protocol, items: [], pendingCalls: [] };
@@ -493,7 +504,9 @@ export function createProviderAdapter(options: {
         ...(request.hostedWebSearch ? [{ type: "web_search" }] : []),
         ...functions,
       ];
-      const body = { model: request.model, input: [...messages, ...prior.items], store: false, stream: true,
+      const endpoint = baseUrl + apiRoute(protocol, request.model, stream);
+      const body = protocol !== "responses" ? fastRequest(protocol, request, stream) : { model: request.model, input: [...messages, ...prior.items], store: false, stream: true,
+        ...(request.maxOutputTokens ? { max_output_tokens: request.maxOutputTokens } : {}),
         ...(request.reasoningEffort ? { reasoning: { effort: request.reasoningEffort } } : {}),
         ...(responseTools.length ? { tools: responseTools, include: ["reasoning.encrypted_content"] } : {}) };
       const serialized = JSON.stringify(body);
@@ -503,7 +516,8 @@ export function createProviderAdapter(options: {
       if (!isString(credential, 16_384, false) || /[\r\n]/.test(credential)) throw new ProtocolError("api_key_missing");
       let response: Response;
       try { response = await fetcher(endpoint, { method: "POST", credentials: "omit", cache: "no-store", redirect: "error", signal: request.signal,
-        headers: { Authorization: `Bearer ${credential}`, "Content-Type": "application/json", Accept: "text/event-stream" }, body: serialized }); }
+        referrerPolicy: "no-referrer", headers: { ...apiKeyHeaders(protocol, credential), "Content-Type": "application/json",
+          Accept: protocol === "responses" ? "text/event-stream" : stream ? "text/event-stream, application/json" : "application/json" }, body: serialized }); }
       catch { abortCheck(request.signal); throw new ProtocolError("responses_network_or_timeout"); }
       abortCheck(request.signal);
       if (!response.ok) {
@@ -511,18 +525,31 @@ export function createProviderAdapter(options: {
         abortCheck(request.signal);
         throw new ProtocolError(code ?? `responses_http_${response.status}`, response.status);
       }
-      const contentType = response.headers.get("content-type");
-      if (contentType !== null && contentType.split(";", 1)[0]!.trim().toLowerCase() !== "text/event-stream") {
+      const contentType = response.headers.get("content-type")?.split(";", 1)[0]!.trim().toLowerCase();
+      const json = protocol !== "responses" && (contentType === "application/json" || !stream && !contentType);
+      if (contentType !== undefined && contentType !== "text/event-stream" && !json) {
         void response.body?.cancel().catch(() => {}); throw new ProtocolError("responses_unexpected_content_type");
       }
       let result: { calls: ToolCall[]; items: TranscriptItem[] };
-      try { result = await consumeResponses(response, request); }
+      try {
+        if (protocol === "responses") result = await consumeResponses(response, request);
+        else {
+          const reply = new FastReply(protocol, request);
+          if (json) await reply.event(jsonEvent(await readJsonBody(response, request.signal)), true);
+          else await consumeSse(response.body, request.signal, async data => {
+            if (data.trim() === "[DONE]") throw new ProtocolError("response_incomplete");
+            return reply.event(jsonEvent(data));
+          });
+          result = { calls: [], items: [reply.message()] };
+        }
+      }
       catch (error) { abortCheck(request.signal); if (error instanceof ProtocolError) throw error; throw new ProtocolError("responses_stream_interrupted"); }
       abortCheck(request.signal);
       return { calls: result.calls, transcript: snapshotProviderTranscript({ protocol, items: [...prior.items, ...result.items], pendingCalls: result.calls }) };
     },
     /** Pair every pending call exactly once before a continuation can be sent. */
     appendToolResults(raw, results) {
+      if (protocol !== "responses") throw new ProtocolError("think_tools_unavailable");
       const transcript = snapshotProviderTranscript(raw);
       if (transcript.protocol !== protocol || results.length !== transcript.pendingCalls.length || new Set(results.map(result => result.callId)).size !== results.length ||
           results.some(result => !transcript.pendingCalls.some(call => call.id === result.callId) || !isString(result.output))) throw new ProtocolError("unpaired_tool_calls");

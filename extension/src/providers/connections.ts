@@ -4,8 +4,9 @@ import { readSettings, writeSettings } from "../storage/local-value";
 import { ProtocolError } from "../auth/protocol";
 import { credentialVault, type CredentialVault } from "../auth/credential-vault";
 
-/** On-disk protocol values. Existing Chat Completions revisions remain available for reading history. */
-export type ApiProtocol = "responses" | "chat-completions";
+/** Configuration is explicit. No protocol probing or retries against a different URL. */
+export const API_PROTOCOLS = ["responses", "chat-completions", "anthropic", "gemini"] as const;
+export type ApiProtocol = typeof API_PROTOCOLS[number];
 /** Stored transcripts retain the protocol used to create them. */
 export type ProviderProtocol = "siwc" | ApiProtocol;
 /** Immutable connection settings captured by sessions; deletion is represented by a tombstone. */
@@ -14,6 +15,10 @@ export interface ConnectionRevision {
   connectionId: string;
   label: string;
   protocol: ApiProtocol;
+  /** A pre-migration Chat binding must be copied explicitly before it can send. */
+  chatVersion?: 1;
+  /** Missing on earlier revisions. Streaming is the default for all four APIs. */
+  stream?: boolean;
   baseUrl: string;
   modelId: string;
   accountRegistrationId: string;
@@ -39,7 +44,7 @@ export function isLegacyAccountConnection(id: string): boolean {
 }
 
 export function isReadOnlyConnection(connection: ConnectionRevision): boolean {
-  return connection.protocol !== "responses" || isHttpIpv6Loopback(new URL(connection.baseUrl));
+  return (connection.protocol === "chat-completions" && connection.chatVersion !== 1) || isHttpIpv6Loopback(new URL(connection.baseUrl));
 }
 
 function validatedBaseUrl(value: string, stored: boolean): string {
@@ -61,19 +66,45 @@ export function normalizeBaseUrl(value: string): string {
   return validatedBaseUrl(value, false);
 }
 
-/** Append the protocol-specific route to a validated API base URL. */
-export function connectionEndpoint(connection: Pick<ConnectionRevision, "protocol" | "baseUrl">): string {
-  if (connection.protocol !== "responses") throw new ProtocolError("legacy_connection_read_only");
-  return `${normalizeBaseUrl(connection.baseUrl)}/responses`;
+export function apiRoute(protocol: ApiProtocol, model: string, stream = true): string {
+  switch (protocol) {
+    case "responses": return "/responses";
+    case "chat-completions": return "/chat/completions";
+    case "anthropic": return "/messages";
+    case "gemini": {
+      const id = model.replace(/^models\//, "");
+      if (!/^[\w-][\w.-]{0,199}$/.test(id)) throw new ProtocolError("invalid_model_id");
+      return "/models/" + id + (stream ? ":streamGenerateContent?alt=sse" : ":generateContent");
+    }
+    default: throw new ProtocolError("invalid_connection");
+  }
+}
+
+export function connectionEndpoint(connection: Pick<ConnectionRevision, "protocol" | "baseUrl"> & Partial<Pick<ConnectionRevision, "modelId" | "chatVersion" | "stream">>): string {
+  if (connection.protocol === "chat-completions" && connection.chatVersion !== 1) throw new ProtocolError("legacy_connection_read_only");
+  return normalizeBaseUrl(connection.baseUrl) + apiRoute(connection.protocol, connection.modelId ?? "", connection.stream);
+}
+
+/** Never put a key in the URL, including Gemini. */
+export function apiKeyHeaders(protocol: ApiProtocol, raw: string): Record<string, string> {
+  const key = normalizeApiKey(raw);
+  if (protocol === "anthropic") return { "x-api-key": key, "anthropic-version": "2023-06-01", "anthropic-dangerous-direct-browser-access": "true" };
+  if (protocol === "gemini") return { "x-goog-api-key": key };
+  return { Authorization: "Bearer " + key };
 }
 
 /** Copy only supported configuration fields so incidental data and credentials cannot persist. */
 export function snapshotConnectionRevision(input: ConnectionRevision, { stored = false } = {}): ConnectionRevision {
   if (!input || !string(input.id) || !string(input.connectionId) || !string(input.label) || !string(input.modelId) ||
-      !string(input.accountRegistrationId) || !["responses", "chat-completions"].includes(input.protocol) ||
+      !string(input.accountRegistrationId) || !API_PROTOCOLS.includes(input.protocol) ||
+      input.chatVersion !== undefined && (input.protocol !== "chat-completions" || input.chatVersion !== 1) ||
+      input.stream !== undefined && (typeof input.stream !== "boolean" || input.protocol === "responses" && !input.stream) ||
       typeof input.toolsEnabled !== "boolean" || !Number.isFinite(input.createdAt) || input.createdAt < 0 ||
       input.deleted !== undefined && typeof input.deleted !== "boolean") throw new ProtocolError("invalid_connection");
+  if (input.protocol === "gemini") apiRoute(input.protocol, input.modelId);
+  if (input.protocol !== "responses" && input.toolsEnabled && !(input.protocol === "chat-completions" && !input.chatVersion)) throw new ProtocolError("hosted_web_search_unavailable");
   return { id: input.id, connectionId: input.connectionId, label: input.label, protocol: input.protocol,
+    ...(input.chatVersion ? { chatVersion: input.chatVersion } : {}), ...(input.stream === false ? { stream: false } : {}),
     baseUrl: validatedBaseUrl(input.baseUrl, stored), modelId: input.modelId, accountRegistrationId: input.accountRegistrationId,
     toolsEnabled: input.toolsEnabled, createdAt: input.createdAt, ...(input.deleted ? { deleted: true } : {}) };
 }
@@ -82,9 +113,9 @@ export function snapshotConnectionRevision(input: ConnectionRevision, { stored =
 export function createConnectionRevision(input: Omit<ConnectionRevision, "id" | "connectionId" | "accountRegistrationId" | "createdAt"> & {
   connectionId?: string; accountRegistrationId?: string;
 }): ConnectionRevision {
-  if (input.protocol !== "responses") throw new ProtocolError("legacy_connection_read_only");
+  if (input.protocol === "chat-completions" && "id" in input && input.chatVersion !== 1) throw new ProtocolError("legacy_connection_read_only");
   const connectionId = input.connectionId ?? crypto.randomUUID();
-  return snapshotConnectionRevision({ ...input, connectionId, id: `api:${crypto.randomUUID()}`,
+  return snapshotConnectionRevision({ ...input, ...(input.protocol === "chat-completions" ? { chatVersion: 1 } : {}), connectionId, id: `api:${crypto.randomUUID()}`,
     accountRegistrationId: input.accountRegistrationId ?? `api:${connectionId}`, createdAt: Date.now() });
 }
 
@@ -99,10 +130,10 @@ export class ConnectionStore {
   private readonly storage: ConnectionStorage;
   // Serialize read-modify-write operations within this store to avoid losing concurrent updates.
   private writes: Promise<void> = Promise.resolve();
-  constructor(options: { storage?: ConnectionStorage } = {}) {
+  constructor(options: { storage?: ConnectionStorage; area?: chrome.storage.StorageArea } = {}) {
     this.storage = options.storage ?? {
-      get: field => typeof chrome === "undefined" ? Promise.resolve({}) : readSettings(chrome.storage.local, [field]),
-      set: values => writeSettings(chrome.storage.local, values),
+      get: field => !options.area && typeof chrome === "undefined" ? Promise.resolve({}) : readSettings(options.area ?? chrome.storage.local, [field]),
+      set: values => writeSettings(options.area ?? chrome.storage.local, values),
     };
   }
   /** Include tombstones and wait for queued writes before returning validated revisions. */
@@ -119,7 +150,7 @@ export class ConnectionStore {
   }
   /** Append a revision, accepting an exact duplicate but refusing mutation under an existing ID. */
   save(input: ConnectionRevision): Promise<void> {
-    if (input.protocol !== "responses") return Promise.reject(new ProtocolError("legacy_connection_read_only"));
+    if (input.protocol === "chat-completions" && input.chatVersion !== 1) return Promise.reject(new ProtocolError("legacy_connection_read_only"));
     const revision = snapshotConnectionRevision(input);
     const write = this.writes.catch(() => {}).then(async () => {
       const previous = await this.read();

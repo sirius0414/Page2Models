@@ -59,6 +59,10 @@
 .connection-model-heading { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 10px; margin: 16px 0 6px; }
 .connection-model-heading label { margin: 0; color: var(--text); }
 .connection-model-mode { margin-top: 6px; }
+.connection-test { margin: 14px 0 18px; overflow-wrap: anywhere; }
+.connection-test .hint { margin-top: 6px; font-size: 11px; }
+.connection-test [data-result="passed"] { color: var(--accent); font-weight: 550; }
+.connection-test [data-result="failed"] { color: var(--danger); font-weight: 550; }
 .connection-editor :is(input, select)[aria-invalid="true"] { border-color: var(--danger, var(--text)); }
 .connection-field-error { margin: 5px 0 0; color: var(--danger, var(--text)); font-size: 11px; }
 .connection-advanced { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border); }
